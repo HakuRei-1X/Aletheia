@@ -53,7 +53,7 @@
     type Spec = [string, string, Item[], boolean, number, string, string];
     const spec: Spec[] = [
       ['V1', 'Video', project.clips, true, 44, '#2b5f8f', '#eaf2fa'],
-      ...(project.effects.length ? [['FX', 'Impacts', project.effects, false, 22, '#8a5a1e', '#fff1dc'] as Spec] : []),
+      ...(project.effects.length ? [['FX', 'Effects', project.effects, false, 22, '#8a5a1e', '#fff1dc'] as Spec] : []),
       ...(project.images.length ? [['I1', 'Images', project.images, false, 26, '#5a4a86', '#efeaff'] as [string, string, Item[], boolean, number, string, string]] : []),
       ['T1', 'Lyrics', project.lyrics, false, 28, '#6e263d', '#fbe9ef'],
       ['A1', 'Music', project.audio, false, 44, '#2f7a53', '#e6f7ec'],
@@ -197,8 +197,8 @@
         const w = Math.max(x1 - x0 - 2, 1);
         g.beginPath();
         g.roundRect(x0 + 1, top, w, h, Math.min(4, w / 2));
-        g.fillStyle = lane.fill;
-        g.globalAlpha = placed.item.id ? 1 : 0.75;
+        g.fillStyle = placed.item.color ?? lane.fill;
+        g.globalAlpha = placed.item.id || placed.item.color ? 1 : 0.75;
         g.fill();
         g.globalAlpha = 1;
         if (placed.item.wave) {

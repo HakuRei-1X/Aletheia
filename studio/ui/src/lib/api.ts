@@ -6,7 +6,7 @@ import { listen } from '@tauri-apps/api/event';
 export type ItemKind = 'clip' | 'lyric' | 'audio' | 'image' | 'slow' | 'adjustment' | 'cinema';
 export interface ItemId { kind: ItemKind; index: number }
 export interface WaveRef { path: string; from: number; rate: number }
-export interface Item { id: ItemId | null; name: string; start: number; end: number; track: number; wave?: WaveRef | null }
+export interface Item { id: ItemId | null; name: string; start: number; end: number; track: number; wave?: WaveRef | null; color?: string | null }
 export interface Wave { peaks: number[]; pps: number }
 export type Handle = 'left' | 'body' | 'right';
 export interface Update { project: ProjectView; can_undo: boolean; can_redo: boolean; status: string }

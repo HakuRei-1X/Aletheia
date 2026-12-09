@@ -42,7 +42,11 @@ pub struct Item {
     pub track: u32,
     /// Where its sound comes from, for drawing the waveform.
     pub wave: Option<WaveRef>,
+    /// Its own color on the timeline (effects), as `#rrggbb`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<&'static str>,
 }
+
 
 /// The source seconds an item plays: `from` at its start, moving `rate`
 /// source seconds per timeline second.
@@ -90,34 +94,72 @@ impl ProjectView {
             add(&image.path, &image.name, "image", None);
         }
         let clips = project.clips.iter().zip(project.clip_starts())
-            .enumerate().map(|(i, (clip, start))| Item { id: Some(Id::Clip(i)), name: clip.name.clone(), start, end: start + clip.duration(), track: clip.track,
+            .enumerate().map(|(i, (clip, start))| Item { color: None, id: Some(Id::Clip(i)), name: clip.name.clone(), start, end: start + clip.duration(), track: clip.track,
                 wave: if clip.has_audio && !clip.muted { wave(&clip.path, clip.source_start, clip.effective_speed()) } else { None } })
             .collect();
         let lyrics = project.lyrics.iter().enumerate()
-            .map(|(i, line)| Item { id: Some(Id::Lyric(i)), name: line.text.clone(), start: line.start, end: line.end, track: 0, wave: None })
+            .map(|(i, line)| Item { color: None, id: Some(Id::Lyric(i)), name: line.text.clone(), start: line.start, end: line.end, track: 0, wave: None })
             .collect();
         let mut audio: Vec<Item> = project.song.iter()
-            .map(|song| Item { id: None, name: file_name(song), start: 0.0, end: project.song_duration.unwrap_or(full), track: 0, wave: wave(song, 0.0, 1.0) })
+            .map(|song| Item { color: None, id: None, name: file_name(song), start: 0.0, end: project.song_duration.unwrap_or(full), track: 0, wave: wave(song, 0.0, 1.0) })
             .collect();
         audio.extend(project.audio_tracks.iter().enumerate().filter_map(|(i, track)| {
             let (start, end) = track.range(full)?;
-            Some(Item { id: Some(Id::Audio(i)), name: track.name.clone(), start, end, track: i as u32 + 1,
+            Some(Item { color: None, id: Some(Id::Audio(i)), name: track.name.clone(), start, end, track: i as u32 + 1,
                 wave: wave(&track.path, track.source_start, track.effective_speed()) })
         }));
         let images = project.images.iter().enumerate().filter_map(|(i, image)| {
             let (start, end) = project.image_range(image)?;
-            Some(Item { id: Some(Id::Image(i)), name: image.name.clone(), start, end, track: 0, wave: None })
+            Some(Item { color: None, id: Some(Id::Image(i)), name: image.name.clone(), start, end, track: 0, wave: None })
         }).collect();
         let impact_name = |a: &sl_envy_engine::effects::Adjustment| {
             sl_envy_engine::effects::IMPACTS.iter()
                 .find(|i| (i.1, i.2, i.3) == (a.shake, a.flash, a.punch))
                 .map_or(if a.is_impact() { "Impact" } else { "Adjustment" }, |i| i.0).to_owned()
         };
+        // Every effect shows where and when it happens, each kind in its own color.
+        let plain = |id, name: String, start, end, color: &'static str| Item { color: Some(color), id, name, start, end, track: 0, wave: None };
         let mut effects: Vec<Item> = project.adjustments.iter().enumerate()
-            .map(|(i, a)| Item { id: Some(Id::Adjustment(i)), name: impact_name(a), start: a.start, end: a.end, track: 0, wave: None })
+            .map(|(i, a)| plain(Some(Id::Adjustment(i)), impact_name(a), a.start, a.end, if a.is_impact() { "#c8742a" } else { "#9a8424" }))
             .collect();
-        effects.extend(project.slows.iter().enumerate().map(|(i, s)| Item {
-            id: Some(Id::Slow(i)), name: format!("Slow {:.0}%", s.speed * 100.0), start: s.start, end: s.end, track: 0, wave: None }));
+        effects.extend(project.slows.iter().enumerate().map(|(i, s)| {
+            let fast = s.speed > 1.0;
+            plain(Some(Id::Slow(i)), format!("{} {:.0}%", if fast { "Fast" } else { "Slow" }, s.speed * 100.0), s.start, s.end, if fast { "#2a6fa8" } else { "#2a8a84" })
+        }));
+        effects.extend(project.cinema_layers().enumerate().filter_map(|(i, bars)| {
+            let (start, end) = bars.range(full)?;
+            Some(plain(Some(Id::Cinema(i)), "Cinematic bars".into(), start, end, "#6b7280"))
+        }));
+        let whole = duration.max(0.01);
+        let fx = &project.video_effects;
+        match fx.current_look() {
+            Some("Clean") => {}
+            Some(look) => effects.push(plain(None, format!("Look: {look}"), 0.0, whole, "#7a4bb0")),
+            None => effects.push(plain(None, "Color grade".into(), 0.0, whole, "#7a4bb0")),
+        }
+        if fx.edge_outline {
+            effects.push(plain(None, if fx.neon_rainbow { "Neon edges (rainbow)".into() } else { "Neon edges".into() }, 0.0, whole, "#d63fb0"));
+        }
+        let stylize: Vec<&str> = [("Shake", fx.shake > 0.0), ("Flicker", fx.flicker > 0.4), ("Pixelate", fx.pixelate >= 2.0), ("Posterize", fx.posterize >= 2.0),
+            ("Duotone", fx.duotone), ("RGB split", fx.rgb_split > 0.3), ("Grain", fx.grain > 0.5), ("Vignette", fx.vignette > 0.5), ("Blur", fx.blur > 0.0),
+            ("Zoom", fx.zoom > 100.3), ("Rotation", fx.rotation.abs() > 0.01)]
+            .into_iter().filter(|(_, on)| *on).map(|(n, _)| n).collect();
+        if !stylize.is_empty() { effects.push(plain(None, stylize.join(", "), 0.0, whole, "#8a5a1e")); }
+        if project.motion_blur { effects.push(plain(None, "Motion blur".into(), 0.0, whole, "#4f6b8a")); }
+        if project.ducking.enabled {
+            effects.extend(project.ducking.merged().into_iter().map(|[a, b]| plain(None, "Music dip".into(), a, b, "#2f7a53")));
+        }
+        let tf = &project.style.fx;
+        let text: Vec<&str> = [("Karaoke", tf.karaoke), ("Neon flicker", tf.flicker > 0.5), ("Beat pulse", tf.beat_pulse > 0.5), ("RGB split", tf.rgb_split > 0.5),
+            ("Jitter", tf.jitter > 0.5), ("Scanlines", tf.scanlines > 0.5), ("Wave", tf.wave > 0.5), ("3D drift", tf.drift_3d > 0.5),
+            ("Gradient", tf.fill == "gradient"), ("Chrome", tf.fill == "chrome"), ("Blur in", tf.entrance == "blur_in"), ("Scale pop", tf.entrance == "scale_pop"),
+            ("Word pop", tf.entrance == "word_pop"), ("Glow", project.style.glow), ("Behind subject", project.style.behind_subject)]
+            .into_iter().filter(|(_, on)| *on).map(|(n, _)| n).collect();
+        if !text.is_empty() && !project.lyrics.is_empty() {
+            let a = project.lyrics.iter().map(|l| l.start).fold(f64::INFINITY, f64::min);
+            let b = project.lyrics.iter().map(|l| l.end).fold(0.0, f64::max);
+            effects.push(plain(None, format!("Text: {}", text.join(", ")), a, b, "#a0385c"));
+        }
         let name = if project.name.trim().is_empty() {
             path.and_then(Path::file_stem).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into())
         } else {
