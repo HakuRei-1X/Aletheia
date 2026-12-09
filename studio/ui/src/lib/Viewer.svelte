@@ -34,6 +34,11 @@
   const sounds = new Map<string, HTMLAudioElement>();
   const loaded = ['', ''];
   let raf = 0;
+  // Every playback loop carries the run it belongs to. Starting, stopping or
+  // closing the viewer ends the run, so an old loop can never keep a second
+  // video or sound playing, or drag the playhead back.
+  let run = 0;
+  let alive = true;
   const live = $derived(native || scrub);
   const canNative = $derived(fast && (inTauri || !!(globalThis as { __demoPlan?: unknown }).__demoPlan));
 
@@ -64,8 +69,9 @@
   }
 
   async function startNative() {
+    const mine = ++run;
     const p = plan && !scrub ? plan : await loadPlan();
-    if (!p || !p.segments.length || !playing) return;
+    if (mine !== run || !alive || !p || !p.segments.length || !playing) return;
     cancelAnimationFrame(raf);
     native = true;
     let t = playhead, last = performance.now(), stall = 0, current = -1, lastSeek = 0, written = t, seen = plan;
@@ -79,7 +85,7 @@
       void v.play().catch((e) => { if (e?.name === 'NotAllowedError') { v.muted = true; void v.play().catch(() => {}); } });
     };
     const tick = () => {
-      if (!playing || !plan) return;
+      if (mine !== run || !alive || !playing || !plan) return;
       const at = performance.now();
       const dt = Math.min(0.1, (at - last) / 1000);
       last = at;
@@ -143,6 +149,9 @@
       if (!advanced && stall > 0.4) t += dt;
       if (t >= plan.duration) { playhead = plan.duration; stopNative(); onend?.(); return; }
       playhead = t; written = t;
+      // Sounds left over from an older plan (after an edit) must stop.
+      const keys = new Set(plan.sounds.map((s) => s.path + s.start));
+      for (const [key, el] of sounds) if (!keys.has(key)) { el.pause(); el.removeAttribute('src'); el.load(); sounds.delete(key); }
       for (const snd of plan.sounds) {
         let el = sounds.get(snd.path + snd.start);
         if (!el) { el = new Audio(urls[snd.path]); el.preload = 'auto'; sounds.set(snd.path + snd.start, el); }
@@ -159,6 +168,7 @@
     raf = requestAnimationFrame(tick);
   }
   function stopNative() {
+    run++;
     cancelAnimationFrame(raf);
     for (const v of videos) v?.pause();
     for (const el of sounds.values()) el.pause();
@@ -276,7 +286,17 @@
       if (scrub && !playing && Math.abs(event.at - playhead) < 1e-4) scrub = false;
       if (!inTauri) draw(null, event.at);
     });
-    return () => { stop.then((f) => f()); };
+    return () => {
+      stop.then((f) => f());
+      // Closing the viewer (switching to Media, reloading) silences everything it started.
+      alive = false;
+      run++;
+      cancelAnimationFrame(raf);
+      clearTimeout(settle);
+      for (const v of videos) if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
+      for (const el of sounds.values()) { el.pause(); el.removeAttribute('src'); el.load(); }
+      sounds.clear();
+    };
   });
 </script>
 
