@@ -43,7 +43,11 @@ can use the `speech` and `assistant` folders from the Classic installation.
 The 0.9.18 baseline passed 165 locked Rust tests and 16 FFmpeg render smoke
 tests. The 0.9.19 Audio source passed 167 locked Classic/engine tests, five
 Studio Rust tests, three Fast audio tests and the targeted audio-only FFmpeg
-preview test. The Windows release smoke test is in progress.
+preview test. The 0.9.19 MSVC release launched in an isolated folder without
+`WebView2Loader.dll`. The Windows desktop smoke tests covered mixer changes
+and undo, non-silent Fast audio through Web Audio, Exact playback and pause,
+an audio-only timeline and a video timeline, and beat detection on a
+generated music fixture.
 
 ### Remaining work
 
