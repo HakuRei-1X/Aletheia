@@ -1,7 +1,9 @@
 <script lang="ts">
   import IdleGoo from './IdleGoo.svelte';
+  import CaptionHandles from './CaptionHandles.svelte';
   import { onMount, untrack } from 'svelte';
-  import { inTauri, mediaUrl, nativePlan, onFrame, requestFrame, streamUrl, type NativePlan, type ProjectView } from './api';
+  import { inTauri, mediaUrl, nativePlan, onFrame, requestFrame, streamUrl, type ItemId, type NativePlan, type ProjectView } from './api';
+  import type { Point } from './captionPose';
   import { frameFx } from './fastfx';
   import { FastAudio } from './fastaudio';
 
@@ -15,11 +17,17 @@
     muted = false,
     ambient = true,
     onend,
+    oncaptionedit,
+    oncaptioncontext,
+    oncaptionmove,
     refresh = 0,
     size = $bindable({ w: 0, h: 0 }),
   }: {
     project: ProjectView | null; playhead: number; playing?: boolean; scrubbing?: boolean; fast?: boolean;
     lite?: boolean; muted?: boolean; ambient?: boolean; onend?: () => void; refresh?: number; size?: { w: number; h: number };
+    oncaptionedit: (item: ItemId, at: number) => void;
+    oncaptioncontext: (item: ItemId, at: number, x: number, y: number) => void;
+    oncaptionmove: (item: ItemId, point: Point) => void;
   } = $props();
 
   let boxWidth = $state(0);
@@ -29,6 +37,7 @@
   let fromCache = $state(false);
   let error = $state<string | null>(null);
   let waiting = $state(false);
+  let shownAt = $state(0);
 
   // ---- Fast playback: the WebView plays the source files itself ----
   // The <video> elements show the edit while it plays and while you scrub;
@@ -315,6 +324,7 @@
       if (event.ms > 0) renderMs = event.ms;
       error = event.error;
       if (event.error) { scrub = false; return; }
+      shownAt = event.at;
       if (scrub && !playing && Math.abs(event.at - playhead) < 1e-4) scrub = false;
       if (!inTauri) draw(null, event.at);
     });
@@ -350,6 +360,10 @@
       {#if live && caption}<div class="cap" style={captionStyle}>{caption}</div>{/if}
       {#if stream}<img class="live" class:hidden={live} src={stream} alt="Program monitor" draggable="false" />
       {:else}<canvas bind:this={canvas} aria-label="Program monitor"></canvas>{/if}
+      {#if project.tracks?.show_lyrics && !project.tracks.lock_lyrics && !scrubbing && !error && (live || !waiting || playing)}
+        <CaptionHandles {project} at={live ? playhead : shownAt} width={fit.w} height={fit.h} {playing}
+          onedit={oncaptionedit} oncontext={oncaptioncontext} onmove={oncaptionmove} />
+      {/if}
       {#if error}<p class="error">{error}</p>{/if}
     </div>
     {#if !playing}<span class="stat mono" class:busy={waiting}>{fromCache ? 'Cached' : renderMs === null ? 'Rendering…' : `${renderMs} ms`}</span>{/if}

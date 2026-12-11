@@ -126,7 +126,7 @@
   let hoverCursor = $state('default');
 
   const duration = $derived(Math.max(project?.full_duration ?? 0, 1));
-  const fitZoom = $derived(width > 0 ? (width - 16) / duration : 10);
+  const fitZoom = $derived(width > 16 ? (width - 16) / duration : 10);
   const pps = $derived(zoom > 0 ? zoom : fitZoom);
   const maxScroll = $derived(Math.max(0, duration + 10 - (width - 16) / pps));
 
@@ -361,6 +361,21 @@
     oncontext?.({ x: event.clientX, y: event.clientY, at: timeAt(px), item: found?.item.id ?? null });
   }
 
+  function zoomAt(multiplier: number, at: number, px: number) {
+    const limit = Math.max(400, fitZoom * 60);
+    const next = Math.min(limit, Math.max(fitZoom, pps * multiplier));
+    zoom = next <= fitZoom * 1.001 ? 0 : next;
+    scroll = zoom ? Math.min(Math.max(0, at - px / next), Math.max(0, duration + 10 - (width - 16) / next)) : 0;
+  }
+
+  export function zoomBy(direction: -1 | 0 | 1) {
+    if (!project || width <= 16) return;
+    if (!direction) { zoom = 0; scroll = 0; return; }
+    const px = x(playhead);
+    const anchor = px >= 0 && px <= width - 16 ? px : (width - 16) / 2;
+    zoomAt(1.4 ** direction, timeAt(anchor), anchor);
+  }
+
   function wheel(event: WheelEvent) {
     if (!project) return;
     if (!event.ctrlKey && !event.metaKey && !event.shiftKey && Math.abs(event.deltaY) > Math.abs(event.deltaX)
@@ -368,10 +383,7 @@
     event.preventDefault();
     if (event.ctrlKey || event.metaKey) {
       const { px } = local(event);
-      const at = timeAt(px);
-      const next = Math.min(400, Math.max(fitZoom, pps * Math.exp(-event.deltaY * 0.0015)));
-      zoom = next <= fitZoom * 1.001 ? 0 : next;
-      scroll = Math.min(Math.max(0, at - px / next), Math.max(0, duration + 10 - (width - 16) / next));
+      zoomAt(Math.exp(-event.deltaY * 0.0015), timeAt(px), px);
     } else {
       const delta = (Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY) / pps;
       scroll = Math.min(maxScroll, Math.max(0, scroll + delta));

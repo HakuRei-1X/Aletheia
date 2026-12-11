@@ -232,6 +232,11 @@ async fn list_folder(path: String) -> Result<Vec<library::Clip>, String> {
     tauri::async_runtime::spawn_blocking(move || library::list(std::path::Path::new(&path))).await.map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn clip_durations(paths: Vec<String>) -> Result<Vec<(String, Option<f64>)>, String> {
+    tauri::async_runtime::spawn_blocking(move || library::durations(paths)).await.map_err(|e| e.to_string())
+}
+
 /// Adds files picked in the library (sounds and pictures at the playhead).
 #[tauri::command]
 async fn import_paths(app: State<'_, App>, paths: Vec<String>, at: f64) -> Result<serde_json::Value, String> {
@@ -729,7 +734,7 @@ fn main() {
                 _ => responder.respond(missing()),
             }
         })
-        .invoke_handler(tauri::generate_handler![preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, import_paths, recent_projects, autosaves, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, inspect, waveform, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, save, play, pause, set_preview_muted])
+        .invoke_handler(tauri::generate_handler![preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, import_paths, recent_projects, autosaves, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, inspect, waveform, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, save, play, pause, set_preview_muted])
         .run(tauri::generate_context!())
         .expect("Sl-Envy Studio could not start");
 }

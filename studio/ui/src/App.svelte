@@ -25,7 +25,8 @@
   import { editorConversation } from './lib/celineConversation';
   import { findStudioControl, highlightStudioControl, waitForStudioControl } from './lib/spotlight';
   import { applyLyricsDraft, detectBeats, generateCaptions, cancelCaptions, preferences, setPreferences, setPreviewMuted, toggleFullscreen, type Prefs } from './lib/api';
-  import { timecode } from './lib/time';
+  import { parseTimecode, timecode } from './lib/time';
+  import type { Point } from './lib/captionPose';
   import type { CelineReviewTarget, CelineSpotlight } from './lib/api';
 
   let current = $state<Update | null>(null);
@@ -204,12 +205,57 @@
   type Page = typeof pages[number];
   let page = $state<Page>('Edit');
   let lyricsPanel = $state<{ handleKey: (event: KeyboardEvent) => boolean }>();
+  let lookPanel = $state<{ openText: () => void }>();
+  let timeline = $state<{ zoomBy: (direction: -1 | 0 | 1) => void }>();
+  let timeDraft = $state<string | null>(null);
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 
   function say(text: string) {
     notice = text;
     clearTimeout(noticeTimer);
     noticeTimer = setTimeout(() => (notice = null), 4000);
+  }
+
+  async function submitTimecode(event: KeyboardEvent) {
+    if (event.key !== 'Enter' && event.key !== 'Escape') return;
+    event.preventDefault();
+    const input = event.currentTarget as HTMLInputElement;
+    if (event.key === 'Escape') { input.blur(); return; }
+    const target = parseTimecode(input.value, project?.fps ?? 30);
+    if (target === null) { say('Enter a timecode such as 00:00:05:00.'); return; }
+    const session = current?.session_id;
+    input.blur();
+    await stop();
+    if (project && current?.session_id === session) playhead = Math.min(target, project.full_duration);
+  }
+
+  async function editCaption(item: ItemId, at: number, place: 'Inspector' | 'Lyrics' | 'Look' = 'Inspector') {
+    const session = current?.session_id;
+    await stop();
+    if (!project || current?.session_id !== session || project.tracks?.lock_lyrics) return;
+    playhead = Math.min(at, project.full_duration);
+    selected = item;
+    focusView = false;
+    if (place === 'Inspector') { side = 'inspector'; return; }
+    pick(place);
+    if (place === 'Look') { await tick(); lookPanel?.openText(); }
+  }
+
+  const resetCaptionPositions = () => change({ op: 'textlook', action: { type: 'reset_caption_positions' } });
+  const placeCaption = (item: ItemId, anchor: Point) => change({ op: 'textlook', action: { type: 'move_caption', line: item.index, anchor } });
+
+  async function captionMenu(item: ItemId, at: number, x: number, y: number) {
+    const session = current?.session_id;
+    await stop();
+    if (!project || current?.session_id !== session || project.tracks?.lock_lyrics) return;
+    playhead = Math.min(at, project.full_duration);
+    ctx = { x, y, items: [
+      { label: 'Edit caption', run: () => editCaption(item, at) },
+      { label: 'Show in Lyrics', run: () => editCaption(item, at, 'Lyrics') },
+      { label: 'Style & motion', run: () => editCaption(item, at, 'Look') },
+      { separator: true, label: '' },
+      { label: 'Reset caption position', run: resetCaptionPositions },
+    ] };
   }
 
   async function fresh() {
@@ -323,7 +369,7 @@
   }
 
   function pick(name: Page) {
-    if (name === 'Media') void stop();
+    if (name === 'Media') { timeDraft = null; void stop(); }
     page = name;
   }
 
@@ -345,9 +391,14 @@
     const k = event.key.toLowerCase();
     if (event.ctrlKey && k === 'k') { event.preventDefault(); searching = true; return; }
     if (event.key === 'F11') { event.preventDefault(); fullscreen(); return; }
-    if (event.altKey && k === 'p') { event.preventDefault(); focusView = !focusView; return; }
+    if (event.altKey && k === 'p') { event.preventDefault(); toggleFocusViewer(); return; }
     if (event.key === 'Escape' && focusView) { focusView = false; return; }
     if (event.ctrlKey && k === ',') { event.preventDefault(); prefsOpen = true; return; }
+    if (project && !event.ctrlKey && !event.metaKey && !event.altKey && ['+', '=', '-', '0'].includes(k)) {
+      event.preventDefault();
+      timeline?.zoomBy(k === '0' ? 0 : k === '-' ? -1 : 1);
+      return;
+    }
     const seek = event.shiftKey ? 1 : (prefs?.seek_step ?? 0.1);
     if (!event.ctrlKey && k === 'j') { event.preventDefault(); stop().then(() => step(-10 * seek)); return; }
     if (k === ',' || k === '.') { event.preventDefault(); stop().then(() => step(k === ',' ? -frame : frame)); return; }
@@ -474,6 +525,11 @@
     if (a) a.run(); else say(`${name} isn't available right now`);
   }
 
+  function toggleFocusViewer() {
+    if (!focusView && page === 'Media') pick('Edit');
+    focusView = !focusView;
+  }
+
   const actions = $derived<Action[]>([
     { name: 'New project', detail: 'Start an empty project', run: fresh },
     { name: exactPlayback ? 'Fast playback' : 'Exact playback', detail: exactPlayback ? 'Play with the video decoder: smooth and sharp' : 'Play the rendered picture with every effect (slower)', run: () => (exactPlayback = !exactPlayback) },
@@ -489,6 +545,8 @@
     { name: playing ? 'Pause' : 'Play', detail: 'Playback with sound', keys: 'Space', enabled: !!project, run: toggle },
     { name: 'Go to start', detail: 'Move the playhead to 0', keys: 'Home', enabled: !!project, run: () => (playhead = 0) },
     { name: 'Go to end', detail: 'Move the playhead to the end', keys: 'End', enabled: !!project, run: () => project && (playhead = project.duration) },
+    { name: 'Fit timeline', detail: 'Show the full timeline', keys: '0', enabled: !!project, run: () => timeline?.zoomBy(0) },
+    { name: 'Reset caption position', detail: 'Restore caption alignment across the project', enabled: !!project?.lyrics.length && !project?.tracks?.lock_lyrics, run: resetCaptionPositions },
     { name: 'Select tool', detail: 'Move and trim items', keys: 'A', run: () => (tool = 'select') },
     { name: 'Blade tool', detail: 'Click a clip to cut it', keys: 'B', run: () => (tool = 'blade') },
     { name: snap ? 'Turn snapping off' : 'Turn snapping on', detail: 'Snap to edges and the playhead', keys: 'N', run: () => (snap = !snap) },
@@ -506,7 +564,7 @@
       .map(([key, what]) => ({ name: `Toggle ${what}`, detail: project?.tracks?.[key] ? 'Currently on' : 'Currently off', enabled: !!project, run: () => change({ op: 'tool', name: key }) })),
     { name: 'Preferences', detail: 'Interface, playback, timeline, captions and export', keys: 'Ctrl+,', run: () => (prefsOpen = true) },
     { name: 'Keyboard shortcuts', detail: 'See Studio key commands', keys: '?', run: () => (shortcutHelp = true) },
-    { name: focusView ? 'Leave focus viewer' : 'Focus viewer', detail: 'Give the viewer the whole window', keys: 'Alt+P', run: () => { focusView = !focusView; if (page === 'Media') page = 'Edit'; } },
+    { name: focusView ? 'Leave focus viewer' : 'Focus viewer', detail: 'Give the viewer the whole window', keys: 'Alt+P', run: toggleFocusViewer },
     { name: 'Fullscreen', detail: 'Toggle fullscreen', keys: 'F11', run: fullscreen },
     { name: 'Céline', detail: 'Ask the editing assistant', run: () => (side = 'celine') },
     ...pages.filter((name) => name !== page).map((name) => ({ name: `${name} page`, detail: 'Switch page', run: () => pick(name) })),
@@ -527,7 +585,7 @@
     <button class="ib" aria-label="Redo" title="Redo (Ctrl+Y)" onclick={() => change({ op: 'redo' })} disabled={!current?.can_redo}>↷</button>
     <span class="status" data-tauri-drag-region>{current?.status ?? ''}</span>
     <div class="title" data-tauri-drag-region>{project?.name ?? 'Sl-Envy Studio'}</div>
-    <span class="badge" title="Sl-Envy Studio">Studio 0.9.25</span>
+    <span class="badge" title="Sl-Envy Studio">Studio 0.9.26</span>
     <button class="ib" title="Search actions (Ctrl+K)" onclick={() => (searching = true)}>Search</button>
     <button class="ib" class:on={side === 'inspector'} aria-pressed={side === 'inspector'} title="Inspector (I)" onclick={() => showSide('inspector')}>Inspector</button>
     <button class="celine-toggle" class:on={side === 'celine'} onclick={() => showSide('celine')} aria-pressed={side === 'celine'}>
@@ -559,7 +617,7 @@
     <Lyrics bind:this={lyricsPanel} {project} bind:playhead bind:selected onedit={async (edit) => { await change(edit); }} onaudition={audition}
       onprefs={() => (prefsOpen = true)} onapply={applyTranscript} />
     {:else if page === 'Look' && project}
-    <Look {project} {selected} {playhead} onedit={change} onselect={(item) => (selected = item)} onimport={() => addMedia()} />
+    <Look bind:this={lookPanel} {project} {selected} {playhead} onedit={change} onselect={(item) => (selected = item)} onimport={() => addMedia()} />
     {:else if page === 'Deliver' && project}
     <Deliver {project} onedit={async (edit) => { await change(edit); }} onsrt={() => srt(true)}
       hardware={prefs?.hardware_export ?? true} onhardware={setHardwareExport} />
@@ -610,9 +668,15 @@
 
     {#if page !== 'Media'}
     <section class="monitor glass" aria-label="Viewer">
-      <div class="bar"><strong>{project ? `Timeline · ${project.name}` : 'Viewer'}</strong><span class="mono tc">{timecode(playhead, project?.fps ?? 30)}</span></div>
+      <div class="bar"><strong>{project ? `Timeline · ${project.name}` : 'Viewer'}</strong>
+        <input class="mono tc" aria-label="Playhead timecode" title="Type a timecode and press Enter" spellcheck="false"
+          disabled={!project} value={timeDraft ?? timecode(playhead, project?.fps ?? 30)}
+          onfocus={(event) => { timeDraft = event.currentTarget.value; event.currentTarget.select(); }}
+          oninput={(event) => (timeDraft = event.currentTarget.value)} onblur={() => (timeDraft = null)} onkeydown={submitTimecode} />
+      </div>
       <Viewer {project} bind:playhead {playing} {scrubbing} fast={playing ? nativeRun : canPlayNative}
         lite={prefs?.lite_preview} muted={previewMuted} ambient={animateAmbient}
+        oncaptionedit={editCaption} oncaptioncontext={captionMenu} oncaptionmove={placeCaption}
         onend={() => (playing = false)} {refresh} bind:size={viewerSize} />
       <div class="transport">
         <button class="ib" aria-label="Back one second" onclick={() => step(-1)} disabled={!project}>⏮</button>
@@ -645,7 +709,7 @@
       <ToolsMenu {project} {playhead} {busy} onedit={change} onbeats={findBeats} oncaptions={makeCaptions} onprefs={() => (prefsOpen = true)} />
       <span class="beats">{project?.beats.length ? `${project.beats.length} beats` : ''}</span>
     </div>
-    <Timeline {project} bind:playhead bind:selected bind:scrubbing oncontext={timelineMenu} {tool} {snap} {snapBeats}
+    <Timeline bind:this={timeline} {project} bind:playhead bind:selected bind:scrubbing oncontext={timelineMenu} {tool} {snap} {snapBeats}
       videoHeight={prefs?.video_lane_height} audioHeight={prefs?.audio_lane_height}
       onedit={change} ondropfiles={(paths, at) => addPaths(paths, at)} />
     <nav class="pages" aria-label="Pages">
@@ -708,7 +772,8 @@
   .unfocus { position: fixed; top: 14px; right: 16px; z-index: 25; background: rgba(30, 30, 34, .8); }
   .bar { height: 34px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; border-bottom: 1px solid var(--hair); color: var(--muted); }
   .bar strong { color: var(--text); font-weight: 600; }
-  .tc { color: var(--soft); }
+  .tc { color: var(--soft); width: 12ch; font-size: inherit; padding: 0; text-align: right; border: 0; border-radius: 3px; background: transparent; }
+  .tc:focus-visible { outline: 1px solid var(--rose); }
 
   .pool { width: 360px; flex: none; transition: width .3s cubic-bezier(.2,.8,.2,1); display: flex; flex-direction: column; min-height: 0; }
   .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 12px; overflow-y: auto; align-content: start; }

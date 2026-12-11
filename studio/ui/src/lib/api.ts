@@ -7,7 +7,15 @@ export type ItemKind = 'clip' | 'lyric' | 'audio' | 'image' | 'slow' | 'adjustme
 export interface ItemId { kind: ItemKind; index: number }
 export interface WaveRef { path: string; from: number; rate: number }
 export interface Item { id: ItemId | null; name: string; start: number; end: number; track: number; wave?: WaveRef | null; color?: string | null }
-export interface LyricItem extends Item { confidence?: number | null; reviewed?: boolean; look?: number | null }
+export interface CaptionPoseKey {
+  time: number; x_pct: number; y_pct: number; scale_pct: number; rotation_deg: number; easing: string;
+}
+export interface CaptionLayout {
+  anchor: [number, number]; horizontal: 'left' | 'center' | 'right'; vertical: 'top' | 'middle' | 'bottom';
+  font_size: number; text: string; font: string; bold: boolean; italic: boolean;
+  animation: string; animation_seconds: number; keys: CaptionPoseKey[]; movable: boolean;
+}
+export interface LyricItem extends Item { confidence?: number | null; reviewed?: boolean; look?: number | null; caption?: CaptionLayout }
 export type LyricAction =
   | { kind: 'add'; at: number }
   | { kind: 'delete' | 'merge' | 'mix_looks'; indices: number[] }
@@ -631,6 +639,13 @@ export async function listFolder(path: string): Promise<LibraryClip[]> {
       game: path.includes('Medal') ? games[i % 6] : '', kind: 'video' as const, bytes: 4e7 + i * 1e6, modified: now - i * 5400 }));
   }
   return invoke<LibraryClip[]>('list_folder', { path });
+}
+export async function clipDurations(paths: string[]): Promise<[string, number | null][]> {
+  if (!inTauri) return paths.map((path) => {
+    const index = Number(path.match(/clip(\d+)\.mp4$/)?.[1] ?? 0);
+    return [path, 18 + index * 11];
+  });
+  return invoke('clip_durations', { paths });
 }
 export function thumbUrl(path: string): string {
   if (!inTauri) return '';

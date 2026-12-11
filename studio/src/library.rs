@@ -2,7 +2,9 @@
 //! projects and autosaved drafts. Shares Classic's data folder.
 use serde::{Deserialize, Serialize};
 use sl_envy_engine::{import, media, storage};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
 fn read_json<T: for<'a> Deserialize<'a> + Default>(name: &str) -> T {
@@ -134,6 +136,36 @@ pub fn list(folder: &Path) -> Vec<Clip> {
     out
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct Fingerprint { bytes: u64, modified: SystemTime }
+
+type DurationCache = HashMap<PathBuf, (Fingerprint, f64)>;
+
+fn cached_duration(cache: &mut DurationCache, path: &Path, probe: impl FnOnce() -> Option<f64>) -> Option<f64> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() { return None; }
+    let fingerprint = Fingerprint { bytes: metadata.len(), modified: metadata.modified().ok()? };
+    if let Some(&(known, seconds)) = cache.get(path) {
+        if known == fingerprint { return Some(seconds); }
+    }
+    let seconds = probe().filter(|value| value.is_finite() && *value > 0.0)?;
+    if cache.len() >= 8192 { cache.clear(); }
+    cache.insert(path.to_path_buf(), (fingerprint, seconds));
+    Some(seconds)
+}
+
+pub fn durations(paths: Vec<String>) -> Vec<(String, Option<f64>)> {
+    static CACHE: LazyLock<Mutex<DurationCache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    paths.into_iter().take(12).map(|path| {
+        let source = Path::new(&path);
+        let seconds = if kind_of(source) == Some("video") {
+            // Keep duration probing serial, including during a folder switch.
+            cached_duration(&mut CACHE.lock().unwrap(), source, || media::probe(source).ok().map(|clip| clip.duration()))
+        } else { None };
+        (path, seconds)
+    }).collect()
+}
+
 /// A small JPEG poster for a video, cached in the data folder.
 pub fn thumbnail(path: &Path) -> Result<Vec<u8>, String> {
     use std::hash::{Hash, Hasher};
@@ -204,4 +236,19 @@ pub fn autosave_seconds() -> u64 {
     #[derive(Deserialize, Default)] #[serde(default)] struct P { autosave_seconds: u64 }
     let p: P = read_json("preferences.json");
     if p.autosave_seconds == 0 { 60 } else { p.autosave_seconds }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duration_cache_reuses_only_matching_file_fingerprints() {
+        let path = std::env::current_exe().unwrap();
+        let mut cache = DurationCache::new();
+        assert_eq!(cached_duration(&mut cache, &path, || Some(5.0)), Some(5.0));
+        assert_eq!(cached_duration(&mut cache, &path, || panic!("Cache should be used")), Some(5.0));
+        cache.get_mut(&path).unwrap().0.bytes += 1;
+        assert_eq!(cached_duration(&mut cache, &path, || Some(18.0)), Some(18.0));
+    }
 }

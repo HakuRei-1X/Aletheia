@@ -18,6 +18,8 @@
   const pages = ['Overview', 'Text', 'Picture', 'Overlays & key'] as const;
   let tab = $state<typeof pages[number]>('Overview');
 
+  export function openText() { tab = 'Text'; }
+
   let shown = $state<Inspection | null>(null);
   let error = $state<string | null>(null);
 
