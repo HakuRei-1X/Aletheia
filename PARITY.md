@@ -191,10 +191,10 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | Requirement | Studio | Evidence or remaining work |
 | --- | --- | --- |
 | Exact preview plus smooth Fast playback | Partial | Both handle audio-only timelines and mixer routing. Fast lacks Exact's FFmpeg limiter. Compare picture and audio output against export. |
-| Fast temperature/tint and common spatial/color effects | Partial | CSS approximations in [fastfx.ts](studio/ui/src/lib/fastfx.ts). Check temperature/tint against rendered pixels. |
-| Fast gamma, posterize, duotone, pixelate, neon edges, grain, RGB split and text effects | Missing | No corresponding full rendering in the web fast path. |
-| Smooth scrubbing and native decoding | Partial | Coalesced FFmpeg frame requests and browser scrubbing are present. Add reusable frames/proxies, measure seek latency and evaluate the native decoder path. |
-| One-file Windows release and install | Partial | The PC 0.9.18 MSVC executable uses the static WebView2 loader. Verify isolated launch and produce/test the single-file installer. |
+| Fast temperature/tint and common spatial/color effects | Partial | Affected projects use Exact when Fast is selected. Native Fast rendering performance remains outstanding for these styles. |
+| Fast gamma, posterize, duotone, pixelate, neon edges, grain, RGB split and text effects | Partial | Fast hands affected projects to the shared Exact renderer. Windows playback verified the fallback with gamma. Native Fast rendering remains outstanding. |
+| Smooth scrubbing and native decoding | Partial | Exact uses half-size, frame-aligned drafts during scrubs and a bounded cache for revisits. Windows testing verified a cache hit after seeking away. Seek benchmarks and a native decoder remain outstanding. |
+| One-file Windows release and install | Done | The x64 MSVC app launches without a loader DLL. The single-file Tauri NSIS installer passed a temporary per-user install and uninstall on Windows. |
 | Every page and shortcut on Windows | Partial | Source review done. Run the desktop pass with a project containing audio, video, captions and an image. |
 | Undo/redo, timing, stutter and memory | Partial | Existing checks provide a baseline. Add regression tests for fixes and run repeated edit/play/scrub cycles. |
 | LRCLIB, Whisper and Céline with real data | Done | Live LRCLIB, local Whisper and the installed Céline model were exercised in Studio on Windows. |

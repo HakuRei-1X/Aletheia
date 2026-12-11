@@ -15,7 +15,8 @@ if errorlevel 1 goto failed
 cargo build --release --locked
 if errorlevel 1 goto failed
 echo Build succeeded: studio\target\release\sl-envy-studio.exe
-echo Keep WebView2Loader.dll next to the EXE. FFmpeg must be beside it or in PATH.
+echo The Windows MSVC target links the WebView2 loader. WebView2 Runtime is required.
+echo FFmpeg must be beside Studio or in PATH.
 pause
 exit /b 0
 :failed

@@ -1,5 +1,31 @@
 # Sl-Envy Studio handoff
 
+## Studio 0.9.25 · 2026-12-12
+
+Fast keeps WebView playback for projects it can display faithfully. Projects
+using advanced picture effects, caption effects, or a keyed foreground fall
+back to the shared Exact renderer, with the reason shown in the transport.
+Exact scrubbing renders a half-resolution, frame-aligned draft and requests a
+full-resolution frame after release. A 64-frame, 24 MiB cache reuses requested
+frames until the project is edited. Native Fast effect rendering and a native
+decoder remain in `PARITY.md`.
+
+The MSVC portable app uses the static WebView2 loader. To bundle the release
+as a single NSIS setup file, run this from the `studio` directory after the
+UI and MSVC release builds. The command uses Tauri CLI 2.13.0.
+
+```powershell
+tauri bundle --bundles nsis --config tauri.nsis.conf.json --no-sign --no-binary-patching --ci
+```
+
+The setup installs per user. It uses Microsoft's WebView2 bootstrapper on
+systems that still need the runtime. FFmpeg and FFprobe use the existing
+installation or PATH. The temporary Windows installation and uninstall test
+confirmed that setup included the same versioned build and installed no loader
+DLL. The Windows app check confirmed Exact playback when Fast is selected for
+a gamma project and a cache hit on a repeat seek. Studio passed 22 Rust tests
+and five frontend tests. The release is still a preview.
+
 ## Studio 0.9.24 · 2026-12-12
 
 Classic and Studio now use the same Céline feature catalog. Studio opens
