@@ -1,0 +1,54 @@
+# Sl-Envy Studio handoff
+
+## Studio 0.9.19 · 2026-12-12
+
+Branch `studio-0.9` is based on remote `f32a5a1` (0.9.16) and includes the
+PC's `5941da9` (0.9.17) and `51ed562` (0.9.18) commits. Classic 0.9.9 is the
+reference application. The previous handoff was available in Downloads and
+described Studio 0.9.3. `PARITY.md` records the current source audit.
+
+### Changes
+
+- The Audio page has a track selector, audio-only import, track gain and
+  fades, a main song file picker, caption-driven music ducking and beat
+  detection. Edits use the project undo history.
+- Ending the export at the last audio or video item keeps the editable
+  timeline and marks the earlier export end.
+- Fast preview follows track ranges, fades, mute, gain and ducking.
+  It uses WebView audio and leaves limiting to the Exact/export path.
+- Exact can start an audio-only project. Playback events carry a run ID so
+  finishing an earlier request cannot stop a newer run or move its playhead.
+
+### Build and verification
+
+Run these commands from the repository root with Node 22 and the Windows
+MSVC Rust toolchain.
+
+```powershell
+npm.cmd --prefix studio/ui ci
+npm.cmd --prefix studio/ui run check
+npm.cmd --prefix studio/ui test
+npm.cmd --prefix studio/ui run build
+cargo test --workspace --locked
+cargo test --manifest-path studio/Cargo.toml --locked
+cargo build --manifest-path studio/Cargo.toml --release --locked
+```
+
+The build embeds `studio/ui/dist`. Keep Vite's CSS minification off to preserve
+the glass backdrop rendering. The MSVC build uses the static WebView2 loader
+and needs the WebView2 Runtime on Windows. GNU builds still need their loader
+DLL. FFmpeg and FFprobe can be beside Studio or on PATH. Whisper and Céline
+can use the `speech` and `assistant` folders from the Classic installation.
+
+The 0.9.18 baseline passed 165 locked Rust tests and 16 FFmpeg render smoke
+tests. The 0.9.19 Audio source passed 167 locked Classic/engine tests, five
+Studio Rust tests, three Fast audio tests and the targeted audio-only FFmpeg
+preview test. The Windows release smoke test is in progress.
+
+### Remaining work
+
+Render queue and hardware encoding on Deliver are next. Then follow the
+remaining items in `PARITY.md` in the requested order. Classic's selected
+audio-track beat source and transcription entry point remain outstanding.
+Real LRCLIB lookup, Whisper and Céline verification are pending. Studio
+remains a preview until the parity and Windows verification pass.

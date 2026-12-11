@@ -6,7 +6,7 @@ use serde::Serialize;
 use sl_envy_engine::{audio::AudioPreview, model::Project, preview};
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{self, Sender},
         Arc, Mutex,
     },
@@ -67,17 +67,21 @@ impl Audio {
 
 #[derive(Clone, Serialize)]
 pub struct Started {
+    pub run_id: u32,
     pub sound: bool,
     pub note: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
 struct Stopped {
+    run_id: u32,
     at: f64,
     error: Option<String>,
 }
 
 struct Run {
+    id: u32,
+    frames: Arc<Frames>,
     stop: Arc<AtomicBool>,
     position: Arc<Mutex<f64>>,
 }
@@ -85,12 +89,13 @@ struct Run {
 pub struct Player {
     app: AppHandle,
     audio: Audio,
-    run: Mutex<Option<Run>>,
+    next_id: AtomicU32,
+    run: Arc<Mutex<Option<Run>>>,
 }
 
 impl Player {
     pub fn start(app: AppHandle) -> Self {
-        Self { audio: Audio::start(app.clone()), app, run: Mutex::new(None) }
+        Self { audio: Audio::start(app.clone()), app, next_id: AtomicU32::new(1), run: Arc::default() }
     }
 
     /// Call after every project change so the sound is ready by the time Play is pressed.
@@ -99,9 +104,10 @@ impl Player {
     }
 
     pub fn play(&self, project: Project, frames: Arc<Frames>, at: f64, width: u32, height: u32) -> Result<Started, String> {
-        self.pause();
-        if project.clips.is_empty() { return Err("The project has no video yet.".into()); }
         let duration = project.duration();
+        if duration <= 0.0 { return Err("The project has no timeline yet.".into()); }
+        let mut slot = self.run.lock().unwrap();
+        if let Some(run) = slot.take() { self.stop(run); }
         let at = if at >= duration - 0.05 { 0.0 } else { at.max(0.0) };
         let (tx, rx) = mpsc::channel();
         self.audio.0.send(AudioCmd::Play(at, tx)).map_err(|_| "The audio thread stopped.")?;
@@ -112,31 +118,45 @@ impl Player {
         };
         let stop = Arc::new(AtomicBool::new(false));
         let position = Arc::new(Mutex::new(at));
-        *self.run.lock().unwrap() = Some(Run { stop: Arc::clone(&stop), position: Arc::clone(&position) });
+        let run_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        frames.start_playback(run_id);
+        *slot = Some(Run { id: run_id, frames: Arc::clone(&frames), stop: Arc::clone(&stop), position: Arc::clone(&position) });
         let (app, audio) = (self.app.clone(), self.audio.clone());
-        thread::Builder::new().name("studio-playback".into()).spawn(move || {
-            let error = stream(&project, &frames, &audio, sound, at, width, height, &stop, &position).err();
-            if !stop.swap(true, Ordering::SeqCst) {
+        let live = Arc::clone(&self.run);
+        if let Err(error) = thread::Builder::new().name("studio-playback".into()).spawn(move || {
+            let error = stream(&project, &frames, &audio, sound, at, width, height, &stop, &position, run_id).err();
+            let mut live = live.lock().unwrap();
+            if live.as_ref().is_some_and(|run| run.id == run_id) {
+                let run = live.take().unwrap();
+                run.frames.stop_playback(run_id);
                 let _ = audio.0.send(AudioCmd::Pause);
-                let _ = app.emit("stopped", Stopped { at: *position.lock().unwrap(), error });
+                let _ = app.emit("stopped", Stopped { run_id, at: *position.lock().unwrap(), error });
             }
-        }).map_err(|e| e.to_string())?;
-        Ok(Started { sound, note })
+        }) {
+            if let Some(run) = slot.take() { self.stop(run); }
+            return Err(error.to_string());
+        }
+        Ok(Started { run_id, sound, note })
     }
 
     /// Stops playback and returns where it stopped.
     pub fn pause(&self) -> Option<f64> {
-        let run = self.run.lock().unwrap().take()?;
+        let mut slot = self.run.lock().unwrap();
+        slot.take().map(|run| self.stop(run))
+    }
+
+    fn stop(&self, run: Run) -> f64 {
         run.stop.store(true, Ordering::SeqCst);
+        run.frames.stop_playback(run.id);
         let _ = self.audio.0.send(AudioCmd::Pause);
         let at = *run.position.lock().unwrap();
-        Some(at)
+        at
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn stream(project: &Project, frames: &Frames, audio: &Audio, sound: bool, at: f64, width: u32, height: u32,
-          stop: &AtomicBool, position: &Mutex<f64>) -> Result<(), String> {
+          stop: &AtomicBool, position: &Mutex<f64>, run_id: u32) -> Result<(), String> {
     let rate = project.fps.clamp(1.0, MAX_FPS);
     let mut stream = preview::Stream::start(project, width.min(1920), height.min(1080), at, rate)?;
     let duration = project.duration();
@@ -158,7 +178,7 @@ fn stream(project: &Project, frames: &Frames, audio: &Audio, sound: bool, at: f6
         }
         if clock() - time > 1.5 / rate { continue; }
         *position.lock().unwrap() = time;
-        frames.show(jpeg, time);
+        frames.show(jpeg, time, run_id);
     }
     // Let the sound reach the end of the timeline before stopping.
     while !stop.load(Ordering::SeqCst) && clock() < duration - 0.02 && began.elapsed().as_secs_f64() < duration - at + 1.0 {

@@ -7,9 +7,13 @@ use crate::{
     storage::{self, History},
 };
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 pub struct Session {
+    id: u64,
     pub project: Project,
     pub path: Option<PathBuf>,
     pub history: History,
@@ -27,7 +31,7 @@ pub enum Edit {
     Look { key: String, value: serde_json::Value },
     /// New text for several lyric lines at once (timings stay).
     Texts { changes: Vec<(usize, String)> },
-    /// A project-wide tool: track switches, join, close gaps, bars, beat cuts.
+    /// A project-wide tool: track switches, mixing, timeline edits and beat cuts.
     Tool { name: String, #[serde(default)] at: f64, #[serde(default)] value: serde_json::Value },
     Undo,
     Redo,
@@ -53,12 +57,22 @@ pub struct DragResult {
 }
 
 impl Session {
+    fn from_project(project: Project, path: Option<PathBuf>) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let history = History::new(&project);
+        Self { id, project, path, history }
+    }
+
+    /// Stable across edits and saves so an asynchronous tool can check that
+    /// the project it started in is still open.
+    pub fn id(&self) -> u64 { self.id }
+
     pub fn open(path: PathBuf) -> Result<Self, String> {
         let text = std::fs::read_to_string(&path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
         let mut project: Project = serde_json::from_str(&text).map_err(|e| format!("Not an Sl-Envy project: {e}"))?;
         project.assign_media_colors();
-        let history = History::new(&project);
-        Ok(Self { project, path: Some(path), history })
+        Ok(Self::from_project(project, Some(path)))
     }
 
     fn beat_marks(&self) -> beats::Marks<'_> {
@@ -110,7 +124,14 @@ impl Session {
             }
             Edit::Tool { name, at, value } => {
                 let on = value.as_bool();
-                let flag = |f: &mut bool| -> bool { let next = on.unwrap_or(!*f); let changed = *f != next; *f = next; changed };
+                let flag = |f: &mut bool| {
+                    let next = on.unwrap_or(!*f);
+                    set_if_changed(f, next)
+                };
+                let number = |min: f64, max: f64| {
+                    value.as_f64().filter(|n| n.is_finite()).map(|n| n.clamp(min, max))
+                        .ok_or_else(|| format!("{name} needs a number."))
+                };
                 let changed = match name.as_str() {
                     "show_video" => flag(&mut p.show_video),
                     "mute_video" => flag(&mut p.mute_video),
@@ -121,6 +142,30 @@ impl Session {
                     "show_images" => flag(&mut p.show_images),
                     "show_adjustments" => flag(&mut p.show_adjustments),
                     "mix_game_audio" => flag(&mut p.mix_game_audio),
+                    "end_at_audio" => flag(&mut p.end_at_audio),
+                    "song_volume" => {
+                        if p.song.is_none() { return Err("Add a main song first.".into()); }
+                        set_if_changed(&mut p.song_volume, number(0.0, 2.0)? as f32)
+                    }
+                    "remove_song" => {
+                        if p.song.take().is_none() { return Ok(false); }
+                        p.song_duration = None;
+                        p.song_color = None;
+                        true
+                    }
+                    "ducking_enabled" => {
+                        let changed = flag(&mut p.ducking.enabled);
+                        if changed && p.ducking.enabled && p.ducking.ranges.is_empty() {
+                            p.ducking.ranges = caption_ranges(p);
+                        }
+                        changed
+                    }
+                    "ducking_level" => set_if_changed(&mut p.ducking.level, number(0.0, 1.0)? as f32),
+                    "ducking_ramp" => set_if_changed(&mut p.ducking.ramp, number(0.05, 1.0)?),
+                    "ducking_caption_ranges" => {
+                        let ranges = caption_ranges(p);
+                        set_if_changed(&mut p.ducking.ranges, ranges)
+                    }
                     "join" => {
                         let joined = p.clip_at(at).is_some_and(|(i, _)| p.join_next_clip(i));
                         if !joined { return Err("Put the playhead on the first half of a split pair.".into()); }
@@ -188,7 +233,7 @@ impl Session {
     /// A new, empty project that hasn't been saved yet.
     pub fn new_project() -> Self {
         let project = Project { name: "New project".into(), ..Project::default() };
-        Session { history: History::new(&project), project, path: None }
+        Self::from_project(project, None)
     }
 
     /// Adds imported files as one undoable step.
@@ -198,6 +243,19 @@ impl Session {
         let added = crate::import::add(&mut project, items);
         self.adopt(project);
         added
+    }
+
+    /// Install a probed main song as one undoable edit.
+    pub fn import_song(&mut self, path: PathBuf, duration: f64) -> bool {
+        if self.project.song.as_ref() == Some(&path) && self.project.song_duration == Some(duration) {
+            return false;
+        }
+        let mut project = self.project.clone();
+        if project.song.as_ref() != Some(&path) { project.song_color = None; }
+        project.song = Some(path);
+        project.song_duration = Some(duration);
+        self.adopt(project);
+        true
     }
 
     /// Replaces the project with an edited copy (a draft the user kept), as
@@ -221,6 +279,19 @@ impl Session {
     }
 }
 
+fn set_if_changed<T: PartialEq>(field: &mut T, next: T) -> bool {
+    if *field == next { return false; }
+    *field = next;
+    true
+}
+
+fn caption_ranges(project: &Project) -> Vec<[f64; 2]> {
+    project.lyrics.iter().filter_map(|line| {
+        (line.start.is_finite() && line.end.is_finite() && line.end > line.start)
+            .then_some([line.start, line.end])
+    }).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,7 +302,61 @@ mod tests {
                       {"name":"B","path":"b.mkv","fps":30,"width":64,"height":64,"has_audio":false,"source_start":0,"source_end":4}],
             "lyrics": [{"start":1,"end":2,"text":"Line"}]
         })).unwrap();
-        Session { history: History::new(&project), project, path: None }
+        Session::from_project(project, None)
+    }
+
+    fn tool(name: &str, value: serde_json::Value) -> Edit {
+        Edit::Tool { name: name.into(), at: 0.0, value }
+    }
+
+    #[test]
+    fn main_song_add_replace_and_remove_round_trip_through_history() {
+        let mut session = session();
+        let original_id = session.id();
+        let song = PathBuf::from("original.wav");
+        assert!(session.import_song(song.clone(), 3.0));
+        assert!(!session.import_song(song.clone(), 3.0));
+        assert!(session.apply(tool("song_volume", serde_json::json!(1.5))).unwrap());
+        assert!(session.import_song(PathBuf::from("new.wav"), 7.0));
+        assert_eq!(session.project.song_volume, 1.5);
+        assert_eq!(session.project.song_duration, Some(7.0));
+        assert!(session.apply(tool("remove_song", serde_json::Value::Null)).unwrap());
+        assert!(session.project.song.is_none() && session.project.song_color.is_none());
+        assert_eq!(session.project.song_duration, None);
+        assert!(session.apply(Edit::Undo).unwrap());
+        assert_eq!(session.project.song, Some(PathBuf::from("new.wav")));
+        assert!(session.apply(Edit::Undo).unwrap());
+        assert_eq!(session.project.song, Some(song));
+        assert_eq!(session.project.song_duration, Some(3.0));
+        assert_eq!(session.id(), original_id);
+        assert_ne!(Session::new_project().id(), original_id);
+    }
+
+    #[test]
+    fn mixer_controls_update_ranges_and_reject_invalid_input() {
+        use serde_json::json;
+        let mut session = session();
+        assert!(session.apply(tool("song_volume", json!(0.5))).is_err());
+        assert!(session.apply(tool("ducking_level", json!("loud"))).is_err());
+        assert!(!session.history.can_undo());
+        assert!(session.apply(tool("ducking_enabled", json!(true))).unwrap());
+        assert_eq!(session.project.ducking.ranges, [[1.0, 2.0]]);
+        assert!(!session.apply(tool("ducking_enabled", json!(true))).unwrap());
+        assert!(session.apply(tool("ducking_level", json!(0.5))).unwrap());
+        assert_eq!(session.project.ducking.level, 0.5);
+        assert!(session.apply(tool("ducking_ramp", json!(5))).unwrap());
+        assert_eq!(session.project.ducking.ramp, 1.0);
+        assert!(session.apply(Edit::Times {
+            item: Item::Lyric(0), start: 1.5, end: 2.5, track_delta: 0,
+        }).unwrap());
+        assert!(session.apply(tool("ducking_caption_ranges", json!(null))).unwrap());
+        assert_eq!(session.project.ducking.ranges, [[1.5, 2.5]]);
+        assert!(session.apply(Edit::Undo).unwrap());
+        assert_eq!(session.project.ducking.ranges, [[1.0, 2.0]]);
+        assert!(session.apply(tool("end_at_audio", json!(false))).unwrap());
+        assert!(!session.project.end_at_audio);
+        assert!(session.apply(Edit::Undo).unwrap());
+        assert!(session.project.end_at_audio);
     }
 
     #[test]

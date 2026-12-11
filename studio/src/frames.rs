@@ -27,6 +27,7 @@ struct Shared {
     latest: Option<Arc<Vec<u8>>>,
     /// Numbers every picture the page hears about, from either source.
     shown: u64,
+    playback: Option<u32>,
 }
 
 /// What the page hears when a picture is ready (or failed).
@@ -36,6 +37,7 @@ struct FrameEvent {
     at: f64,
     ms: u64,
     error: Option<String>,
+    run_id: Option<u32>,
 }
 
 pub struct Frames {
@@ -59,10 +61,24 @@ impl Frames {
         Self { app, shared, news }
     }
 
-    /// Shows a picture from playback right away.
-    pub fn show(&self, jpeg: Vec<u8>, at: f64) {
+    pub fn start_playback(&self, run_id: u32) {
+        let mut shared = self.shared.0.lock().unwrap();
+        shared.playback = Some(run_id);
+        // Invalidate a still already rendering before playback began.
+        shared.revision += 1;
+        shared.wanted = None;
+    }
+
+    pub fn stop_playback(&self, run_id: u32) {
+        let mut shared = self.shared.0.lock().unwrap();
+        if shared.playback == Some(run_id) { shared.playback = None; }
+    }
+
+    /// Shows a picture from the current playback right away.
+    pub fn show(&self, jpeg: Vec<u8>, at: f64, run_id: u32) {
         let id = {
             let mut shared = self.shared.0.lock().unwrap();
+            if shared.playback != Some(run_id) { return; }
             shared.latest = Some(Arc::new(jpeg));
             shared.shown += 1;
             shared.shown
@@ -70,7 +86,7 @@ impl Frames {
         self.news.notify_all();
         // The page only needs the time from playback pictures; the stream
         // carries the picture itself.
-        let _ = self.app.emit("frame", FrameEvent { id, at, ms: 0, error: None });
+        let _ = self.app.emit("frame", FrameEvent { id, at, ms: 0, error: None, run_id: Some(run_id) });
     }
 
     pub fn set_project(&self, project: Project) {
@@ -84,7 +100,9 @@ impl Frames {
 
     pub fn request(&self, at: f64, width: u32, height: u32) {
         let (lock, wake) = &*self.shared;
-        lock.lock().unwrap().wanted = Some(Request { at, width, height });
+        let mut shared = lock.lock().unwrap();
+        if shared.playback.is_some() { return; }
+        shared.wanted = Some(Request { at, width, height });
         wake.notify_one();
     }
 
@@ -127,6 +145,6 @@ fn run(app: AppHandle, shared: Arc<(Mutex<Shared>, Condvar)>, news: Arc<Condvar>
             }
         };
         news.notify_all();
-        let _ = app.emit("frame", FrameEvent { id, at: request.at, ms: began.elapsed().as_millis() as u64, error });
+        let _ = app.emit("frame", FrameEvent { id, at: request.at, ms: began.elapsed().as_millis() as u64, error, run_id: None });
     }
 }

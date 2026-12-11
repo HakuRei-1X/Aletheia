@@ -3,6 +3,7 @@
   import { onMount, untrack } from 'svelte';
   import { inTauri, mediaUrl, nativePlan, onFrame, requestFrame, streamUrl, type NativePlan, type ProjectView } from './api';
   import { frameFx } from './fastfx';
+  import { FastAudio } from './fastaudio';
 
   let {
     project,
@@ -31,32 +32,45 @@
   let videos = $state<HTMLVideoElement[]>([]);
   let shown = $state(0);
   let urls = $state<Record<string, string>>({});
-  const sounds = new Map<string, HTMLAudioElement>();
+  const audio = new FastAudio((message) => (error = message));
   const loaded = ['', ''];
   let raf = 0;
   // Every playback loop carries the run it belongs to. Starting, stopping or
   // closing the viewer ends the run, so an old loop can never keep a second
   // video or sound playing, or drag the playhead back.
   let run = 0;
+  let planRequest = 0;
+  let pendingPlan: Promise<NativePlan | null> | null = null;
   let alive = true;
   const live = $derived(native || scrub);
   const canNative = $derived(fast && (inTauri || !!(globalThis as { __demoPlan?: unknown }).__demoPlan));
 
-  async function loadPlan() {
+  async function loadPlan(request: number) {
     const p = await nativePlan();
+    if (request !== planRequest || !alive) return null;
     if (!p) { plan = null; return null; }
-    const missing = [...new Set([...p.segments.map((s) => s.path), ...p.sounds.map((s) => s.path), ...(p.images ?? []).map((i) => i.path)])].filter((x) => !(x in urls));
-    if (missing.length) {
-      const got = await Promise.all(missing.map(async (x) => [x, await mediaUrl(x)] as const));
-      urls = { ...urls, ...Object.fromEntries(got) };
-    }
+    const paths = new Set([...p.segments.map((s) => s.path), ...p.sounds.map((s) => s.path), ...(p.images ?? []).map((i) => i.path)]);
+    const got = await Promise.all([...paths].map(async (path) => [path, urls[path] ?? await mediaUrl(path)] as const));
+    if (request !== planRequest || !alive) return null;
+    urls = Object.fromEntries(got);
     if (JSON.stringify(plan) !== JSON.stringify(p)) plan = p;
     return plan;
   }
   // Keep the plan current while paused so scrubbing can use the videos.
   $effect(() => {
     void refresh; void project;
-    if (canNative && project?.clips.length) void loadPlan();
+    if (canNative && project?.duration) {
+      const request = ++planRequest;
+      pendingPlan = loadPlan(request).catch((reason) => {
+        if (alive && request === planRequest) error = String(reason);
+        return null;
+      });
+    } else {
+      planRequest++;
+      pendingPlan = null;
+      plan = null;
+      urls = {};
+    }
   });
 
   const segAt = (p: NativePlan, t: number) => p.segments.findIndex((s) => t >= s.start && t < s.end);
@@ -65,24 +79,30 @@
     const src = urls[path];
     if (!src) return;
     if (loaded[k] !== src) { loaded[k] = src; v.src = src; v.currentTime = at; return; }
-    if (Math.abs(v.currentTime - at) > (force ? 0.04 : 0.5)) v.currentTime = at;
+    if (Math.abs(v.currentTime - at) > (force ? 0.01 : 0.5)) v.currentTime = at;
   }
 
   async function startNative() {
     const mine = ++run;
-    const p = plan && !scrub ? plan : await loadPlan();
-    if (mine !== run || !alive || !p || !p.segments.length || !playing) return;
+    audio.activate();
+    let pending = pendingPlan;
+    let p = await pending;
+    while (pending !== pendingPlan) { pending = pendingPlan; p = await pending; }
+    if (mine !== run || !alive || !playing) return;
+    if (!p || p.duration <= 0) { onend?.(); return; }
     cancelAnimationFrame(raf);
     native = true;
-    let t = playhead, last = performance.now(), stall = 0, current = -1, lastSeek = 0, written = t, seen = plan;
-    const now = () => performance.now();
+    let t = playhead >= p.duration ? 0 : playhead;
+    let last = performance.now(), stall = 0, current = -1, lastSeek = 0, written = playhead, seen = plan;
+    let wasScrubbing = false;
     const player = (k: number) => videos[k];
-    let tried = 0;
+    const attempted = new WeakMap<HTMLVideoElement, number>();
     const start = (v: HTMLVideoElement) => {
       // A broken file or a refused play() must not be retried every frame.
-      if (!v.paused || v.error || now() - tried < 500) return;
-      tried = now();
-      void v.play().catch((e) => { if (e?.name === 'NotAllowedError') { v.muted = true; void v.play().catch(() => {}); } });
+      const now = performance.now();
+      if (!v.paused || v.error || now - (attempted.get(v) ?? -Infinity) < 500) return;
+      attempted.set(v, now);
+      void v.play().catch(() => {});
     };
     const tick = () => {
       if (mine !== run || !alive || !playing || !plan) return;
@@ -90,16 +110,23 @@
       const dt = Math.min(0.1, (at - last) / 1000);
       last = at;
       // Dragged the playhead (or the plan changed under us): jump there and keep playing.
-      if (Math.abs(playhead - written) > 0.04 || plan !== seen) { if (Math.abs(playhead - written) > 0.04) t = Math.min(playhead, plan.duration); current = -1; seen = plan; }
+      const moved = Math.abs(playhead - written) > 1e-6;
+      const seek = moved || wasScrubbing || plan !== seen;
+      if (seek) {
+        if (moved || wasScrubbing) t = Math.min(playhead, plan.duration);
+        current = -1;
+        seen = plan;
+      }
       if (scrubbing) {
         // While the playhead is held, show that frame live and hold the clock.
+        wasScrubbing = true;
+        for (const video of videos) video?.pause();
+        audio.pause();
         t = Math.min(playhead, plan.duration);
         const si = segAt(plan, t);
         const sg = plan.segments[si];
         if (sg && videos[0] && videos[1]) {
           const k = shown < 0 ? 0 : shown;
-          videos[k].pause();
-          for (const el of sounds.values()) el.pause();
           shown = k;
           if (loaded[k] !== urls[sg.path] && loaded[1 - k] === urls[sg.path]) shown = 1 - k;
           load(videos[shown], shown, sg.path, srcAt(sg, t), true);
@@ -107,6 +134,7 @@
         written = t; last = at; raf = requestAnimationFrame(tick);
         return;
       }
+      wasScrubbing = false;
       const i = segAt(plan, t);
       const seg = plan.segments[i];
       let advanced = false;
@@ -125,7 +153,7 @@
           current = i;
         }
         const cur = player(shown);
-        cur.playbackRate = Math.min(16, Math.max(0.0625, seg.speed)); if (!plan.video_sound) cur.muted = true;
+        cur.playbackRate = Math.min(16, Math.max(0.0625, seg.speed));
         start(cur);
         // The video is the clock while it plays smoothly.
         if (!cur.seeking && !cur.paused && cur.readyState >= 2) {
@@ -149,20 +177,7 @@
       if (!advanced && stall > 0.4) t += dt;
       if (t >= plan.duration) { playhead = plan.duration; stopNative(); onend?.(); return; }
       playhead = t; written = t;
-      // Sounds left over from an older plan (after an edit) must stop.
-      const keys = new Set(plan.sounds.map((s) => s.path + s.start));
-      for (const [key, el] of sounds) if (!keys.has(key)) { el.pause(); el.removeAttribute('src'); el.load(); sounds.delete(key); }
-      for (const snd of plan.sounds) {
-        let el = sounds.get(snd.path + snd.start);
-        if (!el) { el = new Audio(urls[snd.path]); el.preload = 'auto'; sounds.set(snd.path + snd.start, el); }
-        const on = t >= snd.start && t < snd.start + snd.length;
-        if (on) {
-          const at = snd.source + (t - snd.start) * snd.speed;
-          el.volume = Math.min(1, Math.max(0, snd.volume)); el.playbackRate = snd.speed;
-          if (Math.abs(el.currentTime - at) > 0.3) el.currentTime = at;
-          if (el.paused) void el.play().catch(() => {});
-        } else if (!el.paused) el.pause();
-      }
+      audio.tick(plan, urls, t, seek);
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
@@ -171,15 +186,17 @@
     run++;
     cancelAnimationFrame(raf);
     for (const v of videos) v?.pause();
-    for (const el of sounds.values()) el.pause();
+    audio.clear();
     // Keep the video picture up until the exact still for this spot arrives.
     if (native) scrub = true;
     native = false;
   }
   $effect(() => {
     // untrack: startNative reads the playhead, which must not restart playback.
-    if (playing && canNative) untrack(() => void startNative());
-    else if (!playing && native) stopNative();
+    if (playing && canNative) {
+      untrack(() => void startNative());
+      return () => untrack(stopNative);
+    }
   });
   // Scrubbing: seek the video straight to the spot for an instant, sharp picture.
   $effect(() => {
@@ -294,8 +311,7 @@
       cancelAnimationFrame(raf);
       clearTimeout(settle);
       for (const v of videos) if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
-      for (const el of sounds.values()) { el.pause(); el.removeAttribute('src'); el.load(); }
-      sounds.clear();
+      audio.close();
     };
   });
 </script>
@@ -305,9 +321,9 @@
     <div class="frame" style:width="{fit.w}px" style:height="{fit.h}px">
       <div class="layer" style:filter={fx?.filter || null} style:transform={fx?.transform ?? null}>
         <!-- svelte-ignore a11y_media_has_caption -->
-        <video class="native" class:on={live && shown === 0} bind:this={videos[0]} playsinline preload="auto"></video>
+        <video class="native" class:on={live && shown === 0} bind:this={videos[0]} muted playsinline preload="auto"></video>
         <!-- svelte-ignore a11y_media_has_caption -->
-        <video class="native" class:on={live && shown === 1} bind:this={videos[1]} playsinline preload="auto"></video>
+        <video class="native" class:on={live && shown === 1} bind:this={videos[1]} muted playsinline preload="auto"></video>
       </div>
       {#if fx}
         {#if fx.tone}<div class="wash" style:background={fx.tone}></div>{/if}

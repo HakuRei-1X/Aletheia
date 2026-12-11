@@ -36,8 +36,8 @@ fn black_jpeg(width: u32, height: u32) -> Result<Vec<u8>, String> {
 }
 
 fn render_still(project: &Project, width: u32, height: u32, at: f64) -> Result<Vec<u8>, String> {
-    if project.clips.is_empty() {
-        return Err("The project has no video yet.".into());
+    if project.duration() <= 0.0 {
+        return Err("The project has no timeline yet.".into());
     }
     let (width, height) = (even(width), even(height));
     let at = at.clamp(0.0, (project.duration() - 0.001).max(0.0));
@@ -109,8 +109,8 @@ pub struct Stream {
 
 impl Stream {
     pub fn start(project: &Project, width: u32, height: u32, at: f64, rate: f64) -> Result<Self, String> {
-        if project.clips.is_empty() {
-            return Err("The project has no video yet.".into());
+        if project.duration() <= 0.0 {
+            return Err("The project has no timeline yet.".into());
         }
         let (width, height) = (even(width), even(height));
         let job = render::prepare_live_preview(project, width, height, at, rate)?;
@@ -205,6 +205,27 @@ mod tests {
             count += 1;
         }
         assert!((9..=11).contains(&count), "one second at 10 fps gave {count} pictures");
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg"]
+    fn previews_an_audio_only_timeline() {
+        let folder = tempfile::tempdir().unwrap();
+        let music = folder.path().join("music.wav");
+        let status = media::background_ffmpeg()
+            .args(["-v", "error", "-f", "lavfi", "-i", "sine=d=0.5"])
+            .arg(&music).status().unwrap();
+        assert!(status.success());
+        let project = Project {
+            song: Some(music), song_duration: Some(0.5), export_width: 96, export_height: 64,
+            ..Project::default()
+        };
+
+        let still = still_jpeg(&project, 96, 64, 0.1).unwrap();
+        assert!(still.starts_with(&[0xFF, 0xD8]));
+        let mut playback = Stream::start(&project, 96, 64, 0.1, 10.0).unwrap();
+        let frame = playback.next_jpeg().unwrap().expect("video frame for an audio-only timeline");
+        assert!(frame.starts_with(&[0xFF, 0xD8]));
     }
 
     #[test]

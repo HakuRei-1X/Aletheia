@@ -8,6 +8,7 @@ pub struct ProjectView {
     pub name: String,
     pub path: String,
     pub duration: f64,
+    pub full_duration: f64,
     pub fps: f64,
     pub width: u32,
     pub height: u32,
@@ -21,6 +22,24 @@ pub struct ProjectView {
     pub beats: Vec<f64>,
     /// Classic's track switches: show, mute and lock.
     pub tracks: std::collections::BTreeMap<&'static str, bool>,
+    pub mixer: Mixer,
+}
+
+#[derive(Serialize)]
+pub struct Mixer {
+    pub song: Option<String>,
+    pub song_volume: f32,
+    pub tracks: Vec<MixerTrack>,
+    pub ducking_enabled: bool,
+    pub ducking_level: f32,
+    pub ducking_ramp: f64,
+    pub ducking_ranges: usize,
+}
+
+#[derive(Serialize)]
+pub struct MixerTrack {
+    pub index: usize,
+    pub name: String,
 }
 
 #[derive(Serialize)]
@@ -169,6 +188,7 @@ impl ProjectView {
             name,
             path: path.map(|p| p.display().to_string()).unwrap_or_default(),
             duration,
+            full_duration: full,
             fps: project.fps,
             width: project.export_width,
             height: project.export_height,
@@ -181,8 +201,57 @@ impl ProjectView {
             beats: beats::timeline_beats(project),
             tracks: [("show_video", project.show_video), ("mute_video", project.mute_video), ("show_audio", project.show_audio),
                 ("mute_audio", project.mute_audio), ("show_lyrics", project.show_lyrics), ("lock_lyrics", project.lock_lyrics),
-                ("show_images", project.show_images), ("show_adjustments", project.show_adjustments), ("mix_game_audio", project.mix_game_audio)]
+                ("show_images", project.show_images), ("show_adjustments", project.show_adjustments),
+                ("mix_game_audio", project.mix_game_audio), ("end_at_audio", project.end_at_audio)]
                 .into_iter().collect(),
+            mixer: Mixer {
+                song: project.song.as_deref().map(file_name),
+                song_volume: project.song_volume,
+                tracks: project.audio_tracks.iter().enumerate().map(|(index, track)| MixerTrack {
+                    index,
+                    name: if track.name.trim().is_empty() { file_name(&track.path) } else { track.name.clone() },
+                }).collect(),
+                ducking_enabled: project.ducking.enabled,
+                ducking_level: project.ducking.level,
+                ducking_ramp: project.ducking.ramp,
+                ducking_ranges: project.ducking.merged().len(),
+            },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sl_envy_engine::model::AudioTrack;
+
+    #[test]
+    fn mixer_includes_tracks_that_do_not_have_a_playable_range() {
+        let project = Project {
+            audio_tracks: vec![AudioTrack { name: String::new(), path: "music.wav".into(), start: 10.0, ..Default::default() }],
+            ..Default::default()
+        };
+        let view = ProjectView::new(&project, None);
+        assert!(view.audio.is_empty());
+        assert_eq!(view.mixer.tracks.len(), 1);
+        assert_eq!(view.mixer.tracks[0].index, 0);
+        assert_eq!(view.mixer.tracks[0].name, "music.wav");
+    }
+
+    #[test]
+    fn audio_end_keeps_the_full_editable_timeline() {
+        use sl_envy_engine::model::Lyric;
+        let project = Project {
+            song: Some("music.wav".into()),
+            song_duration: Some(2.0),
+            end_at_audio: true,
+            lyrics: vec![Lyric { start: 1.0, end: 5.0, text: "Tail".into(), confidence: None,
+                reviewed: false, color: None, keyframes: vec![], look: None, look_overrides: Default::default() }],
+            ..Default::default()
+        };
+        let view = ProjectView::new(&project, None);
+        assert_eq!(view.duration, 2.0);
+        assert_eq!(view.full_duration, 5.0);
+        assert_eq!(view.lyrics[0].end, 5.0);
     }
 }

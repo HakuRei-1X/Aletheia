@@ -1,9 +1,10 @@
 # Sl-Envy Studio parity
 
-Reference: Classic 0.9.9. Studio baseline: 0.9.18 (`51ed562`), which includes
+Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which includes
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
-[`tests/VALIDATION.md`](tests/VALIDATION.md).
+[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes the Studio 0.9.19
+Audio changes.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -28,7 +29,7 @@ Studio: [shell](studio/ui/src/App.svelte), [File menu](studio/ui/src/lib/FileMen
 | Edit menu actions | Partial | Toolbar, Tools and search cover undo/redo, split and preferences. Select all lyrics is absent. |
 | View menu actions | Partial | Inspector, viewer focus and fullscreen exist. Media pool visibility, Lite preview semantics, ambient and reduced-motion settings are gaps. |
 | Playback menu actions | Done | Transport, shortcuts and search offer playback and navigation. |
-| Workspace tabs and guided Back/Next navigation | Partial | Media, Edit, Lyrics, Look and Deliver exist. Audio and guided/narrow-window navigation are outstanding. |
+| Workspace tabs and guided Back/Next navigation | Partial | Media, Edit, Audio, Lyrics, Look and Deliver exist. Guided/narrow-window navigation is outstanding. |
 | Help menu, keyboard reference and version | Partial | Version badge and shortcut hints exist. The keyboard reference and its `?` shortcut are absent. |
 | Ctrl+K action search, keyboard results and selection | Partial | Search and keyboard results exist. Fit and shortcut reference entries are absent. |
 | Startup and app/preview fullscreen | Partial | Startup animation and window fullscreen are wired. Verify startup orb parity and add isolated viewer fullscreen. |
@@ -72,13 +73,13 @@ Classic inventory: [Audio inspector and timeline](src/main.rs),
 
 | Classic feature | Studio | Evidence or remaining work |
 | --- | --- | --- |
-| Audio page and mixer track selector | Missing | Audio can be reached through the Inspector only. |
-| Track add, trim, gain, mute, fades and delete | Done | Import, timeline and Inspector cover these for additional audio tracks. Verify preview and export behavior. |
-| Add/replace, remove and adjust main song gain | Missing | Saved main songs play and appear in the media/preview data. There are no main-song editing controls. |
+| Audio page and mixer track selector | Done | The Studio Audio page lists the main song and each track, including tracks outside the current output range. |
+| Track add, trim, gain, mute, fades and delete | Done | Audio's mixer and the timeline share the Inspector's controls and the same edit history. |
+| Add/replace, remove and adjust main song gain | Done | The Audio page can pick and probe a main song, set gain and undo replacement or removal. |
 | Mute video sound or detach to an audio track | Partial | Video Inspector can mute a clip. Detach is absent. |
-| Music ducking enable, level, ramp and caption-derived ranges | Missing | The engine model and Céline worker support ducking. The manual settings are absent. |
-| Mix gameplay under music and editing to the last audio/video item | Partial | Mix and track switches exist in Tools. End-at-audio is absent. |
-| Detect beats from music on the Audio page | Partial | Working entry point in Tools. Add to the Audio page. |
+| Music ducking enable, level, ramp and caption-derived ranges | Done | Audio applies the shared ducking model. Fast preview handles both ramps and Exact shares the export mix. |
+| Mix gameplay under music and stop at the last audio/video item | Done | The mixer exposes both switches. Export end is marked independently from the editable tail. |
+| Detect beats from music on the Audio page | Partial | Audio and Tools run the detector on the active music source. Classic's selected-track beat source remains outstanding. |
 | Generate lyrics from the selected audio track | Missing | Studio supports project dialogue and main-song transcription paths. Selected audio track is unavailable. |
 
 ## Lyrics and look
@@ -188,7 +189,7 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 
 | Requirement | Studio | Evidence or remaining work |
 | --- | --- | --- |
-| Exact preview plus smooth Fast playback | Partial | Exact uses FFmpeg and Fast uses WebView decoding. Compare both with export on the same fixture. |
+| Exact preview plus smooth Fast playback | Partial | Both handle audio-only timelines and mixer routing. Fast lacks Exact's FFmpeg limiter. Compare picture and audio output against export. |
 | Fast temperature/tint and common spatial/color effects | Partial | CSS approximations in [fastfx.ts](studio/ui/src/lib/fastfx.ts). Check temperature/tint against rendered pixels. |
 | Fast gamma, posterize, duotone, pixelate, neon edges, grain, RGB split and text effects | Missing | No corresponding full rendering in the web fast path. |
 | Smooth scrubbing and native decoding | Partial | Coalesced FFmpeg frame requests and browser scrubbing are present. Add reusable frames/proxies, measure seek latency and evaluate the native decoder path. |

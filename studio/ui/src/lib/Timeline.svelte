@@ -116,7 +116,7 @@
   let tipX = $state(0);
   let hoverCursor = $state('default');
 
-  const duration = $derived(Math.max(project?.duration ?? 0, 1));
+  const duration = $derived(Math.max(project?.full_duration ?? 0, 1));
   const fitZoom = $derived(width > 0 ? (width - 16) / duration : 10);
   const pps = $derived(zoom > 0 ? zoom : fitZoom);
   const maxScroll = $derived(Math.max(0, duration + 10 - (width - 16) / pps));
@@ -400,6 +400,9 @@
     ></canvas>
     {#if scrubbing && project}<div class="tip mono" style:left="{Math.min(Math.max(tipX, 48), Math.max(48, width - 48))}px">{timecode(playhead, project.fps)}</div>{/if}
     {#if project}<div class="playhead" style:transform="translateX({Math.round(x(playhead))}px)"></div>{/if}
+    {#if project && project.duration + 0.01 < project.full_duration && x(project.duration) >= 0 && x(project.duration) < width}
+      <div class="export-end" style:left="{x(project.duration)}px"><span>Export end</span></div>
+    {/if}
     {#if dropAt !== null}<div class="drop" style:left="{(dropAt - scroll) * pps}px"></div>{/if}
     {#if !project}<p class="empty">{dropAt !== null ? 'Drop to start a project with this clip' : 'No project open'}</p>{/if}
   </div>
@@ -408,6 +411,8 @@
 <style>
   .tip { position: absolute; top: 2px; transform: translateX(-50%); z-index: 3; padding: 2px 8px; border-radius: 6px; background: #f2d6e0; color: #2a1018; font-size: 11px; font-weight: 600; pointer-events: none; box-shadow: 0 4px 12px rgba(0, 0, 0, .5); }
   .playhead { position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: #e9a2bb; box-shadow: 0 0 8px rgba(233, 162, 187, .8); pointer-events: none; will-change: transform; }
+  .export-end { position: absolute; top: 0; bottom: 0; border-left: 1px dashed var(--muted); color: var(--muted); pointer-events: none; }
+  .export-end span { display: block; margin-left: 4px; padding: 1px 4px; background: #121215; white-space: nowrap; font-size: 10px; }
   .playhead::before { content: ''; position: absolute; top: 0; left: -5px; border: 6px solid transparent; border-top: 8px solid #e9a2bb; border-bottom: 0; }
   .drop { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--rose); box-shadow: 0 0 0 3px rgba(233, 162, 187, .25); pointer-events: none; }
   .timeline { flex: 1; min-height: 0; display: flex; overflow: hidden; }

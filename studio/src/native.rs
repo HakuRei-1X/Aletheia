@@ -9,7 +9,23 @@ use sl_envy_engine::model::{Project, VerticalPosition};
 pub struct Segment { pub start: f64, pub end: f64, pub path: String, pub source: f64, pub speed: f64 }
 
 #[derive(Serialize)]
-pub struct Sound { pub path: String, pub start: f64, pub source: f64, pub length: f64, pub speed: f64, pub volume: f32 }
+pub struct Sound {
+    pub id: String,
+    pub path: String,
+    pub start: f64,
+    pub end: f64,
+    pub source: f64,
+    pub speed: f64,
+    pub volume: f32,
+    pub envelope_start: f64,
+    pub envelope_end: f64,
+    pub fade_in: f64,
+    pub fade_out: f64,
+    pub music: bool,
+}
+
+#[derive(Serialize)]
+pub struct Ducking { pub ranges: Vec<[f64; 2]>, pub level: f32, pub ramp: f64 }
 
 #[derive(Serialize)]
 pub struct Caption { pub start: f64, pub end: f64, pub text: String }
@@ -19,7 +35,7 @@ pub struct Look { pub size: f32, pub bold: bool, pub italic: bool, pub uppercase
     pub color: String, pub margin: f32, pub vertical: &'static str, pub height: u32 }
 
 #[derive(Serialize)]
-pub struct Plan { pub duration: f64, pub segments: Vec<Segment>, pub video_sound: bool, pub sounds: Vec<Sound>, pub captions: Vec<Caption>, pub look: Look,
+pub struct Plan { pub duration: f64, pub segments: Vec<Segment>, pub sounds: Vec<Sound>, pub mix_gain: f32, pub ducking: Option<Ducking>, pub captions: Vec<Caption>, pub look: Look,
     pub grade: Grade, pub adjustments: Vec<Adjust>, pub images: Vec<Image>, pub bars: Vec<Bars> }
 
 /// The whole-video grade, as numbers the page turns into CSS filters.
@@ -66,13 +82,17 @@ pub fn plan(p: &Project) -> Plan {
         }
     }
     let segments = with_slows(p, segments);
-    let mut sounds = Vec::new();
-    if p.music_enabled() {
-        if let Some(song) = &p.song { sounds.push(Sound { path: song.display().to_string(), start: 0.0, source: 0.0, length: duration, speed: 1.0, volume: p.song_volume }); }
-        for t in p.audio_tracks.iter().filter(|t| !t.muted) {
-            sounds.push(Sound { path: t.path.display().to_string(), start: t.start, source: t.source_start, length: t.length, speed: t.effective_speed(), volume: t.volume });
-        }
-    }
+    let sounds = sounds(p, duration);
+    // Match the shared renderer's stem attenuation even if the gameplay stem
+    // is silent because the active clip has no sound or is muted.
+    let music_stems = sounds.iter().filter(|sound| sound.music).count();
+    let gameplay_stem = usize::from(p.source_audio_enabled() && !p.clips.is_empty());
+    let mix_gain = if music_stems + gameplay_stem > 1 { 0.85 } else { 1.0 };
+    let ducking = p.ducking.enabled.then(|| Ducking {
+        ranges: p.ducking.merged().into_iter().take(160).collect(),
+        level: p.ducking.level.clamp(0.0, 1.0),
+        ramp: p.ducking.ramp.clamp(0.02, 2.0),
+    });
     let s = &p.style;
     let captions = if p.show_lyrics { p.lyrics.iter().filter(|l| !l.text.trim().is_empty()).map(|l| Caption { start: l.start, end: l.end, text: l.text.clone() }).collect() } else { Vec::new() };
     let color = if !s.text_color.is_empty() { s.text_color.clone() } else if s.white_text { "#ffffff".into() } else { "#000000".into() };
@@ -109,7 +129,58 @@ pub fn plan(p: &Project) -> Plan {
         Some(Bars { start, end, height: b.height_pct.clamp(0.0, 30.0) as f64 / 100.0, mode: b.mode.clone(),
             enter: (b.enter_seconds as f64).clamp(0.1, 6.0).min((end - start) * 0.48), exit: (b.exit_seconds as f64).clamp(0.1, 6.0).min((end - start) * 0.48) })
     }).collect();
-    Plan { duration, segments, video_sound: p.source_audio_enabled(), sounds, captions, look, grade, adjustments, images, bars }
+    Plan { duration, segments, sounds, mix_gain, ducking, captions, look, grade, adjustments, images, bars }
+}
+
+fn sounds(project: &Project, duration: f64) -> Vec<Sound> {
+    let mut sounds = Vec::new();
+    let volume = |value: f32| if value.is_finite() { value.clamp(0.0, 2.0) } else { 1.0 };
+
+    if project.source_audio_enabled() {
+        let intervals = project.audible_intervals();
+        for (index, (clip, start)) in project.clips.iter().zip(project.clip_starts()).enumerate() {
+            if !clip.has_audio || clip.muted { continue; }
+
+            let length = clip.duration();
+            let fade_in = clip.fade_in.clamp(0.0, length);
+            let fade_out = clip.fade_out.clamp(0.0, length - fade_in);
+            let speed = clip.effective_speed();
+            for (part, &(from, to)) in intervals[index].iter().enumerate() {
+                let end = (start + to).min(duration);
+                if end <= start + from { continue; }
+                sounds.push(Sound {
+                    id: format!("clip-{index}-{part}"),
+                    path: clip.path.display().to_string(),
+                    start: start + from, end, source: clip.source_start + from * speed, speed,
+                    volume: 1.0, envelope_start: start, envelope_end: start + length,
+                    fade_in, fade_out, music: false,
+                });
+            }
+        }
+    }
+
+    if project.music_enabled() {
+        if let Some(song) = &project.song {
+            sounds.push(Sound {
+                id: "song".into(),
+                path: song.display().to_string(), start: 0.0, end: duration, source: 0.0, speed: 1.0,
+                volume: volume(project.song_volume), envelope_start: 0.0, envelope_end: duration,
+                fade_in: 0.0, fade_out: 0.0, music: true,
+            });
+        }
+        for (index, track) in project.audio_tracks.iter().enumerate().filter(|(_, track)| !track.muted) {
+            let Some((start, end)) = track.range(duration) else { continue };
+            let length = end - start;
+            sounds.push(Sound {
+                id: format!("track-{index}"),
+                path: track.path.display().to_string(),
+                start, end, source: track.source_start.max(0.0), speed: track.effective_speed(),
+                volume: volume(track.volume), envelope_start: start, envelope_end: end,
+                fade_in: track.fade_in.min(length).max(0.0), fade_out: track.fade_out.min(length).max(0.0), music: true,
+            });
+        }
+    }
+    sounds
 }
 
 /// Splits pieces at slow-motion ranges. Inside a range the source runs at
@@ -142,4 +213,52 @@ fn with_slows(p: &Project, segments: Vec<Segment>) -> Vec<Segment> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sl_envy_engine::model::{AudioTrack, Clip};
+
+    #[test]
+    fn mixer_previews_open_ended_tracks_and_keeps_duplicate_sources_separate() {
+        let track = AudioTrack {
+            path: "mix.wav".into(), start: 2.0, source_start: 0.4, volume: 1.7,
+            fade_in: 0.25, fade_out: 0.5, ..AudioTrack::default()
+        };
+        let mut project = Project {
+            song: Some("mix.wav".into()), song_duration: Some(8.0), song_volume: 1.5,
+            audio_tracks: vec![track.clone(), track], ..Project::default()
+        };
+        project.ducking.enabled = true;
+        project.ducking.ranges = vec![[1.0, 2.0], [2.1, 3.0]];
+        let plan = plan(&project);
+
+        assert_eq!(plan.sounds.iter().map(|sound| sound.id.as_str()).collect::<Vec<_>>(),
+            ["song", "track-0", "track-1"]);
+        let track = &plan.sounds[1];
+        assert_eq!((track.start, track.end, track.source), (2.0, 8.0, 0.4));
+        assert_eq!((track.volume, track.fade_in, track.fade_out), (1.7, 0.25, 0.5));
+        assert_eq!(plan.ducking.unwrap().ranges, [[1.0, 3.0]]);
+        assert_eq!(plan.mix_gain, 0.85);
+    }
+
+    #[test]
+    fn masked_game_audio_keeps_the_visible_clips_original_trim_and_fade() {
+        let clip = |path: &str, track, start, end, muted| Clip {
+            path: path.into(), name: path.into(), track, timeline_start: Some(start), muted,
+            source_start: 1.0, source_end: end, has_audio: true, fade_out: 1.0,
+            media_duration: None, chroma_key: None, fps: 30.0, width: 16, height: 16,
+            uid: 0, timeline_color: None, fade_in: 0.0, speed: 1.0,
+        };
+        let project = Project {
+            clips: vec![clip("lower.mp4", 1, 0.0, 6.0, false), clip("upper.mp4", 0, 1.0, 3.0, true)],
+            ..Project::default()
+        };
+        let sounds = sounds(&project, 5.0);
+        assert_eq!(sounds.len(), 2);
+        assert_eq!((sounds[0].start, sounds[0].end), (0.0, 1.0));
+        assert_eq!((sounds[1].start, sounds[1].end, sounds[1].source), (3.0, 5.0, 4.0));
+        assert_eq!((sounds[1].envelope_start, sounds[1].envelope_end, sounds[1].fade_out), (0.0, 5.0, 1.0));
+    }
 }

@@ -22,12 +22,22 @@ export type Edit =
 export interface DragRequest { item: ItemId; handle: Handle; delta: number; scale: number; snap: boolean; snap_beats: boolean; playhead: number; bypass: boolean }
 export interface DragResult { start: number; end: number; snapped: [number, string] | null }
 export interface MediaItem { name: string; path?: string; kind: 'video' | 'audio' | 'image'; color: string | null }
+export interface Mixer {
+  song: string | null;
+  song_volume: number;
+  tracks: { index: number; name: string }[];
+  ducking_enabled: boolean;
+  ducking_level: number;
+  ducking_ramp: number;
+  ducking_ranges: number;
+}
 export interface ProjectView {
-  name: string; path: string; duration: number; fps: number; width: number; height: number;
+  name: string; path: string; duration: number; full_duration: number; fps: number; width: number; height: number;
   media: MediaItem[]; clips: Item[]; lyrics: Item[]; audio: Item[]; images: Item[]; effects: Item[]; beats: number[];
   tracks?: Record<string, boolean>;
+  mixer: Mixer;
 }
-export interface FrameEvent { id: number; at: number; ms: number; error: string | null }
+export interface FrameEvent { id: number; at: number; ms: number; error: string | null; run_id: number | null }
 
 export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -37,20 +47,44 @@ export async function openProject(path?: string): Promise<Update | null> {
 }
 
 export async function newProject(): Promise<Update> {
-  if (!inTauri) { demo.project = { ...demoProject(), name: 'New project', clips: [], lyrics: [], audio: [], images: [], effects: [], media: [], beats: [], duration: 0 }; demo.past = []; demo.future = []; return demo.update('New project'); }
+  if (!inTauri) { demo.project = { ...demoProject(), name: 'New project', clips: [], lyrics: [], audio: [], images: [], effects: [], media: [], beats: [], duration: 0, full_duration: 0, mixer: demoMixer(null) }; demo.past = []; demo.future = []; return demo.update('New project'); }
   return invoke<Update>('new_project');
 }
 
-export async function importMedia(at: number): Promise<{ update: Update; added: number; errors: string[] } | null> {
+export async function importMedia(at: number, audioOnly = false): Promise<{ update: Update; added: number; errors: string[] } | null> {
   if (!inTauri) {
     const p = demo.project!;
+    if (audioOnly) {
+      demo.remember();
+      const name = 'imported.wav';
+      const index = p.mixer.tracks.length;
+      p.mixer.tracks.push({ index, name });
+      p.audio.push({ id: { kind: 'audio', index }, name, start: at, end: at + 8, track: p.audio.length });
+      p.media.push({ name, kind: 'audio', color: null });
+      p.duration = Math.max(p.duration, at + 8);
+      p.full_duration = Math.max(p.full_duration, p.duration);
+      return { update: demo.update('Imported 1 file'), added: 1, errors: [] };
+    }
     const start = p.clips.length ? p.clips[p.clips.length - 1].end : 0;
     p.clips.push({ id: { kind: 'clip', index: p.clips.length }, name: 'imported.mp4', start, end: start + 8, track: 0 });
     p.media.push({ name: 'imported.mp4', kind: 'video', color: null });
     p.duration = Math.max(p.duration, start + 8);
+    p.full_duration = Math.max(p.full_duration, p.duration);
     return { update: demo.update('Imported 1 file'), added: 1, errors: [] };
   }
-  return invoke('import_media', { at });
+  return invoke('import_media', { at, audioOnly });
+}
+
+export async function importSong(): Promise<Update | null> {
+  if (inTauri) return invoke<Update | null>('import_song');
+  demo.remember();
+  const p = demo.project!;
+  p.mixer.song = 'nightfall.wav';
+  const song: Item = { id: null, name: p.mixer.song, start: 0, end: p.duration || 45, track: 0 };
+  p.audio = [song, ...p.audio.filter((item) => item.id)];
+  p.duration = Math.max(p.duration, song.end);
+  p.full_duration = Math.max(p.full_duration, p.duration);
+  return demo.update();
 }
 
 export async function startupProject(): Promise<Update | null> {
@@ -187,24 +221,26 @@ export async function drag(request: DragRequest): Promise<DragResult> {
   return invoke<DragResult>('drag', { request });
 }
 
-export interface Started { sound: boolean; note: string | null }
-export interface Stopped { at: number; error: string | null }
+export interface Started { run_id: number; sound: boolean; note: string | null }
+export interface Stopped { run_id: number; at: number; error: string | null }
 
 let demoTimer: ReturnType<typeof setInterval> | undefined;
 let demoAt = 0;
+let demoRun = 0;
 const demoStopped: ((e: Stopped) => void)[] = [];
 
 export async function play(at: number, width: number, height: number): Promise<Started> {
   if (inTauri) return invoke<Started>('play', { at, width: Math.round(width), height: Math.round(height) });
   clearInterval(demoTimer);
+  const run_id = ++demoRun;
   const began = performance.now();
   const end = demo.project?.duration ?? 0;
   demoTimer = setInterval(() => {
     demoAt = at + (performance.now() - began) / 1000;
-    if (demoAt >= end) { clearInterval(demoTimer); demoStopped.forEach((f) => f({ at: end, error: null })); return; }
-    demoListeners.forEach((f) => f({ id: ++demoId, at: demoAt, ms: 0, error: null }));
+    if (demoAt >= end) { clearInterval(demoTimer); demoStopped.forEach((f) => f({ run_id, at: end, error: null })); return; }
+    demoListeners.forEach((f) => f({ id: ++demoId, run_id, at: demoAt, ms: 0, error: null }));
   }, 1000 / 30);
-  return { sound: false, note: null };
+  return { run_id, sound: false, note: null };
 }
 
 export async function pause(): Promise<number | null> {
@@ -231,7 +267,7 @@ export async function save(saveAs: boolean): Promise<Update | null> {
 
 export function requestFrame(at: number, width: number, height: number) {
   if (inTauri) void invoke('request_frame', { at, width: Math.round(width), height: Math.round(height) });
-  else setTimeout(() => demoListeners.forEach((f) => f({ id: ++demoId, at, ms: 0, error: null })), 30);
+  else setTimeout(() => demoListeners.forEach((f) => f({ id: ++demoId, at, ms: 0, error: null, run_id: null })), 30);
 }
 
 /// The URL of the newest rendered picture. On Windows, custom protocols are
@@ -259,12 +295,18 @@ const demo = {
   update(status = 'Unsaved changes'): Update {
     return { project: structuredClone(this.project!), can_undo: this.past.length > 0, can_redo: this.future.length > 0, status };
   },
+  remember() {
+    this.past.push(JSON.stringify(this.project));
+    this.future = [];
+  },
   list(kind: ItemKind): Item[] {
     const p = this.project!;
     return kind === 'clip' ? p.clips : kind === 'lyric' ? p.lyrics : kind === 'audio' ? p.audio : kind === 'image' ? p.images : p.effects;
   },
   inspect(id: ItemId): Inspection | null {
-    const item = this.list(id.kind)?.[id.index];
+    const item = id.kind === 'audio'
+      ? this.list('audio').find((track) => track.id?.index === id.index) as DemoAudioTrack | undefined
+      : this.list(id.kind)?.[id.index];
     if (!item) return null;
     const time = (key: string, label: string, value: number): Property =>
       ({ key, label, section: 'Timing', control: { type: 'number', min: 0, max: this.project!.duration, step: 0.01, unit: 's' }, value });
@@ -273,6 +315,20 @@ const demo = {
       time('start', 'Start', item.start), time('end', 'End', item.end),
       { key: 'reviewed', label: 'Reviewed', section: 'Timing', control: { type: 'toggle' }, value: false },
     ] };
+    if (id.kind === 'audio') {
+      const track = item as DemoAudioTrack;
+      return { title: track.name, kind: 'Audio', properties: [
+        time('start', 'Timeline start', track.start),
+        time('source_start', 'Source in', track.source_start ?? 0),
+        time('length', 'Length', track.end - track.start),
+        { key: 'volume', label: 'Volume', section: 'Level', control: { type: 'number', min: 0, max: 2, step: 0.01, unit: '×' }, value: track.volume ?? 1 },
+        { key: 'muted', label: 'Mute track', section: 'Level', control: { type: 'toggle' }, value: track.muted ?? false },
+        ...(['fade_in', 'fade_out'] as const).map((key): Property => ({
+          key, label: key === 'fade_in' ? 'Fade in' : 'Fade out', section: 'Fade',
+          control: { type: 'number', min: 0, max: 5, step: 0.05, unit: 's' }, value: track[key] ?? 0,
+        })),
+      ] };
+    }
     return { title: item.name, kind: id.kind === 'clip' ? 'Clip' : id.kind, properties: [
       { key: 'name', label: 'Name', section: 'Clip', control: { type: 'text', multiline: false }, value: item.name },
       { key: 'speed', label: 'Speed', section: 'Speed', control: { type: 'number', min: 0.25, max: 2, step: 0.05, unit: '×' }, value: 1 },
@@ -294,7 +350,8 @@ const demo = {
     ] };
   },
   drag(r: DragRequest): DragResult {
-    const item = this.list(r.item.kind)[r.item.index];
+    const item = this.list(r.item.kind).find((entry) => entry.id?.kind === r.item.kind && entry.id.index === r.item.index);
+    if (!item) throw new Error('That item is gone.');
     const len = item.end - item.start;
     if (r.handle === 'body') return { start: Math.max(0, item.start + r.delta), end: Math.max(0, item.start + r.delta) + len, snapped: null };
     if (r.handle === 'left') return { start: Math.min(item.end - 0.1, Math.max(0, item.start + r.delta)), end: item.end, snapped: null };
@@ -310,21 +367,33 @@ const demo = {
       this.project = JSON.parse(state);
       return this.update();
     }
-    this.past.push(JSON.stringify(p));
-    this.future = [];
-    if (change.op === 'times') Object.assign(this.list(change.item.kind)[change.item.index], { start: change.start, end: change.end });
-    if (change.op === 'delete') this.list(change.item.kind).splice(change.item.index, 1);
+    this.remember();
+    if (change.op === 'times' || change.op === 'delete' || change.op === 'set') {
+      const items = this.list(change.item.kind);
+      const index = items.findIndex((entry) => entry.id?.kind === change.item.kind && entry.id.index === change.item.index);
+      if (index < 0) { this.past.pop(); return null; }
+      const item: DemoAudioTrack = items[index];
+      if (change.op === 'times') Object.assign(item, { start: change.start, end: change.end });
+      else if (change.op === 'delete') items.splice(index, 1);
+      else if (change.key === 'text' || change.key === 'name') item.name = String(change.value);
+      else if (change.key === 'length') item.end = item.start + Number(change.value);
+      else if (change.key === 'muted') item.muted = Boolean(change.value);
+      else if (change.key === 'start' || change.key === 'end' || change.key === 'source_start' || change.key === 'volume' || change.key === 'fade_in' || change.key === 'fade_out') {
+        item[change.key] = Number(change.value);
+      }
+    }
     if (change.op === 'look') this.looks[change.key] = change.value;
     if (change.op === 'texts') for (const [i, text] of change.changes) p.lyrics[i].name = text;
-    if (change.op === 'set') {
-      const item = this.list(change.item.kind)[change.item.index];
-      if (change.key === 'text' || change.key === 'name') item.name = String(change.value);
-      else if (change.key === 'start' || change.key === 'end') item[change.key] = Number(change.value);
-    }
     if (change.op === 'tool') {
       const t = (p.tracks ??= { show_video: true, mute_video: false, show_audio: true, mute_audio: false, show_lyrics: true, lock_lyrics: false, show_images: true, show_adjustments: true, mix_game_audio: false });
-      if (change.name in t) t[change.name] = typeof change.value === 'boolean' ? change.value : !t[change.name];
-      else if (change.name === 'snap_cuts' || change.name === 'cut_beats' || change.name === 'join' || change.name === 'close_gaps' || change.name === 'bars') { /* desktop only */ }
+      const mixer = p.mixer;
+      if (change.name in t || change.name === 'end_at_audio') t[change.name] = typeof change.value === 'boolean' ? change.value : !t[change.name];
+      else if (change.name === 'song_volume' || change.name === 'ducking_level' || change.name === 'ducking_ramp') mixer[change.name] = Number(change.value);
+      else if (change.name === 'ducking_enabled') {
+        mixer.ducking_enabled = Boolean(change.value);
+        if (mixer.ducking_enabled && !mixer.ducking_ranges) mixer.ducking_ranges = p.lyrics.length;
+      } else if (change.name === 'ducking_caption_ranges') mixer.ducking_ranges = p.lyrics.length;
+      else if (change.name === 'remove_song') { mixer.song = null; p.audio = p.audio.filter((item) => item.id); }
     }
     if (change.op === 'split') {
       const i = p.clips.findIndex((c) => change.at > c.start + 0.05 && change.at < c.end - 0.05);
@@ -332,16 +401,26 @@ const demo = {
       p.clips.splice(i + 1, 0, { ...p.clips[i], start: change.at });
       p.clips[i].end = change.at;
     }
-    for (const kind of ['clip', 'lyric', 'audio', 'image'] as ItemKind[]) this.list(kind).forEach((it, index) => { if (it.id) it.id = { kind, index }; });
+    for (const kind of ['clip', 'lyric', 'image'] as const) this.list(kind).forEach((it, index) => { if (it.id) it.id = { kind, index }; });
+    p.mixer.tracks = p.audio.filter((it) => it.id).map((it, index) => {
+      it.id = { kind: 'audio', index };
+      return { index, name: it.name };
+    });
     p.effects.forEach((it) => { if (it.id) it.id = { kind: it.id.kind, index: p.effects.filter((e) => e.id?.kind === it.id!.kind).indexOf(it) }; });
     return this.update();
   },
 };
 
+type DemoAudioTrack = Item & { source_start?: number; volume?: number; muted?: boolean; fade_in?: number; fade_out?: number };
+
+function demoMixer(song: string | null): Mixer {
+  return { song, song_volume: 1, tracks: [], ducking_enabled: false, ducking_level: 0.35, ducking_ramp: 0.2, ducking_ranges: 0 };
+}
+
 function demoProject(): ProjectView {
   const beats = Array.from({ length: 96 }, (_, i) => 0.25 + i * 0.469);
   return {
-    name: 'Nightfall Edit', path: 'demo', duration: 45, fps: 30, width: 1920, height: 1080,
+    name: 'Nightfall Edit', path: 'demo', duration: 45, full_duration: 45, fps: 30, width: 1920, height: 1080,
     media: ['tour.mp4', 'afterglow.mp4', 'nightfall.wav', 'b-roll 01.mp4', 'b-roll 02.mp4', 'crowd.mp4', 'stage.mp4', 'drone.mp4', 'logo.png']
       .map((name) => ({ name, kind: name.endsWith('.wav') ? 'audio' : name.endsWith('.png') ? 'image' : 'video', color: null })),
     clips: [
@@ -362,6 +441,7 @@ function demoProject(): ProjectView {
       { id: { kind: 'slow', index: 0 }, name: 'Slow 50%', start: 20, end: 23, track: 0 },
     ],
     beats,
+    mixer: demoMixer('nightfall.wav'),
   };
 }
 
@@ -517,9 +597,13 @@ export async function streamUrl(): Promise<string> {
 
 // ---- Fast (native) playback ----
 export interface NativeSegment { start: number; end: number; path: string; source: number; speed: number }
-export interface NativeSound { path: string; start: number; source: number; length: number; speed: number; volume: number }
+export interface NativeSound {
+  id: string; path: string; start: number; end: number; source: number; speed: number; volume: number;
+  envelope_start: number; envelope_end: number; fade_in: number; fade_out: number; music: boolean;
+}
+export interface NativeDucking { ranges: [number, number][]; level: number; ramp: number }
 export interface NativePlan {
-  duration: number; segments: NativeSegment[]; video_sound: boolean; sounds: NativeSound[];
+  duration: number; segments: NativeSegment[]; sounds: NativeSound[]; mix_gain: number; ducking: NativeDucking | null;
   captions: { start: number; end: number; text: string }[];
   look: { size: number; bold: boolean; italic: boolean; uppercase: boolean; outline: number; outline_color: string; color: string; margin: number; vertical: 'top' | 'middle' | 'bottom'; height: number };
   grade?: NativeGrade; adjustments?: NativeAdjust[]; images?: NativeImage[]; bars?: NativeBars[];

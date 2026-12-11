@@ -15,7 +15,7 @@ mod view;
 use edit::{update, DragRequest, DragResult, Edit, Session, Update};
 use frames::Frames;
 use player::{Player, Started};
-use std::{collections::HashMap, path::PathBuf, sync::{Arc, Mutex}};
+use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, Mutex}};
 use sl_envy_engine::waveform::Wave;
 use tauri::{http, Manager, State};
 
@@ -34,6 +34,29 @@ struct App {
 fn with_session<T>(app: &App, f: impl FnOnce(&mut Session) -> Result<T, String>) -> Result<T, String> {
     let mut session = app.session.lock().unwrap();
     f(session.as_mut().ok_or("Open a project first.")?)
+}
+
+fn with_same_session<T>(
+    app: &App, id: u64, f: impl FnOnce(&mut Session) -> Result<T, String>,
+) -> Result<T, String> {
+    with_session(app, |session| {
+        if session.id() != id { return Err("The project changed while this operation was running.".into()); }
+        f(session)
+    })
+}
+
+fn refresh_project(app: &App, session: &Session) {
+    app.player.pause();
+    app.player.set_project(&session.project);
+    app.frames.set_project(session.project.clone());
+}
+
+fn replace_session(app: &App, session: Session) -> Update {
+    let mut current = app.session.lock().unwrap();
+    let opened = update(&session);
+    refresh_project(app, &session);
+    *current = Some(session);
+    opened
 }
 
 /// Opens a project file: the path given, or one picked in a dialog.
@@ -74,45 +97,78 @@ fn open_project(app: State<'_, App>, path: Option<String>) -> Result<Option<Upda
         session
     } else { Session::open(path.clone())? };
     if !legacy { library::remember(&path, &session.project.name); }
-    let opened = update(&session);
-    app.player.pause();
-    app.player.set_project(&session.project);
-    app.frames.set_project(session.project.clone());
-    *app.session.lock().unwrap() = Some(session);
-    Ok(Some(opened))
+    Ok(Some(replace_session(&app, session)))
 }
 
 /// Starts a new, empty project.
 #[tauri::command]
 fn new_project(app: State<'_, App>) -> Update {
-    let session = Session::new_project();
-    let opened = update(&session);
-    app.player.pause();
-    app.player.set_project(&session.project);
-    app.frames.set_project(session.project.clone());
-    *app.session.lock().unwrap() = Some(session);
-    opened
+    replace_session(&app, Session::new_project())
+}
+
+fn is_audio_file(path: &Path) -> bool {
+    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext|
+        sl_envy_engine::import::AUDIO.iter().any(|audio| ext.eq_ignore_ascii_case(audio)))
+}
+
+fn prepare_media(
+    paths: Vec<PathBuf>, at: f64, audio_only: bool,
+) -> (Vec<sl_envy_engine::import::Imported>, Vec<String>) {
+    use sl_envy_engine::import;
+    if !audio_only { return import::prepare(&paths, at); }
+
+    let (audio, other): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| is_audio_file(path));
+    let (items, mut errors) = import::prepare(&audio, at);
+    errors.extend(other.iter().map(|path| format!("{}: not a supported audio file", path.display())));
+    (items, errors)
 }
 
 /// Picks videos, sounds or pictures and adds them (sounds and pictures at
-/// the playhead). Returns the new project and any files that failed.
+/// the playhead). The Audio page can restrict the picker to sounds.
 #[tauri::command]
-async fn import_media(app: State<'_, App>, at: f64) -> Result<Option<serde_json::Value>, String> {
+async fn import_media(app: State<'_, App>, at: f64, audio_only: Option<bool>) -> Result<Option<serde_json::Value>, String> {
     use sl_envy_engine::import;
-    if app.session.lock().unwrap().is_none() { return Err("Open or start a project first.".into()); }
-    let all: Vec<&str> = [import::VIDEO, import::AUDIO, import::IMAGE].concat();
-    let mut dialog = rfd::AsyncFileDialog::new();
-    if let Some(medal) = library::medal_folder() { dialog = dialog.set_directory(medal); }
-    let Some(paths) = dialog.add_filter("Media", &all).add_filter("Video", import::VIDEO)
-        .add_filter("Audio", import::AUDIO).add_filter("Pictures", import::IMAGE).pick_files().await else { return Ok(None) };
+    let id = with_session(&app, |session| Ok(session.id()))?;
+    let audio_only = audio_only.unwrap_or(false);
+    let dialog = rfd::AsyncFileDialog::new();
+    let dialog = if audio_only {
+        dialog.set_title("Add audio tracks").add_filter("Audio", import::AUDIO)
+    } else {
+        let dialog = match library::medal_folder() {
+            Some(medal) => dialog.set_directory(medal),
+            None => dialog,
+        };
+        let all: Vec<&str> = [import::VIDEO, import::AUDIO, import::IMAGE].concat();
+        dialog.add_filter("Media", &all).add_filter("Video", import::VIDEO)
+            .add_filter("Audio", import::AUDIO).add_filter("Pictures", import::IMAGE)
+    };
+    let Some(paths) = dialog.pick_files().await else { return Ok(None) };
     let paths: Vec<PathBuf> = paths.into_iter().map(|f| f.path().to_path_buf()).collect();
-    let (items, errors) = tauri::async_runtime::spawn_blocking(move || import::prepare(&paths, at)).await.map_err(|e| e.to_string())?;
-    with_session(&app, |session| {
+    let (items, errors) = tauri::async_runtime::spawn_blocking(move || prepare_media(paths, at, audio_only))
+        .await.map_err(|e| e.to_string())?;
+    with_same_session(&app, id, |session| {
         let added = session.import(items);
-        app.player.pause();
-        app.player.set_project(&session.project);
-        app.frames.set_project(session.project.clone());
+        if added > 0 { refresh_project(&app, session); }
         Ok(Some(serde_json::json!({ "update": update(session), "added": added, "errors": errors })))
+    })
+}
+
+#[tauri::command]
+async fn import_song(app: State<'_, App>) -> Result<Option<Update>, String> {
+    use sl_envy_engine::{import, media};
+    let (id, previous_song) = with_session(&app, |session| Ok((session.id(), session.project.song.clone())))?;
+    let Some(file) = rfd::AsyncFileDialog::new().set_title("Choose the main song")
+        .add_filter("Audio", import::AUDIO).pick_file().await else { return Ok(None) };
+    let path = file.path().to_path_buf();
+    if !is_audio_file(&path) { return Err("Choose a supported audio file.".into()); }
+    let (path, duration) = tauri::async_runtime::spawn_blocking(move || {
+        media::probe_audio_duration(&path).map(|duration| (path, duration))
+    }).await.map_err(|e| e.to_string())??;
+    with_same_session(&app, id, |session| {
+        if session.project.song != previous_song { return Err("The main song changed while this file was loading.".into()); }
+        if !session.import_song(path, duration) { return Ok(None); }
+        refresh_project(&app, session);
+        Ok(Some(update(session)))
     })
 }
 
@@ -225,12 +281,7 @@ fn open_autosave(app: State<'_, App>, path: String) -> Result<Update, String> {
     let project = session.project.clone();
     session.history.recovered(&project);
     session.history.draft = Some(draft);
-    let opened = update(&session);
-    app.player.pause();
-    app.player.set_project(&session.project);
-    app.frames.set_project(session.project.clone());
-    *app.session.lock().unwrap() = Some(session);
-    Ok(opened)
+    Ok(replace_session(&app, session))
 }
 
 /// The project named on the command line, if any (double-clicked .json files).
@@ -419,11 +470,17 @@ fn cancel_captions(app: State<'_, App>) { app.captions.cancel(); }
 /// Finds the beats of the song so cuts can snap to them.
 #[tauri::command]
 async fn detect_beats(app: State<'_, App>) -> Result<Update, String> {
-    let path = with_session(&app, |s| speech::beat_source(&s.project).ok_or_else(|| "Add a song first.".to_string()))?;
+    let (id, path) = with_session(&app, |s| {
+        let path = speech::beat_source(&s.project).ok_or("Add a song first.")?;
+        Ok((s.id(), path))
+    })?;
     let found = path.clone();
     let times = tauri::async_runtime::spawn_blocking(move || sl_envy_engine::beats::detect(&found)).await.map_err(|e| e.to_string())??;
     if times.is_empty() { return Err("No beats found in that song.".into()); }
-    with_session(&app, |session| {
+    with_same_session(&app, id, |session| {
+        if speech::beat_source(&session.project).as_deref() != Some(path.as_path()) {
+            return Err("The song changed while beat detection was running.".into());
+        }
         let mut next = session.project.clone();
         next.detected_beats.insert(path, times);
         session.adopt(next);
@@ -525,7 +582,24 @@ fn main() {
                 _ => responder.respond(missing()),
             }
         })
-        .invoke_handler(tauri::generate_handler![preferences, set_preferences, generate_captions, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, import_paths, recent_projects, autosaves, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, inspect, waveform, celine, preview_draft, keep_draft, new_project, import_media, lyric_guess, lyric_search, lyric_check, export_video, cancel_export, reveal, look, save, play, pause])
+        .invoke_handler(tauri::generate_handler![preferences, set_preferences, generate_captions, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, import_paths, recent_projects, autosaves, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, inspect, waveform, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_video, cancel_export, reveal, look, save, play, pause])
         .run(tauri::generate_context!())
         .expect("Sl-Envy Studio could not start");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_picker_rejects_pictures_the_general_picker_accepts() {
+        let picture = PathBuf::from("picture.png");
+        let (items, errors) = prepare_media(vec![picture.clone()], 0.0, true);
+        assert!(items.is_empty());
+        assert_eq!(errors.len(), 1);
+        let (items, errors) = prepare_media(vec![picture], 0.0, false);
+        assert_eq!(items.len(), 1);
+        assert!(errors.is_empty());
+        assert!(is_audio_file(Path::new("song.WAV")));
+    }
 }

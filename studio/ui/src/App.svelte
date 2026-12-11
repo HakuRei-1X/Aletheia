@@ -8,11 +8,12 @@
   let topbar = $state(localStorage.getItem('topbar2') ?? 'dark');
   $effect(() => localStorage.setItem('topbar2', topbar));
   import { onMount } from 'svelte';
-  import { windowAction, edit as applyEdit, importMedia, newProject, onFrame, onNotice, onStopped, openProject, pause as pausePlayback, play as startPlayback, save as saveProject, startupProject, type Edit, type ItemId, type ProjectView, type Update } from './lib/api';
+  import { windowAction, edit as applyEdit, importMedia, importSong, inTauri, newProject, onFrame, onNotice, onStopped, openProject, pause as pausePlayback, play as startPlayback, save as saveProject, startupProject, type Edit, type ItemId, type ProjectView, type Stopped, type Update } from './lib/api';
   import Viewer from './lib/Viewer.svelte';
   import Timeline from './lib/Timeline.svelte';
   import Celine from './lib/Celine.svelte';
   import Inspector from './lib/Inspector.svelte';
+  import Audio from './lib/Audio.svelte';
   import Lyrics from './lib/Lyrics.svelte';
   import Deliver from './lib/Deliver.svelte';
   import Look from './lib/Look.svelte';
@@ -31,6 +32,10 @@
   let snap = $state(true);
   let snapBeats = $state(false);
   let playing = $state(false);
+  let backendRun: number | null = null;
+  let backendStart: Promise<void> | null = null;
+  let backendPause: Promise<void> | null = null;
+  let pendingStop: Stopped | null = null;
   let viewerSize = $state({ w: 0, h: 0 });
 
   // Fast playback (the WebView decodes the clips itself) unless the person
@@ -38,23 +43,44 @@
   let exactPlayback = $state(localStorage.getItem('exactPlayback') === '1');
   $effect(() => localStorage.setItem('exactPlayback', exactPlayback ? '1' : '0'));
   async function play() {
-    if (!project || playing) return;
-    if (!exactPlayback && project.clips.length) { playing = true; return; }
-    try {
-      const started = await startPlayback(playhead, viewerSize.w || 960, viewerSize.h || 540);
-      playing = true;
-      if (started.note) say(started.note);
-    } catch (error) {
-      say(String(error));
-    }
+    if (backendPause) await backendPause;
+    if (!project || project.duration <= 0 || playing || backendStart || page === 'Media') return;
+    if (!exactPlayback && (inTauri || !!(globalThis as { __demoPlan?: unknown }).__demoPlan)) { playing = true; return; }
+    playing = true;
+    backendStart = startPlayback(playhead, viewerSize.w || 960, viewerSize.h || 540)
+      .then((started) => {
+        backendRun = started.run_id;
+        if (started.note) say(started.note);
+        if (pendingStop?.run_id === backendRun) backendStopped(pendingStop);
+      })
+      .catch((error) => { playing = false; say(String(error)); })
+      .finally(() => { backendStart = null; pendingStop = null; });
+    await backendStart;
   }
 
   async function stop() {
+    if (backendStart) await backendStart;
     if (!playing) return;
     playing = false;
-    if (!exactPlayback) return;
-    const at = await pausePlayback();
-    if (at !== null && project) playhead = Math.min(at, project.duration);
+    if (backendRun !== null) {
+      backendRun = null;
+      backendPause = pausePlayback()
+        .then((at) => { if (at !== null && project) playhead = Math.min(at, project.duration); })
+        .catch((error) => { say(String(error)); })
+        .finally(() => { backendPause = null; });
+      await backendPause;
+    }
+  }
+
+  function backendStopped(event: Stopped) {
+    if (event.run_id !== backendRun) {
+      if (backendStart && (!pendingStop || event.run_id > pendingStop.run_id)) pendingStop = event;
+      return;
+    }
+    backendRun = null;
+    playing = false;
+    if (project) playhead = Math.min(event.at, project.duration);
+    if (event.error) say(event.error);
   }
 
   const toggle = () => (playing ? stop() : play());
@@ -114,8 +140,9 @@
   const makeCaptions = () => job('Generating captions', generateCaptions, (u) => `Made ${u.project.lyrics.length} captions. Ctrl+Z to undo.`);
   const fullscreen = () => toggleFullscreen().catch((e) => say(String(e)));
   let refresh = $state(0);
-  let page = $state('Edit');
-  const pages = ['Media', 'Edit', 'Lyrics', 'Look', 'Deliver'];
+  const pages = ['Media', 'Edit', 'Audio', 'Lyrics', 'Look', 'Deliver'] as const;
+  type Page = typeof pages[number];
+  let page = $state<Page>('Edit');
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 
   function say(text: string) {
@@ -131,10 +158,11 @@
     selected = null;
   }
 
-  async function addMedia() {
+  async function addMedia(audioOnly = false) {
     if (!current) await fresh();
+    if (backendStart || backendRun !== null) await stop();
     try {
-      const result = await importMedia(playhead);
+      const result = await importMedia(playhead, audioOnly);
       if (!result) return;
       current = result.update;
       if (result.errors.length) say(`Couldn't add ${result.errors.join('; ')}`);
@@ -142,6 +170,17 @@
     } catch (error) {
       say(String(error));
     }
+  }
+
+  async function addSong() {
+    await stop();
+    try {
+      const next = await importSong();
+      if (!next) return;
+      current = next;
+      selected = null;
+      playhead = Math.min(playhead, next.project.full_duration);
+    } catch (error) { say(String(error)); }
   }
 
   async function addPaths(paths: string[], at = playhead) {
@@ -197,12 +236,12 @@
   async function change(edit: Edit) {
     if (!current) return;
     // Fast playback keeps running through an edit; only the exact player has to stop.
-    if (playing && exactPlayback) await stop();
+    if (backendStart || backendRun !== null) await stop();
     try {
       const next = await applyEdit(edit);
       if (!next) return;
       current = next;
-      playhead = Math.min(playhead, next.project.duration);
+      playhead = Math.min(playhead, next.project.full_duration);
       if (edit.op === 'delete' || edit.op === 'undo' || edit.op === 'redo') selected = null;
     } catch (error) {
       say(String(error));
@@ -219,19 +258,19 @@
     }
   }
 
-  function pick(name: string) {
-    if (name === 'Edit' || name === 'Lyrics' || name === 'Deliver' || name === 'Look' || name === 'Media') { page = name; return; }
-    say(`The ${name} page moves over in a later phase. Use the current editor for it for now.`);
+  function pick(name: Page) {
+    if (name === 'Media') void stop();
+    page = name;
   }
 
   function step(seconds: number) {
     if (!project) return;
-    playhead = Math.min(project.duration, Math.max(0, playhead + seconds));
+    playhead = Math.min(project.full_duration, Math.max(0, playhead + seconds));
   }
 
   function key(event: KeyboardEvent) {
     const tag = (event.target as HTMLElement).tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || searching) return;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || searching) return;
     const frame = 1 / (project?.fps || 30);
     const k = event.key.toLowerCase();
     if (event.ctrlKey && k === 'k') { event.preventDefault(); searching = true; return; }
@@ -275,12 +314,8 @@
       const projects = paths.filter((p) => /\.(json|lyricsproj)$/i.test(p));
       if (projects.length) open(projects[0]); else addPaths(paths);
     });
-    onFrame((e) => { if (playing && !e.error) playhead = e.at; });
-    onStopped((e) => {
-      playing = false;
-      if (project) playhead = Math.min(e.at, project.duration);
-      if (e.error) say(e.error);
-    });
+    onFrame((e) => { if (backendRun !== null && e.run_id === backendRun && !e.error) playhead = e.at; });
+    onStopped(backendStopped);
     onNotice(say);
     try {
       current = await startupProject();
@@ -300,7 +335,7 @@
     { name: exactPlayback ? 'Fast playback' : 'Exact playback', detail: exactPlayback ? 'Play with the video decoder: smooth and sharp' : 'Play the rendered picture with every effect (slower)', run: () => (exactPlayback = !exactPlayback) },
     { name: topbar === 'light' ? 'Dark title bar' : 'Light title bar', detail: 'Switch the colour of the bar at the top', run: () => (topbar = topbar === 'light' ? 'dark' : 'light') },
     { name: 'Open project', detail: 'Load a saved project', keys: 'Ctrl+O', run: () => open() },
-    { name: 'Import media', detail: 'Add videos, sounds or pictures', keys: 'Ctrl+I', run: addMedia },
+    { name: 'Import media', detail: 'Add videos, sounds or pictures', keys: 'Ctrl+I', run: () => addMedia() },
     { name: 'Save project', detail: 'Save the current edit', keys: 'Ctrl+S', enabled: !!project, run: () => save() },
     { name: 'Save as', detail: 'Save to a new file', keys: 'Ctrl+Shift+S', enabled: !!project, run: () => save(true) },
     { name: 'Undo edit', detail: 'Restore the previous state', keys: 'Ctrl+Z', enabled: !!current?.can_undo, run: () => change({ op: 'undo' }) },
@@ -340,14 +375,14 @@
 {#if splash}<Splash ondone={() => (splash = false)} />{/if}
 <div class="app" class:focus={focusView}>
   <header class="top glass" class:light={topbar === 'light'} data-tauri-drag-region>
-    <FileMenu canSave={!!project} onsrt={srt} onnew={fresh} onopen={() => open()} onopenpath={(p) => open(p)} onautosave={restore} onsave={save} onimport={addMedia} onlibrary={() => pick('Media')} />
-    <button class="ib" onclick={addMedia}>Import…</button>
+    <FileMenu canSave={!!project} onsrt={srt} onnew={fresh} onopen={() => open()} onopenpath={(p) => open(p)} onautosave={restore} onsave={save} onimport={() => addMedia()} onlibrary={() => pick('Media')} />
+    <button class="ib" onclick={() => addMedia()}>Import…</button>
     <button class="ib" onclick={() => save()} disabled={!project}>Save</button>
     <button class="ib" aria-label="Undo" title="Undo (Ctrl+Z)" onclick={() => change({ op: 'undo' })} disabled={!current?.can_undo}>↶</button>
     <button class="ib" aria-label="Redo" title="Redo (Ctrl+Y)" onclick={() => change({ op: 'redo' })} disabled={!current?.can_redo}>↷</button>
     <span class="status" data-tauri-drag-region>{current?.status ?? ''}</span>
     <div class="title" data-tauri-drag-region>{project?.name ?? 'Sl-Envy Studio'}</div>
-    <span class="badge" title="Sl-Envy Studio">Studio 0.9.18</span>
+    <span class="badge" title="Sl-Envy Studio">Studio 0.9.19</span>
     <button class="ib" title="Search actions (Ctrl+K)" onclick={() => (searching = true)}>Search</button>
     <button class="ib" class:on={side === 'inspector'} aria-pressed={side === 'inspector'} title="Inspector (I)" onclick={() => showSide('inspector')}>Inspector</button>
     <button class="celine-toggle" class:on={side === 'celine'} onclick={() => showSide('celine')} aria-pressed={side === 'celine'}>
@@ -361,7 +396,21 @@
   </header>
 
   <div class="upper">
-    {#if page === 'Lyrics' && project}
+    {#if page === 'Audio'}
+    {#if project}
+    <Audio {project} bind:selected {busy} onedit={change} onimport={() => addMedia(true)} onsong={addSong} onbeats={findBeats} />
+    {:else}
+    <section class="pool glass enter" aria-label="Audio">
+      <div class="bar"><span>Audio</span></div>
+      <div class="welcome">
+        <div class="starts">
+          <button class="primary" onclick={fresh}>New project</button>
+          <button class="secondary" onclick={() => open()}>Open project…</button>
+        </div>
+      </div>
+    </section>
+    {/if}
+    {:else if page === 'Lyrics' && project}
     <Lyrics {project} bind:playhead bind:selected onedit={change} />
     {:else if page === 'Look' && project}
     <Look {project} onedit={change} />
@@ -372,11 +421,11 @@
     <Library onimport={addPaths} />
     {:else}
     <section class="pool glass enter" aria-label="Media pool">
-      <div class="bar"><span>Media</span><span class="poolbar">{project ? `${project.media.length} items` : ''}{#if project}<button class="ib" onclick={addMedia} title="Import videos, sounds or pictures (Ctrl+I)">+ Import</button>{/if}</span></div>
+      <div class="bar"><span>Media</span><span class="poolbar">{project ? `${project.media.length} items` : ''}{#if project}<button class="ib" onclick={() => addMedia()} title="Import videos, sounds or pictures (Ctrl+I)">+ Import</button>{/if}</span></div>
       {#if project && !project.media.length}
         <div class="welcome">
           <p>Add videos, a song or pictures to start. Sounds and pictures land at the playhead.</p>
-          <button class="primary" onclick={addMedia}>Import media…</button>
+          <button class="primary" onclick={() => addMedia()}>Import media…</button>
         </div>
       {:else if project}
         <div class="grid">
