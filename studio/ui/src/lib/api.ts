@@ -60,7 +60,7 @@ export interface ProjectView {
   tracks?: Record<string, boolean>;
   mixer: Mixer;
 }
-export interface FrameEvent { id: number; at: number; ms: number; error: string | null; run_id: number | null; cached?: boolean }
+export interface FrameEvent { id: number; at: number; ms: number; error: string | null; run_id: number | null; cached?: boolean; native_draft?: boolean }
 
 export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -362,8 +362,8 @@ export async function save(saveAs: boolean): Promise<Update | null> {
   return invoke<Update | null>('save', { saveAs });
 }
 
-export function requestFrame(at: number, width: number, height: number) {
-  if (inTauri) void invoke('request_frame', { at, width: Math.round(width), height: Math.round(height) });
+export function requestFrame(at: number, width: number, height: number, draft = false) {
+  if (inTauri) void invoke('request_frame', { at, width: Math.round(width), height: Math.round(height), draft });
   else setTimeout(() => demoListeners.forEach((f) => f({ id: ++demoId, at, ms: 0, error: null, run_id: null })), 30);
 }
 

@@ -10,6 +10,8 @@ mod gameplay;
 mod library;
 mod stream;
 mod native;
+#[cfg(windows)]
+mod native_draft;
 mod player;
 mod speech;
 mod view;
@@ -315,8 +317,8 @@ fn startup_project(app: State<'_, App>) -> Result<Option<Update>, String> {
 /// Asks for the picture at `at`. Only the newest request is rendered; the page
 /// hears a `frame` event when it is ready.
 #[tauri::command]
-fn request_frame(app: State<'_, App>, at: f64, width: u32, height: u32) {
-    app.frames.request(at, width, height);
+fn request_frame(app: State<'_, App>, at: f64, width: u32, height: u32, draft: Option<bool>) {
+    app.frames.request(at, width, height, draft.unwrap_or(false));
 }
 
 /// Where an item lands while it is dragged (nothing changes until `edit`).

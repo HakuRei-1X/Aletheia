@@ -20,32 +20,40 @@ struct Request {
     at: f64,
     width: u32,
     height: u32,
+    draft: bool,
+}
+
+#[derive(Clone)]
+struct Picture {
+    jpeg: Arc<Vec<u8>>,
+    native_draft: bool,
 }
 
 #[derive(Default)]
 struct FrameCache {
-    entries: VecDeque<(Request, Arc<Vec<u8>>)>,
+    entries: VecDeque<(Request, Picture)>,
     bytes: usize,
 }
 
 impl FrameCache {
-    fn get(&mut self, request: Request) -> Option<Arc<Vec<u8>>> {
+    fn get(&mut self, request: Request) -> Option<Picture> {
         let index = self.entries.iter().position(|(key, _)| *key == request)?;
         let entry = self.entries.remove(index)?;
-        let image = Arc::clone(&entry.1);
+        let image = entry.1.clone();
         self.entries.push_back(entry);
         Some(image)
     }
 
-    fn insert(&mut self, request: Request, image: Arc<Vec<u8>>) {
-        if image.len() > CACHE_BYTES { return; }
+    fn insert(&mut self, request: Request, image: Picture) {
+        let bytes = image.jpeg.len();
+        if bytes > CACHE_BYTES { return; }
         if let Some(index) = self.entries.iter().position(|(key, _)| *key == request) {
-            self.bytes -= self.entries.remove(index).unwrap().1.len();
+            self.bytes -= self.entries.remove(index).unwrap().1.jpeg.len();
         }
-        while self.entries.len() >= CACHE_FRAMES || self.bytes + image.len() > CACHE_BYTES {
-            self.bytes -= self.entries.pop_front().unwrap().1.len();
+        while self.entries.len() >= CACHE_FRAMES || self.bytes + bytes > CACHE_BYTES {
+            self.bytes -= self.entries.pop_front().unwrap().1.jpeg.len();
         }
-        self.bytes += image.len();
+        self.bytes += bytes;
         self.entries.push_back((request, image));
     }
 }
@@ -85,6 +93,8 @@ struct FrameEvent {
     run_id: Option<u32>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     cached: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    native_draft: bool,
 }
 
 pub struct Frames {
@@ -133,7 +143,7 @@ impl Frames {
         self.news.notify_all();
         // The page only needs the time from playback pictures; the stream
         // carries the picture itself.
-        let _ = self.app.emit("frame", FrameEvent { id, at, ms: 0, error: None, run_id: Some(run_id), cached: false });
+        let _ = self.app.emit("frame", FrameEvent { id, at, ms: 0, error: None, run_id: Some(run_id), cached: false, native_draft: false });
     }
 
     pub fn set_project(&self, project: Project) {
@@ -147,20 +157,20 @@ impl Frames {
         wake.notify_one();
     }
 
-    pub fn request(&self, at: f64, width: u32, height: u32) {
+    pub fn request(&self, at: f64, width: u32, height: u32, draft: bool) {
         if !at.is_finite() || width < 2 || height < 2 { return; }
         let (lock, wake) = &*self.shared;
         let mut shared = lock.lock().unwrap();
         if shared.playback.is_some() { return; }
-        let request = Request { at, width: width & !1, height: height & !1 };
+        let request = Request { at, width: width & !1, height: height & !1, draft };
         shared.next_request += 1;
         let ticket = shared.next_request;
         if let Some(image) = shared.cache.get(request) {
             shared.wanted = None;
-            let id = shared.publish_still(ticket, Some(image)).expect("latest request is publishable");
+            let id = shared.publish_still(ticket, Some(image.jpeg)).expect("latest request is publishable");
             drop(shared);
             self.news.notify_all();
-            let _ = self.app.emit("frame", FrameEvent { id, at, ms: 0, error: None, run_id: None, cached: true });
+            let _ = self.app.emit("frame", FrameEvent { id, at, ms: 0, error: None, run_id: None, cached: true, native_draft: image.native_draft });
         } else {
             shared.wanted = Some((request, ticket));
             wake.notify_one();
@@ -181,6 +191,8 @@ impl Frames {
 
 fn run(app: AppHandle, shared: Arc<(Mutex<Shared>, Condvar)>, news: Arc<Condvar>) {
     let (lock, wake) = &*shared;
+    #[cfg(windows)]
+    let mut native = crate::native_draft::NativeDraft::default();
     loop {
         let (request, ticket, project, revision) = {
             let mut state = lock.lock().unwrap();
@@ -195,14 +207,26 @@ fn run(app: AppHandle, shared: Arc<(Mutex<Shared>, Condvar)>, news: Arc<Condvar>
             }
         };
         let began = Instant::now();
-        let result = preview::still_jpeg(&project, request.width, request.height, request.at);
+        let superseded = |state: &Shared| {
+            state.revision != revision || state.published_request > ticket
+                || (request.draft && state.wanted.is_some_and(|(wanted, _)| !wanted.draft))
+        };
+        #[cfg(windows)]
+        let native_jpeg = if request.draft {
+            native.jpeg(&project, request.at, request.width, request.height, || superseded(&lock.lock().unwrap()))
+        } else { None };
+        #[cfg(not(windows))]
+        let native_jpeg: Option<Vec<u8>> = None;
+        if superseded(&lock.lock().unwrap()) { continue; }
+        let native_draft = native_jpeg.is_some();
+        let result = native_jpeg.map_or_else(|| preview::still_jpeg(&project, request.width, request.height, request.at), Ok);
         let (id, error) = {
             let mut state = lock.lock().unwrap();
-            if state.revision != revision { continue; }
+            if superseded(&state) { continue; }
             let (image, error) = match result {
                 Ok(jpeg) => {
                     let image = Arc::new(jpeg);
-                    state.cache.insert(request, Arc::clone(&image));
+                    state.cache.insert(request, Picture { jpeg: Arc::clone(&image), native_draft });
                     (Some(image), None)
                 }
                 Err(error) => (None, Some(error)),
@@ -211,7 +235,7 @@ fn run(app: AppHandle, shared: Arc<(Mutex<Shared>, Condvar)>, news: Arc<Condvar>
             (id, error)
         };
         news.notify_all();
-        let _ = app.emit("frame", FrameEvent { id, at: request.at, ms: began.elapsed().as_millis() as u64, error, run_id: None, cached: false });
+        let _ = app.emit("frame", FrameEvent { id, at: request.at, ms: began.elapsed().as_millis() as u64, error, run_id: None, cached: false, native_draft });
     }
 }
 
@@ -219,21 +243,33 @@ fn run(app: AppHandle, shared: Arc<(Mutex<Shared>, Condvar)>, news: Arc<Condvar>
 mod tests {
     use super::*;
 
-    fn frame(at: f64) -> Request { Request { at, width: 640, height: 360 } }
+    fn frame(at: f64) -> Request { Request { at, width: 640, height: 360, draft: false } }
     fn bytes(value: u8) -> Arc<Vec<u8>> { Arc::new(vec![value]) }
+    fn picture(value: u8) -> Picture { Picture { jpeg: bytes(value), native_draft: false } }
 
     #[test]
     fn cache_evicts_the_oldest_unused_frame_and_separates_sizes() {
         let mut cache = FrameCache::default();
         for time in 0..CACHE_FRAMES {
-            cache.insert(frame(time as f64), bytes(1));
+            cache.insert(frame(time as f64), picture(1));
         }
         assert!(cache.get(frame(0.0)).is_some());
-        cache.insert(frame(CACHE_FRAMES as f64), bytes(2));
+        cache.insert(frame(CACHE_FRAMES as f64), picture(2));
         assert!(cache.get(frame(0.0)).is_some());
         assert!(cache.get(frame(1.0)).is_none());
         assert!(cache.get(Request { width: 320, ..frame(0.0) }).is_none());
         assert_eq!(cache.entries.len(), CACHE_FRAMES);
+    }
+
+    #[test]
+    fn settled_frames_have_their_own_cache_entries() {
+        let mut cache = FrameCache::default();
+        let draft = Request { draft: true, ..frame(1.0) };
+        cache.insert(draft, Picture { jpeg: bytes(7), native_draft: true });
+        assert!(cache.get(frame(1.0)).is_none());
+        cache.insert(frame(1.0), picture(9));
+        assert_eq!(cache.get(draft).unwrap().jpeg[0], 7);
+        assert!(!cache.get(frame(1.0)).unwrap().native_draft);
     }
 
     #[test]
