@@ -2,12 +2,17 @@
   // The Lyrics page: the lines with their timings, and the online checker.
   // On open it guesses the song, searches, picks the likeliest match and
   // lines it up with the transcript, so usually the user only reviews.
-  import { onMount } from 'svelte';
-  import { lyricCheck, lyricGuess, lyricSearch, type Correction, type Edit, type ItemId, type LyricMatch, type ProjectView } from './api';
+  import { onDestroy, onMount } from 'svelte';
+  import {
+    cancelCaptions, discardLyricsDraft, lyricCheck, lyricGuess, lyricSearch, transcribeLyrics,
+    type Correction, type Edit, type ItemId, type LyricAction, type LyricMatch, type ProjectView,
+    type WhisperDraft, type WhisperSource,
+  } from './api';
   import { shortTime } from './time';
 
-  let { project, playhead = $bindable(0), selected = $bindable(null), onedit }: {
-    project: ProjectView; playhead: number; selected: ItemId | null; onedit: (edit: Edit) => void;
+  let { project, playhead = $bindable(0), selected = $bindable(null), onedit, onaudition, onprefs, onapply }: {
+    project: ProjectView; playhead: number; selected: ItemId | null; onedit: (edit: Edit) => Promise<void>;
+    onaudition: (start: number, end: number) => void; onprefs: () => void; onapply: (id: number) => Promise<void>;
   } = $props();
 
   let query = $state('');
@@ -19,6 +24,25 @@
   let ratio = $state<number | null>(null);
   let busy = $state<string | null>(null);
   let message = $state<string | null>(null);
+  let source = $state('timeline');
+  let transcribing = $state(false);
+  let applying = $state(false);
+  let transcript = $state<WhisperDraft | null>(null);
+  let whisperMessage = $state('');
+  let active = true;
+  let filter = $state('all');
+  let chosenLines = $state<number[]>([]);
+  let anchor = $state<number | null>(null);
+  let offset = $state<number | undefined>(0);
+  let look = $state('');
+  let changing = $state(false);
+  const timeFields = ['start', 'end'] as const;
+  const locked = $derived(!!project.tracks?.lock_lyrics);
+  const lines = $derived(project.lyrics.map((cue, index) => ({ cue, index })).filter(({ cue }) =>
+    filter === 'all' || (filter === 'unreviewed' && !cue.reviewed) ||
+    (filter === 'confidence' && !cue.reviewed && cue.confidence != null && cue.confidence < 70)));
+  const activeLine = $derived(selected?.kind === 'lyric' ? project.lyrics[selected.index] : null);
+  const indices = $derived(chosenLines.length ? chosenLines : selected?.kind === 'lyric' ? [selected.index] : []);
 
   const match = $derived(chosen === null ? null : found[chosen]);
   const picked = $derived(corrections.filter((c) => c.on));
@@ -30,12 +54,49 @@
       title = guess.query.title;
       query = [guess.query.artist, guess.query.title].filter(Boolean).join(' ');
       if (query && project.lyrics.length) await search();
-      else if (!project.lyrics.length) message = 'Transcribe the song in the current editor first, then I can check the words here.';
+      else if (!project.lyrics.length) message = 'Generate or import lyrics to check them against published words.';
       else message = "I couldn't tell the song's name. Type it above and search.";
     } catch (error) {
       message = String(error);
     }
   });
+
+  onDestroy(() => {
+    active = false;
+    if (transcribing) void cancelCaptions();
+    if (transcript) void discardLyricsDraft(transcript.id);
+  });
+
+  async function transcribe() {
+    if (transcribing || locked) return;
+    transcribing = true;
+    whisperMessage = '';
+    const chosenSource: WhisperSource = source === 'timeline' || source === 'music'
+      ? { kind: source } : { kind: 'track', index: Number(source) };
+    try {
+      if (transcript) await discardLyricsDraft(transcript.id);
+      transcript = null;
+      const draft = await transcribeLyrics(chosenSource);
+      if (active) transcript = draft;
+      else await discardLyricsDraft(draft.id);
+    } catch (failure) { if (active) whisperMessage = String(failure); }
+    finally { if (active) transcribing = false; }
+  }
+
+  async function finishDraft(keep: boolean) {
+    if (!transcript || applying) return;
+    applying = true;
+    const id = transcript.id;
+    try {
+      if (keep) {
+        await onapply(id);
+        clearSelection();
+        corrections = [];
+      } else await discardLyricsDraft(id);
+      transcript = null;
+    } catch (failure) { whisperMessage = String(failure); }
+    finally { applying = false; }
+  }
 
   async function search() {
     if (!query.trim() || busy) return;
@@ -73,11 +134,12 @@
     }
   }
 
-  function apply() {
-    if (!picked.length) return;
-    onedit({ op: 'texts', changes: picked.map((c) => [c.index, c.after]) });
-    message = `Corrected ${picked.length} line${picked.length === 1 ? '' : 's'}. Timings are unchanged. Undo with Ctrl+Z.`;
+  async function apply() {
+    if (!picked.length || locked) return;
+    const entries = picked;
+    await onedit({ op: 'texts', changes: entries.map((c) => [c.index, c.after]), expected: entries.map((c) => [c.index, c.before]) });
     corrections = [];
+    message = null;
   }
 
   function jump(index: number) {
@@ -86,10 +148,96 @@
     playhead = line.start;
     selected = line.id;
   }
+
+  function clearSelection() {
+    chosenLines = [];
+    anchor = null;
+    selected = null;
+  }
+
+  function pick(index: number, event: MouseEvent) {
+    if (event.shiftKey && anchor !== null) {
+      const lo = Math.min(index, anchor), hi = Math.max(index, anchor);
+      chosenLines = lines.map((line) => line.index).filter((row) => row >= lo && row <= hi);
+    } else {
+      anchor = index;
+      chosenLines = event.ctrlKey || event.metaKey
+        ? chosenLines.includes(index) ? chosenLines.filter((row) => row !== index) : [...chosenLines, index]
+        : [index];
+    }
+    if (chosenLines.includes(index)) jump(index);
+    else selected = null;
+  }
+
+  async function editAction(action: LyricAction, reset = false) {
+    if (locked || changing) return;
+    changing = true;
+    try {
+      await onedit({ op: 'lyrics', action });
+      if (reset) clearSelection();
+      if (action.kind === 'add') {
+        const index = project.lyrics.reduce((found, line, index) => line.start === action.at && !line.name ? index : found, -1);
+        if (index >= 0) { chosenLines = [index]; jump(index); }
+      }
+    } finally { changing = false; }
+  }
+
+  function selectVisible() {
+    chosenLines = lines.map((line) => line.index);
+    anchor = chosenLines[0] ?? null;
+    if (anchor !== null) jump(anchor);
+  }
+
+  export function handleKey(event: KeyboardEvent) {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+      event.preventDefault();
+      selectVisible();
+      return true;
+    }
+    if ((event.key === 'Delete' || event.key === 'Backspace') && indices.length) {
+      event.preventDefault();
+      if (!locked) void editAction({ kind: 'delete', indices }, true);
+      return true;
+    }
+    if (event.key === 'Escape' && indices.length) { clearSelection(); return true; }
+    return false;
+  }
 </script>
 
 <section class="lyrics glass enter" aria-label="Lyrics">
   <div class="bar"><span>Lyrics</span><span>{project.lyrics.length} lines</span></div>
+  <details class="transcribe">
+    <summary>Generate with Whisper</summary>
+    <div class="actions">
+      <label>Source
+        <select bind:value={source} disabled={transcribing}>
+          <option value="timeline">Timeline mix</option>
+          {#if project.mixer.song}<option value="music">Main song</option>{/if}
+          {#each project.mixer.tracks as track (track.index)}<option value={String(track.index)}>{track.name}</option>{/each}
+        </select>
+      </label>
+      <button class="ib" onclick={onprefs}>Settings…</button>
+      {#if transcribing}
+        <button class="ib" onclick={() => cancelCaptions()}>Cancel Whisper</button>
+      {:else}
+        <button class="primary" disabled={locked || project.duration <= 0 || applying} onclick={transcribe}>Transcribe</button>
+      {/if}
+    </div>
+    {#if transcribing}<p class="busy" role="status">Transcribing audio…</p>{/if}
+    {#if whisperMessage}<p class="note" role="status">{whisperMessage}</p>{/if}
+    {#if transcript}
+      <p class="note">{transcript.count} generated {transcript.count === 1 ? 'line' : 'lines'}. Applying replaces the current lyrics.</p>
+      <ol class="draft">
+        {#each transcript.lines as line}
+          <li><span class="at">{shortTime(line.start)}</span> {line.text}</li>
+        {/each}
+      </ol>
+      <div class="actions">
+        <button class="primary" onclick={() => finishDraft(true)} disabled={locked || applying}>Apply transcript</button>
+        <button class="ib" onclick={() => finishDraft(false)} disabled={applying}>Discard transcript</button>
+      </div>
+    {/if}
+  </details>
   <div class="checker">
     <form onsubmit={(e) => { e.preventDefault(); title = query; search(); }}>
       <input bind:value={query} placeholder="Song title and artist" aria-label="Song to check against" />
@@ -123,23 +271,96 @@
           </li>
         {/each}
       </ul>
-      <button class="primary apply" onclick={apply} disabled={!picked.length}>Apply {picked.length} correction{picked.length === 1 ? '' : 's'}</button>
+      <button class="primary apply" onclick={apply} disabled={!picked.length || locked}>Apply {picked.length} correction{picked.length === 1 ? '' : 's'}</button>
     {/if}
     <p class="credit">Lyrics from LRCLIB. Only the song name is sent.</p>
   </div>
+  <div class="actions editor-actions">
+    <label>Filter
+      <select bind:value={filter} onchange={clearSelection}>
+        <option value="all">All</option><option value="unreviewed">Unreviewed</option><option value="confidence">Low confidence</option>
+      </select>
+    </label>
+    <button class="ib" onclick={selectVisible} disabled={!lines.length}>Select visible</button>
+    <button class="ib" onclick={() => editAction({ kind: 'add', at: playhead }, true)} disabled={locked || changing}>Add line</button>
+    <button class="ib" onclick={() => editAction({ kind: 'merge', indices }, true)} disabled={locked || changing || indices.length < 2}>Merge</button>
+    <button class="ib" onclick={() => editAction({ kind: 'delete', indices }, true)} disabled={locked || changing || !indices.length}>Delete</button>
+  </div>
   <ol class="lines">
-    {#each project.lyrics as line, i (i)}
-      <li class:on={selected?.kind === 'lyric' && selected.index === i}>
-        <button onclick={() => jump(i)}><span class="at">{shortTime(line.start)}</span>{line.name}</button>
+    {#each lines as { cue, index } (index)}
+      <li class:on={indices.includes(index)}>
+        <button aria-pressed={indices.includes(index)} onclick={(event) => pick(index, event)}>
+          <span class="at">{shortTime(cue.start)}</span><span>{cue.name || 'Empty line'}</span>
+          {#if cue.reviewed}<span class="review-state">Reviewed</span>
+          {:else if cue.confidence != null}<span class="review-state">{cue.confidence}%</span>{/if}
+        </button>
       </li>
     {/each}
   </ol>
+  {#if activeLine?.id}
+    {@const item = activeLine.id}
+    <div class="line-edit">
+      <label for="cue-text">Line text</label>
+      <textarea id="cue-text" value={activeLine.name} rows="2" disabled={locked}
+        onchange={(event) => onedit({ op: 'set', item, key: 'text', value: event.currentTarget.value })}></textarea>
+      <div class="actions">
+        {#each timeFields as bound (bound)}
+          <label>{bound === 'start' ? 'Start (s)' : 'End (s)'}
+            <input type="number" min="0" max="36000" step="0.01" value={activeLine[bound]} disabled={locked}
+              onchange={(event) => {
+                const value = event.currentTarget.valueAsNumber;
+                if (Number.isFinite(value)) onedit({ op: 'set', item, key: bound, value });
+              }} />
+          </label>
+        {/each}
+        <button class="ib" onclick={() => onaudition(activeLine!.start, activeLine!.end)}>Audition</button>
+        <button class="ib" onclick={() => editAction({ kind: 'review', indices, reviewed: !activeLine!.reviewed })} disabled={locked || changing}>
+          {activeLine.reviewed ? 'Mark unreviewed' : 'Mark reviewed'}
+        </button>
+      </div>
+    </div>
+  {/if}
+  {#if project.lyrics.length}
+    <details class="transcribe">
+      <summary>Timing & looks</summary>
+      <div class="actions">
+        <label>Shift (s) <input type="number" step="0.05" min="-36000" max="36000" bind:value={offset} disabled={locked} /></label>
+        <button class="ib" disabled={locked || changing || !offset || !indices.length}
+          onclick={() => editAction({ kind: 'shift', indices, seconds: offset ?? 0 }, true)}>Shift selected</button>
+        <button class="ib" disabled={locked || changing || !offset}
+          onclick={() => editAction({ kind: 'shift', indices: project.lyrics.map((_, index) => index), seconds: offset ?? 0 }, true)}>Shift all</button>
+      </div>
+      {#if project.text_looks?.length}
+        <div class="actions">
+          <label>Look <select bind:value={look}><option value="">Main style</option>
+            {#each project.text_looks as name, index}<option value={String(index)}>{name}</option>{/each}
+          </select></label>
+          <button class="ib" disabled={locked || changing || !indices.length}
+            onclick={() => editAction({ kind: 'assign_look', indices, look: look === '' ? null : Number(look) })}>Assign to selected</button>
+          <button class="ib" disabled={locked || changing || indices.length < 2}
+            onclick={() => editAction({ kind: 'mix_looks', indices })}>Mix looks</button>
+        </div>
+      {/if}
+    </details>
+  {/if}
 </section>
 
 <style>
   .lyrics { width: 460px; flex: none; display: flex; flex-direction: column; min-height: 0; }
   .bar { height: 34px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; border-bottom: 1px solid var(--hair); color: var(--muted); }
   .checker { padding: 12px; display: flex; flex-direction: column; gap: 10px; border-bottom: 1px solid var(--hair); max-height: 60%; overflow-y: auto; }
+  .transcribe { flex: none; margin: 6px 12px; padding-bottom: 4px; border-bottom: 1px solid var(--hair); }
+  .transcribe summary { cursor: pointer; color: var(--soft); padding: 4px 0; }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .actions label { display: inline-flex; align-items: center; gap: 4px; color: var(--soft); }
+  .actions select { max-width: 190px; }
+  .editor-actions { padding: 6px 12px; }
+  .draft { margin: 4px 0; padding: 4px 8px; list-style: none; max-height: 86px; overflow: auto; }
+  .draft li { padding: 2px 0; }
+  .line-edit { display: grid; gap: 4px; padding: 6px 12px; color: var(--soft); }
+  .line-edit textarea, .actions input { border-radius: 6px; border: 1px solid #2c2c31; background: #141416; color: var(--text); font: inherit; padding: 4px 6px; }
+  .actions input { width: 64px; }
+  .review-state { margin-left: auto; color: var(--muted); white-space: nowrap; }
   form { display: flex; gap: 6px; }
   form input, select { flex: 1; min-width: 0; height: 30px; padding: 0 10px; border-radius: 7px; border: 1px solid #2c2c31; background: #141416; color: var(--text); font: inherit; }
   form input:focus { outline: none; border-color: var(--wine); }

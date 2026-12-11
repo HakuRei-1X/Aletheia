@@ -29,6 +29,7 @@ struct App {
     deliver: deliver::Deliver,
     stream: stream::Stream,
     captions: speech::Job,
+    lyrics_draft: Mutex<Option<speech::Draft>>,
 }
 
 fn with_session<T>(app: &App, f: impl FnOnce(&mut Session) -> Result<T, String>) -> Result<T, String> {
@@ -53,6 +54,8 @@ fn refresh_project(app: &App, session: &Session) {
 
 fn replace_session(app: &App, session: Session) -> Update {
     let mut current = app.session.lock().unwrap();
+    app.captions.cancel();
+    *app.lyrics_draft.lock().unwrap() = None;
     let opened = update(&session);
     refresh_project(app, &session);
     *current = Some(session);
@@ -242,16 +245,18 @@ async fn import_paths(app: State<'_, App>, paths: Vec<String>, at: f64) -> Resul
 /// Replaces the captions with an .srt file, as one undoable step.
 #[tauri::command]
 fn import_srt(app: State<'_, App>) -> Result<Option<Update>, String> {
+    let id = with_session(&app, |session| {
+        if session.project.lock_lyrics { return Err("The lyrics are locked.".into()); }
+        Ok(session.id())
+    })?;
     let Some(path) = rfd::FileDialog::new().add_filter("Subtitles", &["srt"]).pick_file() else { return Ok(None) };
     let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
     let lines = sl_envy_engine::srt::parse_srt(&text);
     if lines.is_empty() { return Err("That file has no captions in it.".into()); }
-    with_session(&app, |session| {
-        let mut project = session.project.clone();
-        project.lyrics = lines;
-        session.adopt(project);
-        app.frames.set_project(session.project.clone());
-        app.player.set_project(&session.project);
+    with_same_session(&app, id, |session| {
+        if session.project.lock_lyrics { return Err("The lyrics are locked.".into()); }
+        replace_lyrics(session, lines);
+        refresh_project(&app, session);
         Ok(Some(update(session)))
     })
 }
@@ -509,22 +514,79 @@ fn set_preferences(prefs: speech::Prefs) -> Result<speech::PrefsView, String> {
     Ok(view)
 }
 
-/// Transcribes the timeline's sound with Whisper and replaces the captions,
-/// as one undoable step.
+fn replace_lyrics(session: &mut Session, lines: Vec<sl_envy_engine::model::Lyric>) {
+    let mut next = session.project.clone();
+    next.lyrics = lines;
+    session.adopt(next);
+}
+
+async fn transcribe_into<T>(
+    app: &App, source: speech::Source,
+    use_draft: impl FnOnce(&mut Session, speech::Draft) -> Result<T, String>,
+) -> Result<T, String> {
+    let prefs = speech::prefs();
+    let (base, audio, run) = with_session(app, |session| {
+        let base = speech::ReviewBase::capture(session.id(), &session.project)?;
+        let audio = source.input(&session.project)?;
+        let run = app.captions.begin();
+        *app.lyrics_draft.lock().unwrap() = None;
+        Ok((base, audio, run))
+    })?;
+    let (run, lines) = tauri::async_runtime::spawn_blocking(move || {
+        let lines = speech::recognize(audio, &run, &prefs, false);
+        (run, lines)
+    }).await.map_err(|error| error.to_string())?;
+    with_session(app, |session| {
+        let id = run.complete()?;
+        let lines = lines?;
+        if lines.is_empty() { return Err("Whisper didn't hear any words.".into()); }
+        base.validate(session.id(), &session.project)?;
+        use_draft(session, speech::Draft { id, base, lines })
+    })
+}
+
+/// Tools still generates captions immediately, as one undoable change.
 #[tauri::command]
 async fn generate_captions(app: State<'_, App>) -> Result<Update, String> {
-    let project = with_session(&app, |s| Ok(s.project.clone()))?;
-    let job = app.captions.clone();
-    let cues = tauri::async_runtime::spawn_blocking(move || speech::captions(project, &job)).await.map_err(|e| e.to_string())??;
-    if cues.is_empty() { return Err("Whisper didn't hear any words.".into()); }
+    transcribe_into(&app, speech::Source::Timeline, |session, draft| {
+        replace_lyrics(session, draft.lines);
+        refresh_project(&app, session);
+        Ok(update(session))
+    }).await
+}
+
+/// The Lyrics page reviews all lines before replacing the current lyrics.
+#[tauri::command]
+async fn transcribe_lyrics(app: State<'_, App>, source: speech::Source) -> Result<speech::Review, String> {
+    transcribe_into(&app, source, |_, draft| {
+        let review = draft.review();
+        *app.lyrics_draft.lock().unwrap() = Some(draft);
+        Ok(review)
+    }).await
+}
+
+#[tauri::command]
+fn apply_lyrics_draft(app: State<'_, App>, id: u64) -> Result<Update, String> {
     with_session(&app, |session| {
-        let mut next = session.project.clone();
-        next.lyrics = cues;
-        session.adopt(next);
-        app.frames.set_project(session.project.clone());
-        app.player.set_project(&session.project);
+        let draft = {
+            let mut held = app.lyrics_draft.lock().unwrap();
+            let draft = held.as_ref().filter(|draft| draft.id == id)
+                .ok_or("That transcription draft is gone. Transcribe again.")?;
+            draft.base.validate(session.id(), &session.project)?;
+            held.take().expect("validated transcription draft")
+        };
+        replace_lyrics(session, draft.lines);
+        refresh_project(&app, session);
         Ok(update(session))
     })
+}
+
+#[tauri::command]
+fn discard_lyrics_draft(app: State<'_, App>, id: u64) {
+    let mut held = app.lyrics_draft.lock().unwrap();
+    if held.as_ref().is_some_and(|draft| draft.id == id) {
+        *held = None;
+    }
 }
 
 #[tauri::command]
@@ -611,6 +673,7 @@ fn main() {
                 drafts: celine::Drafts::default(),
                 deliver: deliver::Deliver::default(),
                 captions: speech::Job::default(),
+                lyrics_draft: Mutex::default(),
             });
             // Autosave: drafts go to the shared Recovery folder on Classic's interval.
             sl_envy_engine::storage::set_autosave_seconds(library::autosave_seconds());
@@ -645,7 +708,7 @@ fn main() {
                 _ => responder.respond(missing()),
             }
         })
-        .invoke_handler(tauri::generate_handler![preferences, set_preferences, generate_captions, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, import_paths, recent_projects, autosaves, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, inspect, waveform, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, save, play, pause])
+        .invoke_handler(tauri::generate_handler![preferences, set_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, import_paths, recent_projects, autosaves, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, inspect, waveform, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, save, play, pause])
         .run(tauri::generate_context!())
         .expect("Sl-Envy Studio could not start");
 }
@@ -664,5 +727,22 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert!(errors.is_empty());
         assert!(is_audio_file(Path::new("song.WAV")));
+    }
+
+    #[test]
+    fn reviewed_transcript_replacement_is_one_undo_step() {
+        use sl_envy_engine::srt::parse_srt;
+
+        let mut session = Session::new_project();
+        replace_lyrics(&mut session, parse_srt("1\n00:00:01,000 --> 00:00:02,000\nOriginal\n"));
+        replace_lyrics(&mut session, parse_srt(
+            "1\n00:00:02,000 --> 00:00:03,000\nFirst\n\n2\n00:00:03,000 --> 00:00:04,000\nSecond\n",
+        ));
+        assert_eq!(session.project.lyrics.len(), 2);
+        assert!(session.apply(Edit::Undo).unwrap());
+        assert_eq!(session.project.lyrics.len(), 1);
+        assert_eq!(session.project.lyrics[0].text, "Original");
+        assert!(session.apply(Edit::Undo).unwrap());
+        assert!(session.project.lyrics.is_empty());
     }
 }

@@ -7,6 +7,13 @@ export type ItemKind = 'clip' | 'lyric' | 'audio' | 'image' | 'slow' | 'adjustme
 export interface ItemId { kind: ItemKind; index: number }
 export interface WaveRef { path: string; from: number; rate: number }
 export interface Item { id: ItemId | null; name: string; start: number; end: number; track: number; wave?: WaveRef | null; color?: string | null }
+export interface LyricItem extends Item { confidence?: number | null; reviewed?: boolean; look?: number | null }
+export type LyricAction =
+  | { kind: 'add'; at: number }
+  | { kind: 'delete' | 'merge' | 'mix_looks'; indices: number[] }
+  | { kind: 'shift'; indices: number[]; seconds: number }
+  | { kind: 'review'; indices: number[]; reviewed: boolean }
+  | { kind: 'assign_look'; indices: number[]; look: number | null };
 export interface Wave { peaks: number[]; pps: number }
 export type Handle = 'left' | 'body' | 'right';
 export interface Update { project: ProjectView; can_undo: boolean; can_redo: boolean; status: string }
@@ -15,7 +22,8 @@ export type Edit =
   | { op: 'split'; at: number; snap_beats: boolean }
   | { op: 'delete'; item: ItemId }
   | { op: 'set'; item: ItemId; key: string; value: number | boolean | string }
-  | { op: 'texts'; changes: [number, string][] }
+  | { op: 'texts'; changes: [number, string][]; expected?: [number, string][] }
+  | { op: 'lyrics'; action: LyricAction }
   | { op: 'look'; key: string; value: number | boolean | string }
   | { op: 'lookbatch'; changes: { key: string; value: number | boolean | string }[] }
   | { op: 'textlook'; action: Record<string, unknown> }
@@ -38,7 +46,8 @@ export interface Mixer {
 }
 export interface ProjectView {
   name: string; path: string; duration: number; full_duration: number; fps: number; width: number; height: number;
-  media: MediaItem[]; clips: Item[]; lyrics: Item[]; audio: Item[]; images: Item[]; effects: Item[]; beats: number[];
+  media: MediaItem[]; clips: Item[]; lyrics: LyricItem[]; audio: Item[]; images: Item[]; effects: Item[]; beats: number[];
+  text_looks?: string[];
   tracks?: Record<string, boolean>;
   mixer: Mixer;
 }
@@ -449,6 +458,32 @@ const demo = {
       if (size) { p.width = size.width; p.height = size.height; }
     }
     if (change.op === 'texts') for (const [i, text] of change.changes) p.lyrics[i].name = text;
+    if (change.op === 'lyrics') {
+      const action = change.action;
+      if (action.kind === 'add') {
+        p.lyrics.push({ id: { kind: 'lyric', index: p.lyrics.length }, name: '', start: action.at, end: action.at + 1, track: 0 });
+      } else {
+        const indices = new Set(action.indices);
+        const cues = p.lyrics.filter((_, i) => indices.has(i));
+        if (action.kind === 'delete') p.lyrics = p.lyrics.filter((_, i) => !indices.has(i));
+        if (action.kind === 'merge' && cues.length > 1) {
+          p.lyrics = p.lyrics.filter((_, i) => !indices.has(i));
+          p.lyrics.push({ ...cues[0], name: cues.map((cue) => cue.name.trim()).filter(Boolean).join(' '),
+            start: Math.min(...cues.map((cue) => cue.start)), end: Math.max(...cues.map((cue) => cue.end)) });
+        }
+        if (action.kind === 'shift' && cues.length) {
+          const delta = Math.max(action.seconds, -Math.min(...cues.map((cue) => cue.start)));
+          for (const cue of cues) { cue.start += delta; cue.end += delta; }
+        }
+        if (action.kind === 'review') for (const cue of cues) cue.reviewed = action.reviewed;
+        if (action.kind === 'assign_look') for (const cue of cues) cue.look = action.look;
+        if (action.kind === 'mix_looks') cues.forEach((cue, index) => {
+          const look = index % ((p.text_looks?.length ?? 0) + 1);
+          cue.look = look ? look - 1 : null;
+        });
+      }
+      p.lyrics.sort((a, b) => a.start - b.start);
+    }
     if (change.op === 'tool') {
       const t = (p.tracks ??= { show_video: true, mute_video: false, show_audio: true, mute_audio: false, show_lyrics: true, lock_lyrics: false, show_images: true, show_adjustments: true, mix_game_audio: false });
       const mixer = p.mixer;
@@ -699,6 +734,22 @@ export async function setPreferences(prefs: Prefs): Promise<PrefsView> {
 export async function generateCaptions(): Promise<Update> {
   if (!inTauri) throw new Error('Whisper runs in the desktop app.');
   return invoke('generate_captions');
+}
+export type WhisperSource = { kind: 'timeline' | 'music' } | { kind: 'track'; index: number };
+export interface WhisperDraft {
+  id: number;
+  count: number;
+  lines: { start: number; end: number; text: string; confidence: number | null }[];
+}
+export async function transcribeLyrics(source: WhisperSource): Promise<WhisperDraft> {
+  if (!inTauri) throw new Error('Whisper runs in the desktop app.');
+  return invoke('transcribe_lyrics', { source });
+}
+export async function applyLyricsDraft(id: number): Promise<Update> {
+  return invoke('apply_lyrics_draft', { id });
+}
+export async function discardLyricsDraft(id: number) {
+  if (inTauri) await invoke('discard_lyrics_draft', { id });
 }
 export async function cancelCaptions() { if (inTauri) await invoke('cancel_captions'); }
 export async function detectBeats(): Promise<Update> {

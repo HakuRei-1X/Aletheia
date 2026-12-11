@@ -4,7 +4,7 @@ Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which inclu
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
 [`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes Studio 0.9.19
-Audio, 0.9.20 Deliver and 0.9.21 Look changes.
+Audio, 0.9.20 Deliver, 0.9.21 Look and 0.9.22 Lyrics changes.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -80,7 +80,7 @@ Classic inventory: [Audio inspector and timeline](src/main.rs),
 | Music ducking enable, level, ramp and caption-derived ranges | Done | Audio applies the shared ducking model. Fast preview handles both ramps and Exact shares the export mix. |
 | Mix gameplay under music and stop at the last audio/video item | Done | The mixer exposes both switches. Export end is marked independently from the editable tail. |
 | Detect beats from music on the Audio page | Partial | Audio and Tools run the detector on the active music source. Classic's selected-track beat source remains outstanding. |
-| Generate lyrics from the selected audio track | Missing | Studio supports project dialogue and main-song transcription paths. Selected audio track is unavailable. |
+| Generate lyrics from the selected audio track | Partial | Lyrics can transcribe any selected track. The direct Audio-to-Lyrics shortcut is outstanding. |
 
 ## Lyrics and look
 
@@ -94,15 +94,15 @@ Studio: [Lyrics](studio/ui/src/lib/Lyrics.svelte), [Look](studio/ui/src/lib/Look
 | Classic feature | Studio | Evidence or remaining work |
 | --- | --- | --- |
 | SRT import and save, cue lock | Done | File and Tools menus use the shared engine. |
-| Whisper source, model, language, mode, lead-in, alignment, cancel and apply | Partial | Tools generates dialogue captions. Preferences exposes Whisper options. Add the Lyrics entry point, source selection, review/apply flow and real-worker verification. |
-| Add/edit/delete captions and edit in/out | Partial | Single cue text and times editable in Inspector, and selected cue can be deleted. Add line and in-page editing are absent. |
-| Multi-select, marquee, select all, merge and batch delete | Missing | Studio selects one cue at a time. |
-| Confidence/review filters, line audition and mark reviewed | Missing | Published-lyrics corrections are separate from Classic's local review tools. |
-| Correct lyric timing, shift selected/all, stretch and retime | Missing | Studio can edit one cue's start and end. |
+| Whisper source, model, language, mode, lead-in, alignment, cancel and apply | Done | Lyrics offers Timeline mix, Main song and individual tracks, with shared Whisper settings, preview and undoable apply. |
+| Add/edit/delete captions and edit in/out | Done | Lyrics page and the shared Inspector edit text and timing. |
+| Multi-select, marquee, select all, merge and batch delete | Partial | Ctrl/Shift selection, Ctrl+A, merge and batch deletion are wired. Timeline marquee remains. |
+| Confidence/review filters, line audition and mark reviewed | Done | Lyrics exposes review and confidence filters, audition and per-line or selected review state. |
+| Correct lyric timing, shift selected/all, stretch and retime | Partial | Timing fields and shifting selected/all cues are present. Stretch and retime controls remain. |
 | Published-lyrics lookup, alignment, review and one-undo corrections | Partial | Studio adds LRCLIB lookup and per-correction selection. Live lookup remains unverified. |
 | Text font/weight/case, fill, spacing, line layout and positioning | Done | Text panel exposes caption typography, fill, layout and position fields. |
 | Outline, shadow, neon glow, panel/background, shading and foreground depth | Done | Text sections edit the shared style and foreground settings. |
-| Built-in caption presets, scopes, saved/imported looks, assign/mix looks | Partial | Classic's preset catalog and scopes are shared. Studio creates, imports, renames, removes and assigns looks. Batch mixing is outstanding. |
+| Built-in caption presets, scopes, saved/imported looks, assign/mix looks | Done | Look shares Classic's preset catalog and scopes. Lyrics can assign and cycle looks across selected lines. |
 | Per-line style and overrides, timed lyric styles | Done | The Text panel edits the selected line's look and overrides, and can reset them. |
 | Caption animation, lyric keyframes and canvas placement | Partial | Text panel has motion settings and keyframes. Dragging captions on the viewer remains outstanding. |
 | Stackable text effects and presets | Done | Text panel authors effects stored by the shared renderer. Fast rendering is tracked separately. |
@@ -180,7 +180,7 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | Left/Right and Shift+Left/Right | Partial | Shift uses one second. Unmodified arrows use a frame and need the Classic preference. |
 | S | Done | Split at playhead. |
 | Alt+P, F11, Esc | Partial | Viewer focus, fullscreen and selected dismissals exist. Compare Esc in viewer fullscreen and lyric selection. |
-| Ctrl+A and Delete in Lyrics | Partial | Single-item deletion exists. Select all and batch delete are absent. |
+| Ctrl+A and Delete in Lyrics | Done | Select visible cues and delete selected cues, including keyboard routes. |
 | +, -, 0 and ? | Missing | Classic zoom/fit and shortcut reference keys are absent. |
 | Alt+F4 | Done | Windows window close. |
 | Studio additions | Done | Ctrl+N/O/I/Shift+S, Ctrl+B, A/B/N/I, Delete/Backspace. Test alongside the Classic bindings and while typing. |

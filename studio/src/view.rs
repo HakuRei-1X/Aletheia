@@ -14,7 +14,8 @@ pub struct ProjectView {
     pub height: u32,
     pub media: Vec<MediaItem>,
     pub clips: Vec<Item>,
-    pub lyrics: Vec<Item>,
+    pub lyrics: Vec<LyricItem>,
+    pub text_looks: Vec<String>,
     pub audio: Vec<Item>,
     pub images: Vec<Item>,
     /// Impacts, adjustment layers and slow-motion ranges.
@@ -66,6 +67,14 @@ pub struct Item {
     pub color: Option<&'static str>,
 }
 
+#[derive(Serialize)]
+pub struct LyricItem {
+    #[serde(flatten)]
+    item: Item,
+    confidence: Option<u8>,
+    reviewed: bool,
+    look: Option<usize>,
+}
 
 /// The source seconds an item plays: `from` at its start, moving `rate`
 /// source seconds per timeline second.
@@ -117,7 +126,10 @@ impl ProjectView {
                 wave: if clip.has_audio && !clip.muted { wave(&clip.path, clip.source_start, clip.effective_speed()) } else { None } })
             .collect();
         let lyrics = project.lyrics.iter().enumerate()
-            .map(|(i, line)| Item { color: None, id: Some(Id::Lyric(i)), name: line.text.clone(), start: line.start, end: line.end, track: 0, wave: None })
+            .map(|(i, line)| LyricItem {
+                item: Item { color: None, id: Some(Id::Lyric(i)), name: line.text.clone(), start: line.start, end: line.end, track: 0, wave: None },
+                confidence: line.confidence, reviewed: line.reviewed, look: line.look,
+            })
             .collect();
         let mut audio: Vec<Item> = project.song.iter()
             .map(|song| Item { color: None, id: None, name: file_name(song), start: 0.0, end: project.song_duration.unwrap_or(full), track: 0, wave: wave(song, 0.0, 1.0) })
@@ -195,6 +207,7 @@ impl ProjectView {
             media,
             clips,
             lyrics,
+            text_looks: project.text_looks.iter().map(|look| look.name.clone()).collect(),
             audio,
             images,
             effects,
@@ -252,6 +265,6 @@ mod tests {
         let view = ProjectView::new(&project, None);
         assert_eq!(view.duration, 2.0);
         assert_eq!(view.full_duration, 5.0);
-        assert_eq!(view.lyrics[0].end, 5.0);
+        assert_eq!(view.lyrics[0].item.end, 5.0);
     }
 }

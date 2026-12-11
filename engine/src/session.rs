@@ -40,7 +40,8 @@ pub enum Edit {
         size: Option<OutputSize>,
     },
     /// New text for several lyric lines at once (timings stay).
-    Texts { changes: Vec<(usize, String)> },
+    Texts { changes: Vec<(usize, String)>, #[serde(default)] expected: Vec<(usize, String)> },
+    Lyrics { action: LyricEdit },
     /// A project-wide tool: track switches, mixing, timeline edits and beat cuts.
     Tool { name: String, #[serde(default)] at: f64, #[serde(default)] value: serde_json::Value },
     Undo,
@@ -51,6 +52,18 @@ pub enum Edit {
 pub struct LookChange {
     key: String,
     value: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LyricEdit {
+    Add { at: f64 },
+    Merge { indices: Vec<usize> },
+    Delete { indices: Vec<usize> },
+    Shift { indices: Vec<usize>, seconds: f64 },
+    Review { indices: Vec<usize>, reviewed: bool },
+    AssignLook { indices: Vec<usize>, look: Option<usize> },
+    MixLooks { indices: Vec<usize> },
 }
 
 #[derive(Deserialize)]
@@ -145,6 +158,7 @@ impl Session {
             }
             Edit::Times { item, start, end, track_delta } => {
                 if !item.exists(p) { return Err("That item is gone.".into()); }
+                if matches!(item, Item::Lyric(_)) && p.lock_lyrics { return Err("The lyrics are locked.".into()); }
                 if !(start.is_finite() && end.is_finite() && end > start) { return Err("Those times don't work.".into()); }
                 item.assign(p, start, end);
                 if let Item::Clip(i) = item {
@@ -159,6 +173,7 @@ impl Session {
                 if self.project.split_near_beat(at, beat).is_none() { return Ok(false); }
             }
             Edit::Set { item, key, value } => {
+                if matches!(item, Item::Lyric(_)) && p.lock_lyrics { return Err("The lyrics are locked.".into()); }
                 if !crate::inspect::set(p, &crate::inspect::SetProperty { item, key, value })? { return Ok(false); }
             }
             Edit::Look { key, value } => {
@@ -271,17 +286,27 @@ impl Session {
                 };
                 if !changed { return Ok(false); }
             }
-            Edit::Texts { changes } => {
+            Edit::Texts { changes, expected } => {
                 if p.lock_lyrics { return Err("The lyrics are locked.".into()); }
+                if changes.iter().any(|(index, _)| *index >= p.lyrics.len()) {
+                    return Err("A lyric line is gone. Check again.".into());
+                }
+                if expected.iter().any(|(index, text)| p.lyrics.get(*index).is_none_or(|cue| cue.text != *text)) {
+                    return Err("The lyrics changed. Check the words again.".into());
+                }
                 let mut changed = false;
                 for (index, text) in changes {
-                    let Some(line) = p.lyrics.get_mut(index) else { return Err("A lyric line is gone. Check again.".into()) };
+                    let line = &mut p.lyrics[index];
                     if !text.trim().is_empty() && line.text != text { line.text = text; changed = true; }
                 }
                 if !changed { return Ok(false); }
             }
+            Edit::Lyrics { action } => {
+                if !edit_lyrics(p, action)? { return Ok(false); }
+            }
             Edit::Delete { item } => {
                 if !item.exists(p) { return Err("That item is gone.".into()); }
+                if matches!(item, Item::Lyric(_)) && p.lock_lyrics { return Err("The lyrics are locked.".into()); }
                 // Pin starts first so the other clips keep their places.
                 let starts: Vec<_> = p.clip_starts().collect();
                 if matches!(item, Item::Clip(_)) {
@@ -366,6 +391,66 @@ fn caption_ranges(project: &Project) -> Vec<[f64; 2]> {
     }).collect()
 }
 
+fn edit_lyrics(project: &mut Project, action: LyricEdit) -> Result<bool, String> {
+    use crate::{lyric_selection::Selection, model::Lyric};
+    if project.lock_lyrics { return Err("The lyrics are locked.".into()); }
+    let lines = &mut project.lyrics;
+    let mut selection = Selection::default();
+    let indices = match &action {
+        LyricEdit::Add { at } => {
+            if !at.is_finite() { return Err("Choose a valid time for the lyric.".into()); }
+            let start = at.clamp(0.0, 36000.0);
+            lines.push(Lyric { start, end: start + 1.0, text: String::new(), reviewed: false,
+                keyframes: Vec::new(), color: None, confidence: None, look: None, look_overrides: Default::default() });
+            lines.sort_by(|a, b| a.start.total_cmp(&b.start));
+            return Ok(true);
+        }
+        LyricEdit::Merge { indices } | LyricEdit::Delete { indices } | LyricEdit::Shift { indices, .. } |
+        LyricEdit::Review { indices, .. } | LyricEdit::AssignLook { indices, .. } | LyricEdit::MixLooks { indices } => indices,
+    };
+    if indices.iter().any(|index| *index >= lines.len()) { return Err("A lyric line is gone.".into()); }
+    selection.all(indices.iter().copied());
+    if selection.len() == 0 { return Ok(false); }
+    match action {
+        LyricEdit::Add { .. } => unreachable!("adding does not use selection"),
+        LyricEdit::Merge { .. } => {
+            if selection.len() < 2 { return Ok(false); }
+            selection.merge(lines);
+        }
+        LyricEdit::Delete { .. } => selection.delete(lines),
+        LyricEdit::Shift { seconds, .. } => {
+            if !seconds.is_finite() || seconds.abs() > 36000.0 { return Err("Enter a valid time shift.".into()); }
+            return Ok(selection.shift(lines, seconds));
+        }
+        LyricEdit::Review { reviewed, .. } => {
+            let mut changed = false;
+            for (_, line) in lines.iter_mut().enumerate().filter(|(index, _)| selection.contains(*index)) {
+                changed |= set_if_changed(&mut line.reviewed, reviewed);
+            }
+            return Ok(changed);
+        }
+        LyricEdit::AssignLook { look, .. } => {
+            if look.is_some_and(|index| index >= project.text_looks.len()) { return Err("That caption look is gone.".into()); }
+            let mut changed = false;
+            for (index, line) in lines.iter_mut().enumerate() {
+                if selection.contains(index) { changed |= set_if_changed(&mut line.look, look); }
+            }
+            return Ok(changed);
+        }
+        LyricEdit::MixLooks { .. } => {
+            let looks = project.text_looks.len();
+            if looks == 0 { return Ok(false); }
+            let mut changed = false;
+            for (offset, (_, line)) in lines.iter_mut().enumerate().filter(|(index, _)| selection.contains(*index)).enumerate() {
+                let pick = offset % (looks + 1);
+                changed |= set_if_changed(&mut line.look, pick.checked_sub(1));
+            }
+            return Ok(changed);
+        }
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,6 +516,40 @@ mod tests {
         assert!(!session.project.end_at_audio);
         assert!(session.apply(Edit::Undo).unwrap());
         assert!(session.project.end_at_audio);
+    }
+
+    #[test]
+    fn merging_lyrics_preserves_range_and_undoes_in_one_step() {
+        let mut session = session();
+        session.project.lyrics = serde_json::from_str(r#"[
+            {"start":1.0,"end":2.0,"text":"First"},
+            {"start":3.0,"end":4.0,"text":"Second"},
+            {"start":4.0,"end":5.0,"text":"Third"}
+        ]"#).unwrap();
+        session.history = History::new(&session.project);
+        assert!(session.apply(Edit::Lyrics { action: LyricEdit::Merge { indices: vec![0, 1, 1] } }).unwrap());
+        assert_eq!(session.project.lyrics.len(), 2);
+        let merged = &session.project.lyrics[0];
+        assert_eq!((merged.start, merged.end, merged.text.as_str()), (1.0, 4.0, "First Second"));
+        assert!(session.apply(Edit::Undo).unwrap());
+        assert_eq!(session.project.lyrics.len(), 3);
+    }
+
+    #[test]
+    fn locked_or_stale_lyric_edits_leave_the_whole_project_intact() {
+        let mut session = session();
+        session.project.lyrics = serde_json::from_str(r#"[{"start":1.0,"end":2.0,"text":"Current"}]"#).unwrap();
+        session.history = History::new(&session.project);
+        let changes = vec![(0, "Corrected".into()), (4, "Unrelated".into())];
+        assert!(session.apply(Edit::Texts { changes, expected: vec![] }).is_err());
+        let changes = vec![(0, "Corrected".into())];
+        assert!(session.apply(Edit::Texts { changes, expected: vec![(0, "Old".into())] }).is_err());
+        session.project.lock_lyrics = true;
+        assert!(session.apply(Edit::Delete { item: Item::Lyric(0) }).is_err());
+        assert!(session.apply(Edit::Times { item: Item::Lyric(0), start: 2.0, end: 3.0, track_delta: 0 }).is_err());
+        assert!(session.apply(Edit::Lyrics { action: LyricEdit::Delete { indices: vec![0] } }).is_err());
+        assert_eq!(session.project.lyrics[0].text, "Current");
+        assert!(!session.history.can_undo());
     }
 
     #[test]

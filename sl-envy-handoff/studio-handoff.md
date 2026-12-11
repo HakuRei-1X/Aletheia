@@ -1,5 +1,18 @@
 # Sl-Envy Studio handoff
 
+## Studio 0.9.22 · 2026-12-12
+
+The Lyrics page adds Whisper transcription with a review before replacement,
+the timeline mix, the main song and individual track sources. Apply,
+merge, delete, shift, review and look assignment use the shared undo history.
+Text and cue bounds can be edited in the page. Selection supports Ctrl, Shift,
+Ctrl+A and Delete. Classic's timeline marquee and stretch/retime controls
+remain in the parity audit.
+
+Real local Whisper and FFmpeg transcribed a generated test sentence from all
+three source types, including a trimmed track with a nonzero timeline offset.
+The desktop Lyrics and live LRCLIB checks follow the release build.
+
 ## Studio 0.9.21 · 2026-12-12
 
 Look retains its existing panel and Quick looks, which now apply in one
@@ -11,9 +24,9 @@ editor. Batch caption look mixing, viewer caption dragging and gameplay AI
 mask generation remain in the parity audit.
 
 The integrated source passed 180 Classic/engine tests, including the Classic
-preset tests that moved into the engine. Studio's nine Rust tests and the
-Svelte check and build passed. Windows Look interaction checks are pending.
-Lyrics is the next parity step.
+preset tests that moved into the engine, nine Studio tests and 16 FFmpeg
+render tests. The Windows Look check exercised saved-look creation and undo,
+Neon Edges, adding cinematic bars and source-frame sampling.
 
 ## Studio 0.9.20 · 2026-12-12
 

@@ -21,7 +21,7 @@
   import ToolsMenu from './lib/ToolsMenu.svelte';
   import ContextMenu, { type MenuItem } from './lib/ContextMenu.svelte';
   import Preferences from './lib/Preferences.svelte';
-  import { detectBeats, generateCaptions, cancelCaptions, toggleFullscreen } from './lib/api';
+  import { applyLyricsDraft, detectBeats, generateCaptions, cancelCaptions, toggleFullscreen } from './lib/api';
   import { timecode } from './lib/time';
 
   let current = $state<Update | null>(null);
@@ -59,6 +59,7 @@
   }
 
   async function stop() {
+    auditionEnd = null;
     if (backendStart) await backendStart;
     if (!playing) return;
     playing = false;
@@ -84,6 +85,26 @@
   }
 
   const toggle = () => (playing ? stop() : play());
+  let auditionEnd = $state<number | null>(null);
+  async function audition(start: number, end: number) {
+    await stop();
+    if (!project || start >= project.duration) return;
+    playhead = start;
+    auditionEnd = Math.min(end, project.duration);
+    await play();
+  }
+  async function applyTranscript(id: number) {
+    await stop();
+    current = await applyLyricsDraft(id);
+    selected = null;
+    refresh++;
+  }
+  $effect(() => {
+    if (!playing || auditionEnd === null || playhead < auditionEnd) return;
+    const end = auditionEnd;
+    auditionEnd = null;
+    void stop().then(() => { if (!playing) playhead = end; });
+  });
   let notice = $state<string | null>(null);
   // The right-hand panel: the inspector or Céline, like tabs.
   let side = $state<'inspector' | 'celine' | null>('celine');
@@ -143,6 +164,7 @@
   const pages = ['Media', 'Edit', 'Audio', 'Lyrics', 'Look', 'Deliver'] as const;
   type Page = typeof pages[number];
   let page = $state<Page>('Edit');
+  let lyricsPanel = $state<{ handleKey: (event: KeyboardEvent) => boolean }>();
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 
   function say(text: string) {
@@ -242,7 +264,8 @@
       if (!next) return;
       current = next;
       playhead = Math.min(playhead, next.project.full_duration);
-      if (edit.op === 'delete' || edit.op === 'undo' || edit.op === 'redo') selected = null;
+      if (edit.op === 'delete' || edit.op === 'undo' || edit.op === 'redo' ||
+          (edit.op === 'lyrics' && ['add', 'merge', 'delete', 'shift'].includes(edit.action.kind))) selected = null;
     } catch (error) {
       say(String(error));
     }
@@ -271,6 +294,7 @@
   function key(event: KeyboardEvent) {
     const tag = (event.target as HTMLElement).tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || searching) return;
+    if (page === 'Lyrics' && lyricsPanel?.handleKey(event)) return;
     const frame = 1 / (project?.fps || 30);
     const k = event.key.toLowerCase();
     if (event.ctrlKey && k === 'k') { event.preventDefault(); searching = true; return; }
@@ -382,7 +406,7 @@
     <button class="ib" aria-label="Redo" title="Redo (Ctrl+Y)" onclick={() => change({ op: 'redo' })} disabled={!current?.can_redo}>↷</button>
     <span class="status" data-tauri-drag-region>{current?.status ?? ''}</span>
     <div class="title" data-tauri-drag-region>{project?.name ?? 'Sl-Envy Studio'}</div>
-    <span class="badge" title="Sl-Envy Studio">Studio 0.9.21</span>
+    <span class="badge" title="Sl-Envy Studio">Studio 0.9.22</span>
     <button class="ib" title="Search actions (Ctrl+K)" onclick={() => (searching = true)}>Search</button>
     <button class="ib" class:on={side === 'inspector'} aria-pressed={side === 'inspector'} title="Inspector (I)" onclick={() => showSide('inspector')}>Inspector</button>
     <button class="celine-toggle" class:on={side === 'celine'} onclick={() => showSide('celine')} aria-pressed={side === 'celine'}>
@@ -411,7 +435,8 @@
     </section>
     {/if}
     {:else if page === 'Lyrics' && project}
-    <Lyrics {project} bind:playhead bind:selected onedit={change} />
+    <Lyrics bind:this={lyricsPanel} {project} bind:playhead bind:selected onedit={change} onaudition={audition}
+      onprefs={() => (prefsOpen = true)} onapply={applyTranscript} />
     {:else if page === 'Look' && project}
     <Look {project} {selected} {playhead} onedit={change} onselect={(item) => (selected = item)} onimport={() => addMedia()} />
     {:else if page === 'Deliver' && project}
