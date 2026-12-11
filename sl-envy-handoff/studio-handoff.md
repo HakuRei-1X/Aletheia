@@ -1,5 +1,20 @@
 # Sl-Envy Studio handoff
 
+## Studio 0.9.21 · 2026-12-12
+
+Look retains its existing panel and Quick looks, which now apply in one
+undo step. Text adds the shared Classic caption presets and scopes, reusable
+looks, per-line style, effects and animation. Picture exposes grading,
+stylize, Neon Edges, motion blur, adjustments and impacts. Overlays & key
+adds image keyframes, cinematic-bar ranges, chroma sampling and a matte
+editor. Batch caption look mixing, viewer caption dragging and gameplay AI
+mask generation remain in the parity audit.
+
+The integrated source passed 180 Classic/engine tests, including the Classic
+preset tests that moved into the engine. Studio's nine Rust tests and the
+Svelte check and build passed. Windows Look interaction checks are pending.
+Lyrics is the next parity step.
+
 ## Studio 0.9.20 · 2026-12-12
 
 Deliver now runs a serial render queue with per-job project snapshots,

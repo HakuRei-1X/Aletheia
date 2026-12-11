@@ -465,6 +465,39 @@ fn look(app: State<'_, App>) -> Result<sl_envy_engine::inspect::Inspection, Stri
     with_session(&app, |s| Ok(sl_envy_engine::inspect::look(&s.project)))
 }
 
+#[tauri::command]
+fn text_look(app: State<'_, App>, selected: Option<sl_envy_engine::items::Item>) -> Result<sl_envy_engine::text_look::View, String> {
+    with_session(&app, |s| Ok(sl_envy_engine::text_look::view(&s.project, selected)))
+}
+
+#[tauri::command]
+async fn pick_text_fill() -> Option<String> {
+    rfd::AsyncFileDialog::new().set_title("Choose a video for text fill")
+        .add_filter("Video", sl_envy_engine::import::VIDEO).pick_file().await
+        .map(|file| file.path().display().to_string())
+}
+
+#[tauri::command]
+fn video_look(app: State<'_, App>, selected: Option<sl_envy_engine::items::Item>) -> Result<sl_envy_engine::video_look::View, String> {
+    with_session(&app, |s| Ok(sl_envy_engine::video_look::view(&s.project, selected)))
+}
+
+#[tauri::command]
+fn motion_look(app: State<'_, App>, selected: Option<sl_envy_engine::items::Item>) -> Result<sl_envy_engine::motion_look::View, String> {
+    with_session(&app, |s| Ok(sl_envy_engine::motion_look::view(&s.project, selected)))
+}
+
+#[tauri::command]
+async fn motion_frame(
+    app: State<'_, App>, clip: usize, mode: sl_envy_engine::motion_look::PreviewMode, at: f64, width: u32, height: u32,
+) -> Result<tauri::ipc::Response, String> {
+    let (project, at) = with_session(&app, |s| sl_envy_engine::motion_look::preview_project(&s.project, clip, mode, at))?;
+    tauri::async_runtime::spawn_blocking(move ||
+        sl_envy_engine::preview::still_jpeg(&project, width.clamp(64, 800), height.clamp(64, 800), at)
+            .map(tauri::ipc::Response::new))
+        .await.map_err(|failure| failure.to_string())?
+}
+
 /// The preferences panel's settings and the Whisper models on this PC.
 #[tauri::command]
 fn preferences() -> speech::PrefsView { speech::view() }
@@ -612,7 +645,7 @@ fn main() {
                 _ => responder.respond(missing()),
             }
         })
-        .invoke_handler(tauri::generate_handler![preferences, set_preferences, generate_captions, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, import_paths, recent_projects, autosaves, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, inspect, waveform, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, save, play, pause])
+        .invoke_handler(tauri::generate_handler![preferences, set_preferences, generate_captions, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, import_paths, recent_projects, autosaves, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, inspect, waveform, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, save, play, pause])
         .run(tauri::generate_context!())
         .expect("Sl-Envy Studio could not start");
 }

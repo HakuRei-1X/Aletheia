@@ -29,6 +29,10 @@ pub enum Edit {
     Set { item: Item, key: String, value: serde_json::Value },
     /// A Look page change: see `inspect::set_look`.
     Look { key: String, value: serde_json::Value },
+    LookBatch { changes: Vec<LookChange> },
+    TextLook { action: crate::text_look::Edit },
+    VideoLook { action: crate::video_look::Edit },
+    MotionLook { action: crate::motion_look::Edit },
     /// Project output settings edited together by Deliver.
     Output {
         name: Option<String>,
@@ -41,6 +45,12 @@ pub enum Edit {
     Tool { name: String, #[serde(default)] at: f64, #[serde(default)] value: serde_json::Value },
     Undo,
     Redo,
+}
+
+#[derive(Deserialize)]
+pub struct LookChange {
+    key: String,
+    value: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -153,6 +163,24 @@ impl Session {
             }
             Edit::Look { key, value } => {
                 if !crate::inspect::set_look(p, &key, &value)? { return Ok(false); }
+            }
+            Edit::LookBatch { changes } => {
+                let mut candidate = p.clone();
+                let mut changed = false;
+                for LookChange { key, value } in changes {
+                    changed |= crate::inspect::set_look(&mut candidate, &key, &value)?;
+                }
+                if !changed { return Ok(false); }
+                *p = candidate;
+            }
+            Edit::TextLook { action } => {
+                if !crate::text_look::apply(p, action)? { return Ok(false); }
+            }
+            Edit::VideoLook { action } => {
+                if !crate::video_look::apply(p, action)? { return Ok(false); }
+            }
+            Edit::MotionLook { action } => {
+                if !crate::motion_look::apply(p, action)? { return Ok(false); }
             }
             Edit::Output { name, fps, size } => {
                 if fps.is_some_and(|fps| !fps.is_finite()) {
@@ -403,6 +431,26 @@ mod tests {
         assert!(!session.project.end_at_audio);
         assert!(session.apply(Edit::Undo).unwrap());
         assert!(session.project.end_at_audio);
+    }
+
+    #[test]
+    fn quick_looks_make_one_undo_step_and_reject_invalid_batches() {
+        let mut session = session();
+        let before = session.project.video_effects.clone();
+        let batch = |second| Edit::LookBatch { changes: vec![
+            LookChange { key: "fx.brightness".into(), value: serde_json::json!(15) },
+            LookChange { key: "fx.saturation".into(), value: second },
+        ] };
+        assert!(session.apply(batch(serde_json::json!("invalid"))).is_err());
+        assert_eq!(session.project.video_effects.brightness, before.brightness);
+        assert!(!session.history.can_undo());
+        assert!(session.apply(batch(serde_json::json!(130))).unwrap());
+        assert_eq!(session.project.video_effects.brightness, 15.0);
+        assert_eq!(session.project.video_effects.saturation, 130.0);
+        assert!(session.apply(Edit::Undo).unwrap());
+        assert_eq!(session.project.video_effects.brightness, before.brightness);
+        assert_eq!(session.project.video_effects.saturation, before.saturation);
+        assert!(!session.history.can_undo());
     }
 
     #[test]

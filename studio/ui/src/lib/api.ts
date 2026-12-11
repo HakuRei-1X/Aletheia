@@ -17,6 +17,10 @@ export type Edit =
   | { op: 'set'; item: ItemId; key: string; value: number | boolean | string }
   | { op: 'texts'; changes: [number, string][] }
   | { op: 'look'; key: string; value: number | boolean | string }
+  | { op: 'lookbatch'; changes: { key: string; value: number | boolean | string }[] }
+  | { op: 'textlook'; action: Record<string, unknown> }
+  | { op: 'videolook'; action: Record<string, unknown> }
+  | { op: 'motionlook'; action: Record<string, unknown> }
   | { op: 'output'; name?: string; fps?: number; size?: OutputSize }
   | { op: 'tool'; name: string; at?: number; value?: unknown }
   | { op: 'undo' } | { op: 'redo' };
@@ -437,6 +441,7 @@ const demo = {
       }
     }
     if (change.op === 'look') this.looks[change.key] = change.value;
+    if (change.op === 'lookbatch') for (const { key, value } of change.changes) this.looks[key] = value;
     if (change.op === 'output') {
       if (change.name !== undefined) p.name = change.name.trim();
       if (change.fps !== undefined) p.fps = Math.min(240, Math.max(24, change.fps));

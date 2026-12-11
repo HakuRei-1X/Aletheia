@@ -1,16 +1,29 @@
 <script lang="ts">
   // The Look page: caption style and the picture's color for the whole
   // video. Each change is one undoable edit and shows in the viewer.
-  import { look, type Edit, type Inspection, type ProjectView } from './api';
+  import { look, type Edit, type Inspection, type ItemId, type ProjectView } from './api';
+  import MotionLookPanel from './MotionLookPanel.svelte';
+  import TextLookPanel from './TextLookPanel.svelte';
+  import VideoLookPanel from './VideoLookPanel.svelte';
   import Properties from './Properties.svelte';
 
-  let { project, onedit }: { project: ProjectView; onedit: (edit: Edit) => void } = $props();
+  let { project, selected, playhead, onedit, onselect, onimport }: {
+    project: ProjectView;
+    selected: ItemId | null;
+    playhead: number;
+    onedit: (edit: Edit) => void;
+    onselect: (item: ItemId | null) => void;
+    onimport: () => void;
+  } = $props();
+  const pages = ['Overview', 'Text', 'Picture', 'Overlays & key'] as const;
+  let tab = $state<typeof pages[number]>('Overview');
 
   let shown = $state<Inspection | null>(null);
   let error = $state<string | null>(null);
 
   $effect(() => {
     void project;
+    if (tab !== 'Overview') return;
     let live = true;
     look().then((r) => { if (live) { shown = r; error = null; } }).catch((e) => { if (live) error = String(e); });
     return () => { live = false; };
@@ -26,21 +39,37 @@
   ];
 
   function apply(changes: [string, number | boolean | string][]) {
-    for (const [key, value] of changes) if (shown?.properties.some((p) => p.key === key)) onedit({ op: 'look', key, value });
+    if (!shown) return;
+    const keys = new Set(shown.properties.map((property) => property.key));
+    const edits = changes.filter(([key]) => keys.has(key)).map(([key, value]) => ({ key, value }));
+    if (edits.length) onedit({ op: 'lookbatch', changes: edits });
   }
 </script>
 
 <section class="look glass enter" aria-label="Look">
-  <div class="bar"><span>Look</span><span>Whole video</span></div>
+  <div class="bar"><span>Look</span>{#if tab === 'Overview'}<span>Whole video</span>{/if}</div>
   <div class="body">
-    <h3>Quick looks</h3>
-    <div class="presets">
-      {#each presets as p (p.name)}<button onclick={() => apply(p.changes)}>{p.name}</button>{/each}
+    <div class="sections" role="group" aria-label="Look sections">
+      {#each pages as page (page)}
+        <button class="ib" class:on={tab === page} aria-pressed={tab === page} onclick={() => (tab = page)}>{page}</button>
+      {/each}
     </div>
-    {#if shown}
-      <Properties {shown} onset={(property, value) => onedit({ op: 'look', key: property.key, value })} />
-    {:else if error}
-      <p class="error">{error}</p>
+    {#if tab === 'Overview'}
+      <h3>Quick looks</h3>
+      <div class="presets">
+        {#each presets as p (p.name)}<button onclick={() => apply(p.changes)}>{p.name}</button>{/each}
+      </div>
+      {#if shown}
+        <Properties {shown} onset={(property, value) => onedit({ op: 'look', key: property.key, value })} />
+      {:else if error}
+        <p class="error">{error}</p>
+      {/if}
+    {:else if tab === 'Text'}
+      <TextLookPanel {project} {selected} {playhead} {onedit} />
+    {:else if tab === 'Picture'}
+      <VideoLookPanel {project} {selected} {playhead} {onedit} {onselect} />
+    {:else}
+      <MotionLookPanel {project} {selected} {playhead} {onedit} {onselect} {onimport} />
     {/if}
   </div>
 </section>
@@ -49,6 +78,7 @@
   .look { width: 400px; flex: none; display: flex; flex-direction: column; min-height: 0; }
   .bar { height: 34px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; border-bottom: 1px solid var(--hair); color: var(--muted); }
   .body { padding: 8px 14px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+  .sections { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-bottom: 6px; border-bottom: 1px solid var(--hair); }
   h3 { margin: 6px 0 0; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
   .presets { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--hair); }
   .presets button { height: 28px; padding: 0 12px; border-radius: 6px; border: 1px solid #34343a; background: #19191c; color: var(--soft); }

@@ -4,7 +4,7 @@ Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which inclu
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
 [`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes Studio 0.9.19
-Audio and 0.9.20 Deliver changes.
+Audio, 0.9.20 Deliver and 0.9.21 Look changes.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -100,18 +100,18 @@ Studio: [Lyrics](studio/ui/src/lib/Lyrics.svelte), [Look](studio/ui/src/lib/Look
 | Confidence/review filters, line audition and mark reviewed | Missing | Published-lyrics corrections are separate from Classic's local review tools. |
 | Correct lyric timing, shift selected/all, stretch and retime | Missing | Studio can edit one cue's start and end. |
 | Published-lyrics lookup, alignment, review and one-undo corrections | Partial | Studio adds LRCLIB lookup and per-correction selection. Live lookup remains unverified. |
-| Text font/weight/case, fill, spacing, line layout and positioning | Partial | Size, bold, italic, uppercase, color and margin exist. Font choice, layout and full text placement are absent. |
-| Outline, shadow, neon glow, panel/background, shading and foreground depth | Partial | Basic outline, shadow and glow exist. Text cards, foreground depth and the rest of Classic's styling options are absent. |
-| Built-in caption presets, scopes, saved/imported looks, assign/mix looks | Missing | Studio quick looks grade the picture. Caption-look authoring and management are absent. |
-| Per-line style and overrides, timed lyric styles | Missing | Existing styles can be read through the shared render path. |
-| Caption animation, lyric keyframes and canvas placement | Missing | There is no Studio authoring UI. |
-| Stackable text effects and presets | Missing | Exact rendering retains project data and the timeline shows effects. Studio cannot author them. |
-| Picture grade, transforms, film effects and grade presets | Partial | Basic grade sliders and four quick looks. Remaining Classic grades and adjustments include gamma, transforms, grain, RGB split, sharpening and vignette controls. |
-| Stylize, neon edges, impact presets, timed adjustments and motion blur | Partial | Existing effects display on the lane. Editing and creation of the full Classic effects set are absent. |
-| Chroma key, color sampler, matte modes, mask trace and mask animation | Missing | Shared render model retains them. Studio has no editor. |
+| Text font/weight/case, fill, spacing, line layout and positioning | Done | Text panel exposes caption typography, fill, layout and position fields. |
+| Outline, shadow, neon glow, panel/background, shading and foreground depth | Done | Text sections edit the shared style and foreground settings. |
+| Built-in caption presets, scopes, saved/imported looks, assign/mix looks | Partial | Classic's preset catalog and scopes are shared. Studio creates, imports, renames, removes and assigns looks. Batch mixing is outstanding. |
+| Per-line style and overrides, timed lyric styles | Done | The Text panel edits the selected line's look and overrides, and can reset them. |
+| Caption animation, lyric keyframes and canvas placement | Partial | Text panel has motion settings and keyframes. Dragging captions on the viewer remains outstanding. |
+| Stackable text effects and presets | Done | Text panel authors effects stored by the shared renderer. Fast rendering is tracked separately. |
+| Picture grade, transforms, film effects and grade presets | Done | Picture panel exposes Classic controls and named grade looks. |
+| Stylize, neon edges, impact presets, timed adjustments and motion blur | Done | Picture panel authors effects on the shared timeline and supports adding impacts on the beat. |
+| Chroma key, color sampler, matte modes, mask trace and mask animation | Done | Overlays & key can sample source frames, show the matte, trace a mask and edit its bounds. Desktop verification is pending. |
 | Gameplay subject and weapon/hand mask generation, progress and cancel | Missing | Studio can render supported saved masks. There is no mask-generation UI. |
-| Image overlays: position, size, opacity, timing, fade and animation | Partial | Import, drag and basic Inspector controls exist. Overlay keyframe editing is absent. |
-| Cinematic bars: create, adjust ranges and enter/exit animation | Partial | Tools creates bars and the timeline exposes existing ranges. Height and animation authoring remain. |
+| Image overlays: position, size, opacity, timing, fade and animation | Done | The overlay editor exposes fields, presets and keyframes. |
+| Cinematic bars: create, adjust ranges and enter/exit animation | Done | Overlays & key can create, edit and remove bar ranges, including height and transitions. |
 
 ## Deliver
 
