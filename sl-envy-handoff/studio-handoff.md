@@ -12,8 +12,10 @@ quality, original bitrate multipliers and SRT export. The hardware toggle is
 saved in Studio and will move into the shared preferences during that phase.
 
 The lockfile tests passed in the Deliver checkout (88 engine, 80 Classic,
-nine Studio and three Fast audio tests). Desktop export verification is
-pending. Look is the next parity step.
+nine Studio and three Fast audio tests). A shared-export integration test
+produced 48 fps H.264/AAC on the Windows PC with both NVIDIA encoding
+(1280×720) and CPU fallback (128×128). Submitting the native Save dialog
+in the desktop automation remains unverified. Look is the next parity step.
 
 ## Studio 0.9.19 · 2026-12-12
 

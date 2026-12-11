@@ -93,3 +93,65 @@ fn export(request: &ExportRequest, tx: &Sender<ExportEvent>, cancel: &AtomicBool
     }
     Err(last_error)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{process::Command, sync::mpsc};
+
+    #[test]
+    #[ignore = "requires FFmpeg and FFprobe; checks NVIDIA when available"]
+    fn hardware_request_uses_nvenc_or_falls_back_to_cpu() {
+        let directory = tempfile::tempdir().unwrap();
+        let audio = directory.path().join("song.wav");
+        let generated = background_ffmpeg()
+            .args(["-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.5"])
+            .arg(&audio).output().unwrap();
+        assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
+
+        for (width, height) in [(1280, 720), (128, 128)] {
+            let project = Project {
+                song: Some(audio.clone()), song_duration: Some(0.5), fps: 48.0,
+                export_width: width, export_height: height, ..Project::default()
+            };
+            let settings = crate::encoding::Settings::default();
+            let picture = format!("color=size={width}x{height}:rate=48:duration=0.25");
+            let mut hardware_probe = background_ffmpeg();
+            hardware_probe.args(["-v", "error", "-f", "lavfi", "-i", &picture]);
+            settings.configure(&mut hardware_probe, &project, true);
+            let nvenc_works = hardware_probe.args(["-an", "-f", "null", "-"]).output().unwrap().status.success();
+
+            let path = directory.path().join(format!("{width}x{height}.mp4"));
+            let request = ExportRequest { project, path: path.clone(), hardware: true, settings };
+            let (tx, rx) = mpsc::channel();
+            let cancel = start_export(request, tx);
+            loop {
+                match rx.recv_timeout(Duration::from_secs(30)) {
+                    Ok(ExportEvent::Done(saved)) => { assert_eq!(saved, path); break; }
+                    Ok(ExportEvent::Progress(_)) => (),
+                    Ok(event) => panic!("Unexpected export outcome: {event:?}"),
+                    Err(failure) => {
+                        cancel.store(true, Ordering::Release);
+                        panic!("Export did not signal completion: {failure}");
+                    }
+                }
+            }
+
+            let output = Command::new("ffprobe").args(["-v", "error", "-show_streams", "-of", "json"])
+                .arg(&path).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            let probe: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let streams = probe["streams"].as_array().unwrap();
+            let video = streams.iter().find(|stream| stream["codec_type"] == "video").unwrap();
+            assert_eq!(video["codec_name"], "h264");
+            assert_eq!(video["width"], width);
+            assert_eq!(video["height"], height);
+            assert_eq!(video["r_frame_rate"], "48/1");
+            assert!(streams.iter().any(|stream| stream["codec_name"] == "aac"));
+            let encoder = video["tags"]["encoder"].as_str().unwrap_or_default();
+            let expected = if nvenc_works { "h264_nvenc" } else { "libx264" };
+            assert!(encoder.contains(expected), "expected {expected} for {width}×{height}, got {encoder}");
+            println!("{width}×{height}, 48 fps: {encoder}");
+        }
+    }
+}
