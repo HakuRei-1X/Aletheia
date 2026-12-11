@@ -76,3 +76,12 @@ button:focus-visible { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .22); }
 :root[data-accent="3"] { --wine: #805316; --wine-deep: #4b3014; --rose: #f5c27a; }
 :root[data-accent="4"] { --wine: #a44340; --wine-deep: #46201d; --rose: #ffaba5; }
 :root[data-accent="5"] { --wine: #634ab2; --wine-deep: #322750; --rose: #c7b6ff; }
+
+.celine-spotlight {
+  outline: 2px solid var(--rose) !important;
+  outline-offset: -2px;
+  animation: celine-highlight .42s ease-out;
+}
+@keyframes celine-highlight {
+  from { box-shadow: inset 0 0 0 5px var(--rose); }
+}

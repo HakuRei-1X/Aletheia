@@ -1,96 +1,30 @@
 <script lang="ts">
   // Céline's panel: real chat through the engine's AI core. Drafts are
   // previewed in the viewer and only change the project when kept.
-  import { onMount } from 'svelte';
-  import { askCeline, keepDraft, onCelineSay, onCelineStep, previewDraft, SETUP, type CelineDraft, type Update } from './api';
+  import type { Conversation } from './conversation';
   import CelineSettings from './CelineSettings.svelte';
   import { liquid } from './liquid';
   import LavaLamp from './LavaLamp.svelte';
 
-  let { playhead, onkept, onundo, onredo, onaction, onpreview, popped = false, onpopout, onclose, ambient = true }: {
-    playhead: number;
+  let { conversation, popped = false, onpopout, onclose, ambient = true, settingsRequest = 0 }: {
+    conversation: Conversation;
     popped?: boolean;
     ambient?: boolean;
     onpopout?: () => void;
     onclose?: () => void;
-    onkept: (update: Update) => void;
-    onundo: () => void;
-    onredo?: () => void;
-    onaction?: (name: string) => void;
-    onpreview: () => void;
+    settingsRequest?: number;
   } = $props();
 
-  type Message = { from: 'you' | 'celine'; text: string; drafts?: CelineDraft[]; kept?: number | null; error?: boolean; setup?: boolean };
   let settings = $state(false);
-  let messages = $state<Message[]>([]);
-  let thinking = $state(false);
-  let steps = $state<string[]>([]);
-  let draft = $state('');
-  let previewing = $state<number | null>(null);
+  const messages = $derived($conversation.messages);
+  const thinking = $derived($conversation.thinking);
+  const steps = $derived($conversation.steps);
+  const busy = $derived($conversation.busy || !$conversation.ready);
   let body = $state<HTMLElement>();
   const chips = ['Write the lyrics from my music', 'Add captions to the video', 'Cut on the beat', 'Black and white look'];
 
-  onMount(() => {
-    const a = onCelineStep((text) => { if (thinking) steps.push(text); });
-    // She tells you what she's about to do before she does it.
-    const b = onCelineSay((text) => { if (thinking) messages.push({ from: 'celine', text }); });
-    return () => { a(); b(); };
-  });
+  $effect(() => { if (settingsRequest > 0) settings = true; });
   $effect(() => { void messages.length; void steps.length; body?.scrollTo({ top: body.scrollHeight, behavior: ambient ? 'smooth' : 'instant' }); });
-
-  const history = () => messages.filter((m) => !m.error).map((m) => `${m.from === 'you' ? 'You' : 'Envy'} · ${m.text}`);
-
-  async function send(text: string) {
-    const request = text.trim();
-    if (!request || thinking) return;
-    const past = history();
-    await stopPreview();
-    for (const m of messages) if (m.drafts && m.kept === undefined) m.kept = null; // older drafts expire
-    messages.push({ from: 'you', text: request });
-    draft = '';
-    thinking = true;
-    steps = [];
-    try {
-      const answer = await askCeline(request, past, playhead);
-      if (answer.action === 'undo') onundo(); else if (answer.action === 'redo') onredo?.(); else if (answer.action) onaction?.(answer.action);
-      messages.push({ from: 'celine', text: answer.reply || (answer.drafts.length ? 'Here are some drafts.' : 'I can help with editing and tools in this app.'), drafts: answer.drafts.length ? answer.drafts : undefined });
-    } catch (error) {
-      const text = String(error);
-      const setup = text.startsWith(SETUP);
-      messages.push({ from: 'celine', text: setup ? text.slice(SETUP.length) : text, error: true, setup });
-    } finally {
-      thinking = false;
-    }
-  }
-
-  async function preview(index: number) {
-    previewing = previewing === index ? null : index;
-    await previewDraft(previewing);
-    onpreview();
-  }
-
-  async function stopPreview() {
-    if (previewing === null) return;
-    previewing = null;
-    await previewDraft(null);
-    onpreview();
-  }
-
-  async function keep(message: Message, index: number) {
-    try {
-      previewing = null;
-      onkept(await keepDraft(index));
-      message.kept = index;
-    } catch (error) {
-      messages.push({ from: 'celine', text: String(error), error: true });
-    }
-  }
-
-  function undo(message: Message) {
-    onundo();
-    message.kept = null;
-    messages.push({ from: 'celine', text: 'Undone. Your edit is back the way it was.' });
-  }
 </script>
 
 <aside class="celine glass enter" class:busy={thinking} aria-label="Céline">
@@ -99,8 +33,8 @@
     <header data-tauri-drag-region={popped ? true : undefined}>
       <div class="orb" class:breathe={thinking} aria-hidden="true"><span></span></div>
       <strong>Céline</strong>
-      <span class="status">{thinking ? 'Working' : 'Ready'}</span>
-      <button class="ib gear" class:on={settings} onclick={() => (settings = !settings)} aria-label="Céline settings" title="Céline settings">⚙</button>
+      <span class="status">{!$conversation.ready ? 'Connecting' : thinking ? 'Working' : 'Ready'}</span>
+      <button class="ib gear" class:on={settings} onclick={() => (settings = !settings)} aria-pressed={settings} aria-label="Céline settings" title="Céline settings">⚙</button>
       {#if popped}
         <button class="ib gear" onclick={onclose} aria-label="Close Céline's window" title="Close (Céline goes back into Studio)">✕</button>
       {:else if onpopout}
@@ -111,20 +45,46 @@
     <CelineSettings onclose={() => (settings = false)} />
     {:else}
     <div class="body" bind:this={body}>
-      {#each messages as message, i (i)}
+      {#each messages as message (message.id)}
         <div class="msg {message.from}" class:error={message.error}>{message.text}{#if message.setup}<button class="setup" onclick={() => (settings = true)}>Set up Céline</button>{/if}</div>
         {#if message.drafts}
-          {#each message.drafts as d, n (n)}
-            <div class="draft" class:on={previewing === n && message.kept === undefined}>
+          {#each message.drafts as d (d.id)}
+            <div class="draft" class:on={$conversation.previewing === d.id && message.kept === undefined}>
               <strong>{d.title}</strong>
               <ul>{#each d.lines as line}<li>{line}</li>{/each}</ul>
+              {#if d.review?.length}
+                <details class="review">
+                  <summary>Review checks</summary>
+                  <ul>
+                    {#each d.review as check, index (index)}
+                      <li>
+                        <span class="result" class:failed={check.outcome === 'failed'}>{check.outcome === 'passed' ? 'Passed' : 'Failed'}</span>
+                        <strong>{check.name}</strong>
+                        <div>{check.detail}</div>
+                        {#if check.target && (message.kept === undefined || $conversation.undoable === d.id)}
+                          <button class="ib" disabled={busy} onclick={() => conversation.dispatch({ type: 'review', id: d.id, check: index })}>
+                            Show in Studio
+                          </button>
+                        {/if}
+                      </li>
+                    {/each}
+                  </ul>
+                </details>
+              {/if}
               {#if message.kept === undefined}
                 <div class="acts">
-                  <button onclick={() => preview(n)}>{previewing === n ? 'Stop preview' : 'Preview'}</button>
-                  <button class="keep" onclick={() => keep(message, n)}>Keep</button>
+                  <button disabled={busy} onclick={() => conversation.dispatch({ type: 'preview', id: d.id })}>
+                    {$conversation.previewing === d.id ? 'Stop preview' : 'Preview'}
+                  </button>
+                  <button class="keep" disabled={busy} onclick={() => conversation.dispatch({ type: 'keep', id: d.id })}>Keep</button>
                 </div>
-              {:else if message.kept === n}
-                <div class="acts"><span class="done">Kept</span><button onclick={() => undo(message)}>Undo</button></div>
+              {:else if message.kept === d.id}
+                <div class="acts">
+                  <span class="done">Kept</span>
+                  {#if $conversation.undoable === d.id}
+                    <button disabled={busy} onclick={() => conversation.dispatch({ type: 'undo', id: d.id })}>Undo</button>
+                  {/if}
+                </div>
               {/if}
             </div>
           {/each}
@@ -143,12 +103,13 @@
         <p class="hint">Chat with Céline or ask for an edit in plain words. She shows a draft first, and nothing changes until you keep it.</p>
       {/if}
       <div class="chips">
-        {#each chips as chip}<button onclick={() => send(chip)}>{chip}</button>{/each}
+        {#each chips as chip}<button disabled={busy} onclick={() => conversation.dispatch({ type: 'send', text: chip })}>{chip}</button>{/each}
       </div>
-      <form class="ask" onsubmit={(e) => { e.preventDefault(); send(draft); }}>
+      <form class="ask" onsubmit={(e) => { e.preventDefault(); if (!busy) void conversation.dispatch({ type: 'send', text: $conversation.composer }); }}>
         <label for="ask" class="sr">Ask Céline</label>
-        <input id="ask" placeholder="Ask Céline to edit…" bind:value={draft} autocomplete="off" />
-        <button type="submit" aria-label="Send" disabled={!draft.trim() || thinking}>↑</button>
+        <input id="ask" placeholder="Ask Céline to edit…" value={$conversation.composer} autocomplete="off" disabled={!$conversation.ready}
+          oninput={(event) => conversation.dispatch({ type: 'compose', text: event.currentTarget.value })} />
+        <button type="submit" aria-label="Send" disabled={!$conversation.composer.trim() || busy}>↑</button>
       </form>
     </div>
     {/if}
@@ -200,6 +161,13 @@
   .draft { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 10px; background: rgba(18, 16, 22, .66); border: 1px solid rgba(255, 255, 255, .14); }
   .draft.on { border-color: var(--rose); box-shadow: 0 0 0 1px rgba(233, 162, 187, .35); }
   .draft ul { margin: 0; padding-left: 16px; color: #d9d2dc; }
+  .review { color: var(--soft); }
+  .review > summary { width: max-content; color: var(--text); cursor: pointer; }
+  .review ul { list-style: none; padding: 0; }
+  .review li { margin-top: 6px; border-top: 1px solid var(--hair); padding: 6px 0 0; }
+  .review .result { margin-right: 6px; color: var(--muted); }
+  .review .failed { color: var(--rose); }
+  .review button { margin-top: 4px; }
   .acts { display: flex; gap: 6px; align-items: center; }
   .acts button { height: 26px; padding: 0 10px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, .18); background: rgba(255, 255, 255, .06); }
   .acts .keep { background: var(--wine); border-color: var(--wine); color: #fff; }

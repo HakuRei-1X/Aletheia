@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict';
+import { setImmediate as settle } from 'node:timers/promises';
+import test from 'node:test';
+import { get } from 'svelte/store';
+import { createEditorConversation, createPoppedConversation } from '../src/lib/conversation.ts';
+
+function setup(ask) {
+  const listeners = new Map();
+  const transport = {
+    async listen(event, receive) {
+      const handlers = listeners.get(event) ?? new Set();
+      handlers.add(receive);
+      listeners.set(event, handlers);
+      return () => handlers.delete(receive);
+    },
+    async emit(event, data) {
+      for (const receive of listeners.get(event) ?? []) receive(structuredClone(data));
+    },
+  };
+  const calls = [];
+  const editor = createEditorConversation(transport, {
+    ask, preview: async (id) => calls.push(['preview', id]), keep: async (id) => {
+      calls.push(['keep', id]);
+      return { session_id: 1, revision: 1 };
+    }, step: () => () => {}, say: () => () => {}, setupPrefix: '[setup] ',
+  });
+  editor.setProject(1, 0);
+  const disconnect = editor.connect({
+    playhead: () => 8, selected: () => ({ kind: 'clip', index: 2 }),
+    onkept: () => {}, onundo: () => true, onredo: () => {},
+    onaction: () => {}, onpreview: () => {}, onspotlight: () => {},
+    onreviewtarget: (target) => calls.push(['target', target]),
+  });
+  return { editor, transport, calls, disconnect };
+}
+
+test('a reopened pop-out retains conversation, selected clip context and composed text', async () => {
+  let finish;
+  const { editor, transport, disconnect } = setup(async (request, history, time, selected) => {
+    assert.equal(request, 'Check clip');
+    assert.deepEqual(history, []);
+    assert.equal(time, 8);
+    assert.deepEqual(selected, { kind: 'clip', index: 2 });
+    return new Promise((resolve) => { finish = resolve; });
+  });
+  const first = createPoppedConversation(transport, 'first');
+  const close = first.connect();
+  try {
+    await settle();
+    first.dispatch({ type: 'send', text: 'Check clip' });
+    await settle();
+    first.dispatch({ type: 'compose', text: 'Next question' });
+    close();
+    finish({ reply: 'Checked', drafts: [] });
+    await settle();
+    assert.equal(get(editor).composer, 'Next question');
+    const reopened = createPoppedConversation(transport, 'reopened');
+    const closeReopened = reopened.connect();
+    try {
+      await settle();
+      assert.equal(get(reopened).composer, 'Next question');
+      assert.deepEqual(get(reopened).messages.map(({ text }) => text), ['Check clip', 'Checked']);
+    } finally { closeReopened(); }
+  } finally { close(); disconnect(); }
+});
+
+test('review jumps preview an unkept draft by stable ID and drop stale draft controls', async () => {
+  const item = { kind: 'clip', index: 2 };
+  const { editor, calls, disconnect } = setup(async () => ({
+    reply: 'Reviewed',
+    drafts: [{ id: 44, title: 'Draft', lines: [], review: [
+      { name: 'Opening', outcome: 'passed', detail: 'Opening shot', target: { kind: 'item', item, time: 3 } },
+    ] }],
+  }));
+  try {
+    await editor.dispatch({ type: 'send', text: 'Review' });
+    await editor.dispatch({ type: 'review', id: 44, check: 0 });
+    assert.deepEqual(calls, [['preview', 44], ['target', { kind: 'time', time: 3 }]]);
+    await editor.dispatch({ type: 'keep', id: 44 });
+    assert.equal(get(editor).undoable, 44);
+    await editor.dispatch({ type: 'review', id: 44, check: 0 });
+    assert.deepEqual(calls.at(-1), ['target', { kind: 'item', item, time: 3 }]);
+    editor.setProject(1, 2);
+    await editor.dispatch({ type: 'undo', id: 44 });
+    assert.equal(get(editor).undoable, null);
+    assert.equal(get(editor).messages.length, 2);
+  } finally { disconnect(); }
+});

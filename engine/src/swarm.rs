@@ -2,7 +2,10 @@
 //! steps (the planner Classic's Céline uses), and runs the steps against a
 //! draft copy of the project. Whisper and beat detection come in through the
 //! `Tools` trait, so a step that needs them really runs them.
-use crate::model::{AudioTrack, Clip, Lyric, Project};
+use crate::{
+    celine_review::{self, Check, Context, Opening},
+    model::{AudioTrack, Clip, Lyric, Project},
+};
 
 /// One timeline piece of a cut: original timeline range and its new start.
 #[derive(Clone, Debug)]
@@ -449,6 +452,90 @@ pub fn plan(t: &str, project: &Project, playhead: f64) -> Option<(Vec<Step>, f64
     Some((steps, 0.0, summary.join(", ")))
 }
 
+/// Resolve factual questions about a numbered, named, selected, or current clip.
+pub fn answer_clip_question(text: &str, project: &Project, playhead: f64, selected: Option<usize>) -> Option<String> {
+    let text = text.trim().to_lowercase();
+    let question = [
+        "how long", "what ", "what's ", "where ", "when ", "which ", "is ", "does ", "has ",
+        "tell me about ", "can you tell me ", "can you check ",
+    ];
+    if !question.iter().any(|start| text.starts_with(start)) { return None; }
+
+    let query_words = words(&text);
+    let numbered = query_words.windows(2).find_map(|pair| {
+        if matches!(pair[0].as_str(), "clip" | "scene" | "shot") { pair[1].parse::<usize>().ok() } else { None }
+    });
+    let by_selection = has(&text, &["selected clip", "clip i selected", "selected video", "selected shot"]);
+    let by_playhead = has(&text, &["current clip", "this clip", "clip at the playhead", "clip under the playhead",
+        "clip under my playhead", "current shot", "this shot", "current scene", "this scene", "which clip is at",
+        "which clip am i", "which clip is under"]);
+    let index = if let Some(number) = numbered {
+        match number.checked_sub(1).filter(|index| *index < project.clips.len()) {
+            Some(index) => index,
+            None => return Some(format!("Clip {number} is outside the timeline's {} clips.", project.clips.len())),
+        }
+    } else if let Some(index) = clip_index(&text, project.clips.len()) {
+        index
+    } else if by_selection {
+        let Some(index) = selected.filter(|index| *index < project.clips.len()) else {
+            return Some("Select a video clip on the timeline first.".into());
+        };
+        index
+    } else if by_playhead {
+        let Some((index, _)) = project.clip_at(playhead) else {
+            return Some("There is no video clip at the playhead.".into());
+        };
+        index
+    } else {
+        let mut titles = project.clips.iter().enumerate().filter(|(_, clip)| {
+            let name = clip.name.trim().to_lowercase();
+            let file = clip.path.file_name().map(|name| name.to_string_lossy().to_lowercase());
+            (!name.is_empty() && (text.contains(&format!("“{name}”")) || text.contains(&format!("\"{name}\""))))
+                || file.as_deref().is_some_and(|name| !name.is_empty() && text.contains(name))
+        });
+        let (index, _) = titles.next()?;
+        if titles.next().is_some() {
+            return Some("Several clips share that name. Give me the clip number or select the clip on the timeline.".into());
+        }
+        index
+    };
+
+    let Some(clip) = project.clips.get(index) else {
+        return Some(format!("Clip {} is outside the timeline's {} clips.", index + 1, project.clips.len()));
+    };
+    let name = if clip.name.trim().is_empty() {
+        clip.path.file_name().map(|name| name.to_string_lossy()).unwrap_or_else(|| "Untitled clip".into())
+    } else {
+        std::borrow::Cow::Borrowed(clip.name.as_str())
+    };
+    let title = format!("Clip {} (“{name}”)", index + 1);
+    let start = project.clip_starts().nth(index).unwrap_or(0.0);
+    let length = clip.duration();
+    let end = start + length;
+    let audio = if !clip.has_audio { "has no source audio" }
+        else if clip.muted { "has its audio muted" }
+        else { "has source audio enabled" };
+
+    Some(if has(&text, &["how long", "duration", "length", "runtime"]) {
+        format!("{title} runs {:.2} s, from {} to {} on the timeline.", length, tc(start), tc(end))
+    } else if has(&text, &["source range", "source in", "source out", "in point", "out point", "trimmed"]) {
+        format!("{title} uses {} to {} of the source.", tc(clip.source_start), tc(clip.source_end))
+    } else if has(&text, &["speed", "playing at"]) {
+        format!("{title} plays at {:.2}× normal speed.", clip.effective_speed())
+    } else if has(&text, &["muted", "audio", "sound"]) {
+        format!("{title} {audio}.")
+    } else if has(&text, &["resolution", "fps", "frame rate", "size", "format"]) {
+        format!("{title} source is {}×{} at {:.3} fps.", clip.width, clip.height, clip.fps)
+    } else if has(&text, &["fade", "fading"]) {
+        format!("{title} has a {:.2} s fade in and a {:.2} s fade out.", clip.fade_in, clip.fade_out)
+    } else if has(&text, &["where", "start", "end", "which track", "what track", "position"]) {
+        format!("{title} is on V{}, from {} to {}.", clip.track.saturating_add(1), tc(start), tc(end))
+    } else {
+        format!("{title} is {:.2} s long on V{}, from {} to {}, at {:.2}× speed.", length,
+            clip.track.saturating_add(1), tc(start), tc(end), clip.effective_speed())
+    })
+}
+
 pub fn answer_project(t: &str, p: &Project, playhead: f64, selected_clip: Option<usize>) -> String {
     let dur = p.duration();
     let music = p.song.as_ref().and_then(|s| s.file_name()).map(|n| n.to_string_lossy().into_owned())
@@ -518,8 +605,10 @@ const EDIT_WORDS: &[&str] = &["clip", "video", "caption", "subtitle", "lyric", "
     "interview", "footage", "voice", "dialogue", "track", "song", "beat", "overlay", "image", "logo", "filter", "grade", "whisper", "transcribe"];
 
 fn project_question(t: &str) -> bool {
-    let asks = t.contains('?') || has(t, &["how long", "how many", "what is", "what's", "whats", "which", "is there", "are there",
-        "do i have", "tell me about", "summary", "summarize", "overview", "where is the playhead", "where am i"]);
+    let asks = [
+        "how long", "how many", "what is", "what's", "whats", "which", "is ", "are ", "does ",
+        "do i have", "tell me about", "summary", "summarize", "overview", "where is the playhead", "where am i",
+    ].iter().any(|start| t.starts_with(start));
     asks && has(t, &["my project", "this project", "the project", "my video", "this video", "timeline", "my edit", "this edit",
         "clips", "duration", "length", "resolution", "format", "captions", "lyrics", "music", "song", "audio tracks",
         "playhead", "how long", "frame rate", "fps", "selected"])
@@ -567,13 +656,38 @@ pub struct Run {
     pub transcript: Vec<Lyric>,
     pub segments: Vec<Seg>,
     pub seconds: f64,
+    pub review: Vec<Check>,
     quote: Option<usize>,
     picks: Vec<usize>,
+    vertical_requested: bool,
 }
 
 impl Run {
     pub fn new(project: &Project, seconds: f64) -> Self {
-        Run { draft: project.clone(), transcript: Vec::new(), segments: Vec::new(), seconds, quote: None, picks: Vec::new() }
+        Self {
+            draft: project.clone(), transcript: Vec::new(), segments: Vec::new(), seconds,
+            review: Vec::new(), quote: None, picks: Vec::new(), vertical_requested: false,
+        }
+    }
+
+    fn review_checks(&self) -> Vec<Check> {
+        let opening = self.quote.and_then(|index| self.transcript.get(index))
+            .zip(self.segments.first()).map(|(quote, first)| Opening {
+                quote, first_source_range: [first.a, first.b],
+            });
+        let remapped;
+        let speech = if self.segments.is_empty() {
+            self.transcript.as_slice()
+        } else {
+            remapped = remap_lines(&self.transcript, &self.segments);
+            remapped.as_slice()
+        };
+        celine_review::review(&self.draft, Context {
+            target_seconds: (self.seconds > 0.0).then_some(self.seconds),
+            opening,
+            vertical: self.vertical_requested,
+            speech: Some(speech),
+        })
     }
 }
 
@@ -674,6 +788,7 @@ pub fn execute(step: &Step, run: &mut Run, playhead: f64, tools: &mut dyn Tools)
             Ok(format!("built a {} cut from {n} takes, opening with the quote", tc(run.draft.video_duration())))
         }
         Step::Reframe { w, h } => {
+            run.vertical_requested |= h > w;
             run.draft.export_width = *w;
             run.draft.export_height = *h;
             let zoom = run.draft.clips.first().map(|c| {
@@ -685,7 +800,11 @@ pub fn execute(step: &Step, run: &mut Run, playhead: f64, tools: &mut dyn Tools)
             run.draft.video_effects.zoom = zoom;
             Ok(format!("set {w}×{h} with a centered {zoom:.0}% reframe"))
         }
-        Step::Format(w, h) => { (run.draft.export_width, run.draft.export_height) = (*w, *h); Ok(format!("set the output to {w}×{h}")) }
+        Step::Format(w, h) => {
+            run.vertical_requested |= h > w;
+            (run.draft.export_width, run.draft.export_height) = (*w, *h);
+            Ok(format!("set the output to {w}×{h}"))
+        }
         Step::CaptionsFromTranscript { vertical } => {
             if run.draft.lock_lyrics { return Err("the captions are locked. Unlock the Lyrics track first".into()); }
             let lines = if run.segments.is_empty() { run.transcript.clone() } else { remap_lines(&run.transcript, &run.segments) };
@@ -728,14 +847,8 @@ pub fn execute(step: &Step, run: &mut Run, playhead: f64, tools: &mut dyn Tools)
             Ok(format!("trimmed the music to {} with a 1.5 s fade out", tc(length)))
         }
         Step::Review => {
-            let p = &run.draft;
-            let mut notes = Vec::new();
-            if run.seconds > 0.0 { notes.push(format!("cut runs {} (target {:.0} s)", tc(p.video_duration()), run.seconds)); }
-            let short = p.clips.iter().filter(|c| c.duration() < 0.3).count();
-            notes.push(if short == 0 { "no flash frames".into() } else { format!("{short} very short clips") });
-            let late = p.lyrics.iter().filter(|c| c.end > p.duration() + 0.05).count();
-            if late > 0 { notes.push(format!("{late} captions run past the end")); }
-            Ok(format!("checked the draft: {}", notes.join(", ")))
+            run.review = run.review_checks();
+            Ok(celine_review::summary(&run.review))
         }
         Step::Search(q) => {
             let terms: Vec<String> = words(q).into_iter().filter(|w| w.len() > 2 && !["the", "and", "they", "them", "that", "this", "where", "about"].contains(&w.as_str())).collect();

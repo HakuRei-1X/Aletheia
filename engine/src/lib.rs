@@ -4,11 +4,13 @@ pub mod assistant;
 #[cfg(feature = "audio")]
 pub mod audio;
 pub mod beats;
+pub mod celine_review;
 pub mod clip_edit;
 pub mod color;
 pub mod effects;
 pub mod encoding;
 pub mod export;
+pub mod feature_help;
 pub mod fonts;
 pub mod import;
 pub mod inspect;

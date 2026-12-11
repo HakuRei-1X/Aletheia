@@ -7,6 +7,8 @@ pub use sl_envy_engine::session::{DragRequest, DragResult, Edit, Session};
 #[derive(Serialize)]
 pub struct Update {
     pub project: ProjectView,
+    pub session_id: u64,
+    pub revision: u64,
     pub can_undo: bool,
     pub can_redo: bool,
     pub status: &'static str,
@@ -15,6 +17,8 @@ pub struct Update {
 pub fn update(session: &Session) -> Update {
     Update {
         project: ProjectView::new(&session.project, session.path.as_deref()),
+        session_id: session.id(),
+        revision: session.revision(),
         can_undo: session.history.can_undo(),
         can_redo: session.history.can_redo(),
         status: session.history.save_status(session.path.is_some()),

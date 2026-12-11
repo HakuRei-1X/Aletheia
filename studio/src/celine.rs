@@ -1,19 +1,18 @@
 //! Céline in Studio: one chat turn through the engine's AI core (with its
 //! safety gate), drafts held here until the user previews, keeps or drops them.
 use serde::Serialize;
-use sl_envy_engine::{assistant, model::Project, swarm};
+use sl_envy_engine::{assistant, celine_review::Check, feature_help::{self, Spotlight}, model::Project, safety, swarm};
 use std::path::PathBuf;
-use std::sync::Mutex;
 use tauri::{AppHandle, Emitter};
 
-#[derive(Default)]
-pub struct Drafts {
-    /// The project the drafts were made from, and the drafts themselves.
-    pub held: Mutex<Option<(Vec<u8>, Vec<Project>)>>,
-}
-
 #[derive(Serialize)]
-pub struct DraftView { pub title: String, pub lines: Vec<String> }
+pub struct DraftView {
+    pub id: u32,
+    pub title: String,
+    pub lines: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub review: Vec<Check>,
+}
 
 #[derive(Serialize)]
 pub struct Answer {
@@ -22,6 +21,8 @@ pub struct Answer {
     /// Something the page does itself: "undo" or "redo".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spotlight: Option<Spotlight>,
 }
 
 /// What Studio knows about Céline's AI: the saved settings and the bundled
@@ -63,29 +64,57 @@ impl swarm::Tools for Hands<'_> {
 }
 
 /// The outcome of one chat turn.
-pub struct Turn { pub reply: String, pub drafts: Vec<assistant::Drafted>, pub action: Option<String> }
+pub struct Turn {
+    pub reply: String,
+    pub drafts: Vec<assistant::Drafted>,
+    pub action: Option<String>,
+    pub spotlight: Option<Spotlight>,
+    pub review: Vec<Check>,
+}
 
-fn plain(reply: impl Into<String>) -> Turn { Turn { reply: reply.into(), drafts: Vec::new(), action: None } }
+fn plain(reply: impl Into<String>) -> Turn {
+    Turn { reply: reply.into(), drafts: Vec::new(), action: None, spotlight: None, review: Vec::new() }
+}
+
+fn guidance(request: &str) -> Option<Turn> {
+    if !feature_help::wants_guidance(request) { return None; }
+    let feature = feature_help::find(request)?;
+    Some(Turn { spotlight: feature.studio_spotlight(), ..plain(feature.studio_help()) })
+}
 
 /// One chat turn. Requests the workers understand (transcribe the music,
 /// caption the video, cut to the beat, change the look…) run for real; the
 /// rest goes to the language model.
-pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[String], project: &Project, playhead: f64) -> Result<Turn, String> {
-    if let Some((action, reply)) = ui_command(&request.to_lowercase()) {
-        return Ok(Turn { reply: reply.into(), drafts: Vec::new(), action: Some(action.into()) });
+pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[String], project: &Project, playhead: f64, selected_clip: Option<usize>) -> Result<Turn, String> {
+    if let Some(concern) = safety::screen_request(request) { return Ok(plain(concern.message())); }
+    if let Some(answer) = swarm::answer_clip_question(request, project, playhead, selected_clip) {
+        return Ok(plain(answer));
     }
-    if let Some(reply) = abilities(&request.to_lowercase()) { return Ok(plain(reply)); }
-    match swarm::understand(request, project, playhead) {
+    let intent = swarm::understand(request, project, playhead);
+    if let swarm::Intent::Project(ref question) = intent {
+        return Ok(plain(swarm::answer_project(question, project, playhead, selected_clip)));
+    }
+    if let Some(turn) = guidance(request) { return Ok(turn); }
+    if let Some((action, reply)) = ui_command(&request.to_lowercase()) {
+        return Ok(Turn { action: Some(action.into()), ..plain(reply) });
+    }
+    if feature_help::general_help(request) {
+        return Ok(plain(abilities()));
+    }
+    match intent {
         swarm::Intent::Greeting => return Ok(plain("Hi, I'm Céline. Tell me an edit, like “write the lyrics from my music”, “add captions”, “cut on the beat” or “make it black and white”. I'll show a draft first, and nothing changes until you keep it.")),
-        swarm::Intent::Undo(redo) => return Ok(Turn { reply: if redo { "Redone." } else { "Undone." }.into(), drafts: Vec::new(), action: Some(if redo { "redo" } else { "undo" }.into()) }),
-        swarm::Intent::Project(q) => return Ok(plain(swarm::answer_project(&q, project, playhead, None))),
+        swarm::Intent::Undo(redo) => return Ok(Turn {
+            action: Some(if redo { "redo" } else { "undo" }.into()),
+            ..plain(if redo { "Redoing the last edit." } else { "Undoing the last edit." })
+        }),
+        swarm::Intent::Project(_) => unreachable!("project questions handled before feature guidance"),
         swarm::Intent::OffTopic => return Ok(plain(swarm::OFF_TOPIC)),
         swarm::Intent::Refused(concern) => return Ok(plain(concern.message())),
         swarm::Intent::Plan(steps, seconds, summary) => return work(app, job, steps, seconds, &summary, project, playhead),
         swarm::Intent::Llm => {}
     }
     let (reply, drafts) = ask_model(app, request, history, project, playhead)?;
-    Ok(Turn { reply, drafts, action: None })
+    Ok(Turn { drafts, ..plain(reply) })
 }
 
 /// Things Céline does by pressing the app's own buttons: (the action's name in
@@ -114,9 +143,8 @@ fn ui_command(t: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// What Céline can do, in answer to "what can you do?".
-fn abilities(t: &str) -> Option<&'static str> {
-    let asks = ["what can you do", "what do you do", "what are you able", "what are your tools", "list your tools", "what tools"].iter().any(|k| t.contains(k));
-    asks.then_some("I do the editing for you and show a draft first, so nothing changes until you keep it. I can:\n• write the lyrics from your music with Whisper, or caption the dialogue in your video\n• cut on the beat, snap cuts to beats, add impacts and velocity ramps\n• cut, split, trim, speed up, mute, fade or delete clips, and close gaps\n• make 30-second promos from the best quotes, remove filler words, search what's said\n• change the look: black and white, teal and orange, neon edges, colour pop, contrast and saturation\n• restyle the captions (size, bold, colour, text effects) and write original lyrics\n• set music volume and lower it under dialogue\n• press the app's buttons: import, save, fullscreen, preferences, detect beats, cinematic bars and more")
+fn abilities() -> &'static str {
+    "I can help you find tools, answer questions about a clip, or draft an edit for you to review. Try “Show me where the render queue is”, “How long is clip 1?”, “Add captions”, or “Cut on the beat”."
 }
 
 /// Tells the user what is about to happen, then does it step by step.
@@ -140,7 +168,7 @@ fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seco
         (Some(why), false) => format!("I couldn't do that: {why}."),
     };
     let drafts = if changed { vec![assistant::Drafted { title: capitalise(summary), lines, project: run.draft }] } else { Vec::new() };
-    Ok(Turn { reply, drafts, action: None })
+    Ok(Turn { drafts, review: run.review, ..plain(reply) })
 }
 
 fn capitalise(text: &str) -> String {

@@ -7,7 +7,7 @@
   // Title bar colour: light (default) stands out from the dark panels; dark is the old look.
   let topbar = $state(localStorage.getItem('topbar2') ?? 'dark');
   $effect(() => localStorage.setItem('topbar2', topbar));
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { windowAction, edit as applyEdit, importMedia, importSong, inTauri, newProject, onFrame, onNotice, onStopped, openProject, pause as pausePlayback, play as startPlayback, save as saveProject, startupProject, type Edit, type ItemId, type ProjectView, type Stopped, type Update } from './lib/api';
   import Viewer from './lib/Viewer.svelte';
   import Timeline from './lib/Timeline.svelte';
@@ -21,11 +21,16 @@
   import ToolsMenu from './lib/ToolsMenu.svelte';
   import ContextMenu, { type MenuItem } from './lib/ContextMenu.svelte';
   import Preferences from './lib/Preferences.svelte';
+  import ShortcutHelp from './lib/ShortcutHelp.svelte';
+  import { editorConversation } from './lib/celineConversation';
+  import { findStudioControl, highlightStudioControl, waitForStudioControl } from './lib/spotlight';
   import { applyLyricsDraft, detectBeats, generateCaptions, cancelCaptions, preferences, setPreferences, setPreviewMuted, toggleFullscreen, type Prefs } from './lib/api';
   import { timecode } from './lib/time';
+  import type { CelineReviewTarget, CelineSpotlight } from './lib/api';
 
   let current = $state<Update | null>(null);
   const project = $derived<ProjectView | null>(current?.project ?? null);
+  $effect(() => editorConversation.setProject(current?.session_id ?? null, current?.revision ?? 0));
   let playhead = $state(0);
   let selected = $state<ItemId | null>(null);
   let tool = $state<'select' | 'blade'>('select');
@@ -141,10 +146,8 @@
   async function popOut() {
     if (await popOutCeline(() => { celineOut = false; side = 'celine'; })) { celineOut = true; if (side === 'celine') side = null; }
   }
-  // Keep a popped-out Céline in step with this window.
-  let playheadTimer: ReturnType<typeof setTimeout> | undefined;
-  $effect(() => { const t = playhead; if (!celineOut) return; clearTimeout(playheadTimer); playheadTimer = setTimeout(() => emitAll('playhead', t), 120); });
   let searching = $state(false);
+  let shortcutHelp = $state(false);
   // Classic's long jobs and view modes.
   let busy = $state('');
   let scrubbing = $state(false);
@@ -281,18 +284,20 @@
   }
 
   async function change(edit: Edit) {
-    if (!current) return;
+    if (!current) return false;
     // Fast playback keeps running through an edit; only the exact player has to stop.
     if (backendStart || backendRun !== null) await stop();
     try {
       const next = await applyEdit(edit);
-      if (!next) return;
+      if (!next) return false;
       current = next;
       playhead = Math.min(playhead, next.project.full_duration);
       if (edit.op === 'delete' || edit.op === 'undo' || edit.op === 'redo' ||
           (edit.op === 'lyrics' && ['add', 'merge', 'delete', 'shift'].includes(edit.action.kind))) selected = null;
+      return true;
     } catch (error) {
       say(String(error));
+      return false;
     }
   }
 
@@ -319,6 +324,11 @@
   function key(event: KeyboardEvent) {
     const tag = (event.target as HTMLElement).tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || searching) return;
+    if (shortcutHelp) {
+      if (event.key === 'Escape' || event.key === '?') shortcutHelp = false;
+      return;
+    }
+    if (event.key === '?') { event.preventDefault(); shortcutHelp = true; return; }
     if (page === 'Lyrics' && lyricsPanel?.handleKey(event)) return;
     const frame = 1 / (project?.fps || 30);
     const k = event.key.toLowerCase();
@@ -353,14 +363,20 @@
     else if (event.key === 'End' && project) { playhead = project.duration; }
   }
 
+  onMount(() => editorConversation.connect({
+    playhead: () => playhead,
+    selected: () => selected,
+    onkept: async (next) => { await stop(); current = next; selected = null; refresh++; },
+    onundo: () => change({ op: 'undo' }),
+    onredo: () => change({ op: 'redo' }),
+    onaction: runAction,
+    onpreview: async () => { await stop(); refresh++; },
+    onspotlight: showControl,
+    onreviewtarget: jumpToReview,
+  }));
+
   onMount(async () => {
-    listenAll<Update>('celine-kept', (u) => { current = u; refresh++; });
-    listenAll('celine-undo', () => change({ op: 'undo' }));
-    listenAll('celine-redo', () => change({ op: 'redo' }));
-    listenAll<string>('celine-action', (name) => runAction(name));
-    listenAll('celine-preview', () => refresh++);
     listenAll('celine-hello', () => {
-      void emitAll('playhead', playhead);
       if (prefs) void emitAll('studio-preferences', prefs);
     });
     onDropFiles((paths) => {
@@ -383,6 +399,63 @@
       say(String(error));
     }
   });
+
+  async function showControl(target: CelineSpotlight) {
+    if (target.page) pick(target.page);
+    if (target.area === 'preferences') prefsOpen = true;
+    else if (target.area === 'help') shortcutHelp = true;
+    else if (target.area === 'action_search') searching = true;
+    else if (target.area === 'ai_settings') {
+      if (celineOut) { await emitAll('celine-show-ai-settings'); return; }
+      side = 'celine';
+      await tick();
+      const button = document.querySelector<HTMLButtonElement>('aside[aria-label="Céline"] button.gear');
+      if (button?.getAttribute('aria-pressed') !== 'true') button?.click();
+    } else if (target.area === 'inspector') {
+      side = 'inspector';
+      if (!selected && project?.clips[0]?.id) selected = project.clips[0].id;
+    }
+    focusView = false;
+    await tick();
+
+    const area: Record<CelineSpotlight['area'], string> = {
+      workspace: target.page ? `section[aria-label="${target.page}"]` : 'nav.pages',
+      timeline: '.lower', viewer: '.monitor', inspector: 'aside[aria-label="Inspector"]',
+      preferences: '[role="dialog"][aria-label="Preferences"]', ai_settings: 'aside[aria-label="Céline"]',
+      file: '.filemenu', tools: '.toolsmenu', media: '.upper', action_search: '[role="dialog"]',
+      help: '[role="dialog"][aria-label="Keyboard shortcuts"]',
+    };
+    const pane = document.querySelector<HTMLElement>(area[target.area]);
+    const root = pane ?? document;
+    if (target.area === 'file' || target.area === 'tools') {
+      root.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')?.click();
+      await tick();
+    }
+    for (const label of [target.section, target.group]) {
+      if (!label) continue;
+      const group = await waitForStudioControl(root, label, 'button, summary');
+      if (group instanceof HTMLElement && group.tagName === 'SUMMARY') {
+        const details = group.parentElement;
+        if (details instanceof HTMLDetailsElement) details.open = true;
+      } else if (group?.getAttribute('aria-pressed') === 'false') group.click();
+      await tick();
+    }
+    const control = await waitForStudioControl(root, target.control);
+    const fallback = pane ?? (target.page ? findStudioControl(document, target.page, 'nav.pages button') : undefined);
+    if (control ?? fallback) highlightStudioControl((control ?? fallback)!);
+    else say(`Open ${target.control} when its project content is available.`);
+  }
+
+  async function jumpToReview(target: CelineReviewTarget) {
+    if (target.kind === 'control') {
+      await showControl({ area: 'workspace', page: target.page, control: target.control });
+      return;
+    }
+    await stop();
+    if (page === 'Media') pick('Edit');
+    if (target.kind === 'item') selected = target.item;
+    if (project) playhead = Math.min(target.time, project.full_duration);
+  }
 
   // Céline presses the app's own buttons by their action-search names.
   function runAction(name: string) {
@@ -421,6 +494,7 @@
     ...([['show_video', 'video track'], ['mute_video', 'video sound'], ['show_audio', 'audio tracks'], ['mute_audio', 'audio sound'], ['show_lyrics', 'captions'], ['lock_lyrics', 'caption lock'], ['show_images', 'images'], ['mix_game_audio', 'game audio mix']] as const)
       .map(([key, what]) => ({ name: `Toggle ${what}`, detail: project?.tracks?.[key] ? 'Currently on' : 'Currently off', enabled: !!project, run: () => change({ op: 'tool', name: key }) })),
     { name: 'Preferences', detail: 'Interface, playback, timeline, captions and export', keys: 'Ctrl+,', run: () => (prefsOpen = true) },
+    { name: 'Keyboard shortcuts', detail: 'See Studio key commands', keys: '?', run: () => (shortcutHelp = true) },
     { name: focusView ? 'Leave focus viewer' : 'Focus viewer', detail: 'Give the viewer the whole window', keys: 'Alt+P', run: () => { focusView = !focusView; if (page === 'Media') page = 'Edit'; } },
     { name: 'Fullscreen', detail: 'Toggle fullscreen', keys: 'F11', run: fullscreen },
     { name: 'Céline', detail: 'Ask the editing assistant', run: () => (side = 'celine') },
@@ -442,7 +516,7 @@
     <button class="ib" aria-label="Redo" title="Redo (Ctrl+Y)" onclick={() => change({ op: 'redo' })} disabled={!current?.can_redo}>↷</button>
     <span class="status" data-tauri-drag-region>{current?.status ?? ''}</span>
     <div class="title" data-tauri-drag-region>{project?.name ?? 'Sl-Envy Studio'}</div>
-    <span class="badge" title="Sl-Envy Studio">Studio 0.9.23</span>
+    <span class="badge" title="Sl-Envy Studio">Studio 0.9.24</span>
     <button class="ib" title="Search actions (Ctrl+K)" onclick={() => (searching = true)}>Search</button>
     <button class="ib" class:on={side === 'inspector'} aria-pressed={side === 'inspector'} title="Inspector (I)" onclick={() => showSide('inspector')}>Inspector</button>
     <button class="celine-toggle" class:on={side === 'celine'} onclick={() => showSide('celine')} aria-pressed={side === 'celine'}>
@@ -471,12 +545,12 @@
     </section>
     {/if}
     {:else if page === 'Lyrics' && project}
-    <Lyrics bind:this={lyricsPanel} {project} bind:playhead bind:selected onedit={change} onaudition={audition}
+    <Lyrics bind:this={lyricsPanel} {project} bind:playhead bind:selected onedit={async (edit) => { await change(edit); }} onaudition={audition}
       onprefs={() => (prefsOpen = true)} onapply={applyTranscript} />
     {:else if page === 'Look' && project}
     <Look {project} {selected} {playhead} onedit={change} onselect={(item) => (selected = item)} onimport={() => addMedia()} />
     {:else if page === 'Deliver' && project}
-    <Deliver {project} onedit={change} onsrt={() => srt(true)}
+    <Deliver {project} onedit={async (edit) => { await change(edit); }} onsrt={() => srt(true)}
       hardware={prefs?.hardware_export ?? true} onhardware={setHardwareExport} />
     {:else}
     {#if page === 'Media'}
@@ -540,7 +614,7 @@
     </section>
     {/if}
 
-    {#if side === 'celine'}<Celine {playhead} ambient={animateAmbient} onredo={() => change({ op: 'redo' })} onaction={runAction} onpopout={popOut} onkept={(u) => { current = u; refresh++; }} onundo={() => change({ op: 'undo' })} onpreview={() => refresh++} />{:else if side === 'inspector'}<Inspector {selected} {project} onedit={change} />{/if}
+    {#if side === 'celine'}<Celine conversation={editorConversation} ambient={animateAmbient} onpopout={popOut} />{:else if side === 'inspector'}<Inspector {selected} {project} onedit={change} />{/if}
   </div>
 
   <section class="lower glass">
@@ -572,6 +646,7 @@
   {#if searching}<Palette {actions} onclose={() => (searching = false)} />{/if}
   {#if ctx}<ContextMenu x={ctx.x} y={ctx.y} items={ctx.items} onclose={() => (ctx = null)} />{/if}
   {#if prefsOpen}<Preferences bind:topbar onchange={changedPreferences} onclose={() => (prefsOpen = false)} />{/if}
+  {#if shortcutHelp}<ShortcutHelp onclose={() => (shortcutHelp = false)} />{/if}
   {#if focusView}<button class="unfocus ib" onclick={() => (focusView = false)} title="Leave focus viewer (Esc)">Exit focus</button>{/if}
   {#if notice}<div class="notice" role="status">{notice}</div>{/if}
 </div>

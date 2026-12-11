@@ -16,7 +16,7 @@ export type LyricAction =
   | { kind: 'assign_look'; indices: number[]; look: number | null };
 export interface Wave { peaks: number[]; pps: number }
 export type Handle = 'left' | 'body' | 'right';
-export interface Update { project: ProjectView; can_undo: boolean; can_redo: boolean; status: string }
+export interface Update { project: ProjectView; session_id: number; revision: number; can_undo: boolean; can_redo: boolean; status: string }
 export type Edit =
   | { op: 'times'; item: ItemId; start: number; end: number; track_delta?: number }
   | { op: 'split'; at: number; snap_beats: boolean }
@@ -61,7 +61,11 @@ export async function openProject(path?: string): Promise<Update | null> {
 }
 
 export async function newProject(): Promise<Update> {
-  if (!inTauri) { demo.project = { ...demoProject(), name: 'New project', clips: [], lyrics: [], audio: [], images: [], effects: [], media: [], beats: [], duration: 0, full_duration: 0, mixer: demoMixer(null) }; demo.past = []; demo.future = []; return demo.update('New project'); }
+  if (!inTauri) {
+    demo.open();
+    demo.project = { ...demoProject(), name: 'New project', clips: [], lyrics: [], audio: [], images: [], effects: [], media: [], beats: [], duration: 0, full_duration: 0, mixer: demoMixer(null) };
+    return demo.update('New project');
+  }
   return invoke<Update>('new_project');
 }
 
@@ -139,20 +143,33 @@ function demoWave(path: string): Wave {
   return { peaks, pps };
 }
 
-export interface CelineDraft { title: string; lines: string[] }
-export interface CelineAnswer { reply: string; drafts: CelineDraft[]; action?: string }
+export interface CelineSpotlight {
+  area: 'workspace' | 'timeline' | 'viewer' | 'inspector' | 'preferences' | 'ai_settings' | 'file' | 'tools' | 'media' | 'action_search' | 'help';
+  page?: 'Media' | 'Edit' | 'Audio' | 'Lyrics' | 'Look' | 'Deliver';
+  section?: string;
+  group?: string;
+  control: string;
+}
+export type CelineReviewTarget =
+  | { kind: 'time'; time: number }
+  | { kind: 'item'; item: ItemId; time: number }
+  | { kind: 'control'; page: 'Audio' | 'Deliver'; control: string };
+export interface CelineCheck { name: string; outcome: 'passed' | 'failed'; detail: string; target: CelineReviewTarget | null }
+export interface CelineDraft { id: number; title: string; lines: string[]; review?: CelineCheck[] }
+export interface CelineAnswer { reply: string; drafts: CelineDraft[]; action?: string; spotlight?: CelineSpotlight }
+let demoDraftId = 0;
 
 /** One chat turn with Céline; `history` holds "You · …" / "Envy · …" lines. */
-export async function askCeline(request: string, history: string[], playhead: number): Promise<CelineAnswer> {
+export async function askCeline(request: string, history: string[], playhead: number, selectedClip: number | null = null): Promise<CelineAnswer> {
   if (!inTauri) {
     demoSteps.forEach((text, i) => setTimeout(() => celineListeners.forEach((f) => f(text)), 300 + i * 500));
     await new Promise((r) => setTimeout(r, 1800));
     if (/caption|lyric|bold|bigger/i.test(request)) return { reply: 'Here are two looks for the captions.', drafts: [
-      { title: 'Bold and bigger', lines: ['Caption size 72 px', 'Bold on'] },
-      { title: 'Clean uppercase', lines: ['Uppercase on'] }] };
+      { id: ++demoDraftId, title: 'Bold and bigger', lines: ['Caption size 72 px', 'Bold on'] },
+      { id: ++demoDraftId, title: 'Clean uppercase', lines: ['Uppercase on'] }] };
     return { reply: "Hi! I can trim, retime and style your edit. Tell me what you'd like and I'll show a draft first.", drafts: [] };
   }
-  return invoke<CelineAnswer>('celine', { request, history, playhead });
+  return invoke<CelineAnswer>('celine', { request, history, playhead, selectedClip });
 }
 const demoSteps = ['Reading your project', 'Asking my local model', 'Checking the drafts against your project'];
 const celineListeners: ((text: string) => void)[] = [];
@@ -167,12 +184,12 @@ export function onCelineSay(f: (text: string) => void) {
   const stop = listen<string>('celine-say', (e) => f(e.payload));
   return () => { stop.then((u) => u()); };
 }
-export async function previewDraft(index: number | null): Promise<void> {
-  if (inTauri) await invoke('preview_draft', { index });
+export async function previewDraft(id: number | null): Promise<void> {
+  if (inTauri) await invoke('preview_draft', { id });
 }
-export async function keepDraft(index: number): Promise<Update> {
+export async function keepDraft(id: number): Promise<Update> {
   if (!inTauri) return demo.update('Kept a draft from Céline');
-  return invoke<Update>('keep_draft', { index });
+  return invoke<Update>('keep_draft', { id });
 }
 
 export interface SongQuery { artist: string; title: string }
@@ -362,11 +379,14 @@ const demo = {
   project: null as ProjectView | null,
   past: [] as string[],
   future: [] as string[],
-  open(): Update { this.project = demoProject(); this.past = []; this.future = []; return this.update('Local project'); },
+  sessionId: 0,
+  revision: 0,
+  open(): Update { this.project = demoProject(); this.sessionId++; this.revision = 0; this.past = []; this.future = []; return this.update('Local project'); },
   update(status = 'Unsaved changes'): Update {
-    return { project: structuredClone(this.project!), can_undo: this.past.length > 0, can_redo: this.future.length > 0, status };
+    return { project: structuredClone(this.project!), session_id: this.sessionId, revision: this.revision, can_undo: this.past.length > 0, can_redo: this.future.length > 0, status };
   },
   remember() {
+    this.revision++;
     this.past.push(JSON.stringify(this.project));
     this.future = [];
   },
@@ -436,6 +456,7 @@ const demo = {
       if (!state) return null;
       to.push(JSON.stringify(p));
       this.project = JSON.parse(state);
+      this.revision++;
       return this.update();
     }
     this.remember();

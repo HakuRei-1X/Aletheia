@@ -4,7 +4,8 @@ Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which inclu
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
 [`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes Studio 0.9.19
-Audio, 0.9.20 Deliver, 0.9.21 Look, 0.9.22 Lyrics and 0.9.23 Preferences changes.
+Audio, 0.9.20 Deliver, 0.9.21 Look, 0.9.22 Lyrics, 0.9.23 Preferences
+and 0.9.24 Céline changes.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -30,7 +31,7 @@ Studio: [shell](studio/ui/src/App.svelte), [File menu](studio/ui/src/lib/FileMen
 | View menu actions | Done | Inspector, viewer focus and fullscreen are accessible. Preferences exposes media pool visibility, Lite and motion controls. |
 | Playback menu actions | Done | Transport, shortcuts and search offer playback and navigation. |
 | Workspace tabs and guided Back/Next navigation | Partial | Media, Edit, Audio, Lyrics, Look and Deliver exist. Guided/narrow-window navigation is outstanding. |
-| Help menu, keyboard reference and version | Partial | Version badge and shortcut hints exist. The keyboard reference and its `?` shortcut are absent. |
+| Help menu, keyboard reference and version | Done | Version badge, `?` shortcut reference, and action-search entry. |
 | Ctrl+K action search, keyboard results and selection | Partial | Search and keyboard results exist. Fit and shortcut reference entries are absent. |
 | Startup and app/preview fullscreen | Partial | Startup orb and window fullscreen are wired. Isolated viewer fullscreen is outstanding. |
 
@@ -50,7 +51,7 @@ Studio: [Library](studio/ui/src/lib/Library.svelte), [Viewer](studio/ui/src/lib/
 | Medal detection, folder choice, bookmarks, filename/game filter, preview, multi-import | Done | Library page and commands. |
 | Medal duration filters and cached duration badges | Missing | Studio list filters by filename and game. |
 | Play/pause, frame stepping, scrub, start/end and one-second jump | Done | Viewer and shell transport. |
-| Type a timecode, set preview volume/mute and preview scale | Missing | Viewer shows the timecode and offers Fast/Exact. |
+| Type a timecode, set preview volume/mute and preview scale | Partial | Viewer mute and Lite render scaling are wired. Typed timecode and dedicated preview volume/zoom remain. |
 | Click a caption, context-edit it, drag/reset caption placement | Missing | Viewer draws the caption and timeline opens the Inspector. |
 | Timeline seek, clip/item move, trim edges and blade | Done | Timeline pointer handlers and shared edit and drag commands. |
 | Clip cut, join, duplicate, copy/paste, delete, layer raise/lower | Partial | Cut, join and delete are available. Duplicate, copy/paste and explicit layer raise/lower are absent. |
@@ -156,16 +157,16 @@ and [safety gate](engine/src/safety.rs).
 
 | Classic ability | Studio | Evidence or remaining work |
 | --- | --- | --- |
-| Feature discovery covering Classic's `FEATURES` entries | Partial | A small command table and abilities reply exist. Port all aliases, help and destinations from the Classic feature registry. |
-| Show me where, open exact sections and highlight controls | Missing | Studio can invoke some named actions. Highlighting and precise section navigation are absent. |
-| Project facts and clip-targeted questions | Partial | Shared model context knows about the project. Classic routes and deterministic targeting are outstanding. |
+| Feature discovery covering Classic's `FEATURES` entries | Done | Classic and Studio use the shared feature registry and aliases. |
+| Show me where, open exact sections and highlight controls | Partial | Studio opens pages, sections and menus and highlights available controls. Destinations that require missing controls are tracked under each feature. |
+| Project facts and clip-targeted questions | Done | Deterministic answers cover numbered, named, selected and current clips. |
 | Editing actions, beat cuts, dialogue/music Whisper, looks, volume and ducking | Partial | Workers are wired for several common requests. Compare parser routes and outputs against Classic and verify real audio/model work. |
 | Interview promo, select quotes, find speech, remove filler/ranges, reframe and captions | Partial | Shared planner/workers cover common montage requests. Audit Classic plan coverage and behavior with real input. |
-| Activity history, step outcomes, target jumps and Review per-check findings | Partial | Studio streams progress steps. Structured results, target jumps and the per-check Review list are absent. |
+| Activity history, step outcomes, target jumps and Review per-check findings | Done | Studio shows structured Review checks and can preview a draft at a check target. |
 | Draft preview, Keep and Undo | Done | Shared project history and app events support the draft flow. |
-| Chat history, including pop-out and return | Partial | The mounted chat keeps history within that window. Pop-out creates a separate chat instance. |
+| Chat history, including pop-out and return | Done | One conversation owns the running turn, composer and draft IDs. The pop-out mirrors it. |
 | Safety gate on model requests and responses, transcript/lyrics treated as data | Done | Studio uses the shared `engine::safety` path. Recheck every model entry when extending the planner. |
-| Open-ended chat against a real model | Partial | Backend selectable. Windows launch, chat response and draft behavior need a real-model test. |
+| Open-ended chat against a real model | Done | The 0.9.23 Windows command ran the bundled local model and returned a reply with one draft. |
 
 ## Shortcuts
 
@@ -181,7 +182,7 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | S | Done | Split at playhead. |
 | Alt+P, F11, Esc | Partial | Viewer focus, fullscreen and selected dismissals exist. Compare Esc in viewer fullscreen and lyric selection. |
 | Ctrl+A and Delete in Lyrics | Done | Select visible cues and delete selected cues, including keyboard routes. |
-| +, -, 0 and ? | Missing | Classic zoom/fit and shortcut reference keys are absent. |
+| +, -, 0 and ? | Partial | Keyboard reference opens with `?`. Classic zoom and fit keys remain. |
 | Alt+F4 | Done | Windows window close. |
 | Studio additions | Done | Ctrl+N/O/I/Shift+S, Ctrl+B, A/B/N/I, Delete/Backspace. Test alongside the Classic bindings and while typing. |
 
@@ -196,7 +197,7 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | One-file Windows release and install | Partial | The PC 0.9.18 MSVC executable uses the static WebView2 loader. Verify isolated launch and produce/test the single-file installer. |
 | Every page and shortcut on Windows | Partial | Source review done. Run the desktop pass with a project containing audio, video, captions and an image. |
 | Undo/redo, timing, stutter and memory | Partial | Existing checks provide a baseline. Add regression tests for fixes and run repeated edit/play/scrub cycles. |
-| LRCLIB, Whisper and Céline with real data | Partial | Live LRCLIB and Whisper were verified on Windows. Céline with a real model remains outstanding. |
+| LRCLIB, Whisper and Céline with real data | Done | Live LRCLIB, local Whisper and the installed Céline model were exercised in Studio on Windows. |
 
 Work order: Audio, Deliver, Look, Lyrics, Preferences, Céline, Fast effects,
 scrubbing/native decoding, installer, then full regression and release checks.

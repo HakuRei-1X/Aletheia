@@ -3,6 +3,7 @@
 //! commands; pictures come back over the `slenvy://` protocol.
 mod celine;
 mod deliver;
+mod drafts;
 mod edit;
 mod frames;
 mod library;
@@ -28,7 +29,7 @@ struct App {
     player: Player,
     /// Decoded waveforms by source file; None when a file has no sound.
     waves: Mutex<HashMap<PathBuf, Option<Arc<Wave>>>>,
-    drafts: celine::Drafts,
+    drafts: Mutex<drafts::Drafts>,
     deliver: deliver::Deliver,
     stream: stream::Stream,
     captions: speech::Job,
@@ -59,6 +60,7 @@ fn replace_session(app: &App, session: Session) -> Update {
     let mut current = app.session.lock().unwrap();
     app.captions.cancel();
     *app.lyrics_draft.lock().unwrap() = None;
+    app.drafts.lock().unwrap().clear();
     let opened = update(&session);
     refresh_project(app, &session);
     *current = Some(session);
@@ -346,44 +348,46 @@ async fn waveform(app: State<'_, App>, path: String) -> Result<Option<serde_json
 
 /// One chat turn with Céline. Drafts stay here until kept or dropped.
 #[tauri::command]
-async fn celine(handle: tauri::AppHandle, app: State<'_, App>, request: String, history: Vec<String>, playhead: f64) -> Result<celine::Answer, String> {
-    let project = with_session(&app, |s| Ok(s.project.clone()))?;
+async fn celine(handle: tauri::AppHandle, app: State<'_, App>, request: String, history: Vec<String>, playhead: f64,
+    selected_clip: Option<usize>) -> Result<celine::Answer, String> {
+    let (base, project) = with_session(&app, |s| Ok((drafts::Base::from(&*s), s.project.clone())))?;
     celine::step(&handle, "Reading your project");
     let worker = handle.clone();
-    let base = project.clone();
     let job = app.captions.clone();
-    let turn = tauri::async_runtime::spawn_blocking(move || celine::ask(&worker, &job, &request, &history, &base, playhead))
+    let mut turn = tauri::async_runtime::spawn_blocking(move || celine::ask(&worker, &job, &request, &history, &project, playhead, selected_clip))
         .await.map_err(|e| e.to_string())??;
-    let views = turn.drafts.iter().map(|d| celine::DraftView { title: d.title.clone(), lines: d.lines.clone() }).collect();
-    let snapshot = serde_json::to_vec(&project).unwrap_or_default();
-    *app.drafts.held.lock().unwrap() = Some((snapshot, turn.drafts.into_iter().map(|d| d.project).collect()));
-    Ok(celine::Answer { reply: turn.reply, drafts: views, action: turn.action })
+    with_session(&app, |s| {
+        if drafts::Base::from(&*s) != base { return Err("The project changed while Céline was working. Ask again.".into()); }
+        let mut held = app.drafts.lock().unwrap();
+        let views = turn.drafts.into_iter().map(|draft| {
+            let id = held.store(base, draft.project);
+            celine::DraftView { id, title: draft.title, lines: draft.lines, review: std::mem::take(&mut turn.review) }
+        }).collect();
+        Ok(celine::Answer { reply: turn.reply, drafts: views, action: turn.action, spotlight: turn.spotlight })
+    })
 }
 
 /// Shows a draft in the viewer without changing the project (None: stop).
 #[tauri::command]
-fn preview_draft(app: State<'_, App>, index: Option<usize>) -> Result<(), String> {
-    let draft = index.and_then(|i| app.drafts.held.lock().unwrap().as_ref().and_then(|(_, d)| d.get(i).cloned()));
-    let project = match draft { Some(p) => p, None => with_session(&app, |s| Ok(s.project.clone()))? };
-    app.player.pause();
-    app.frames.set_project(project);
-    Ok(())
+fn preview_draft(app: State<'_, App>, id: Option<u32>) -> Result<(), String> {
+    with_session(&app, |session| {
+        let project = match id {
+            Some(id) => app.drafts.lock().unwrap().get(drafts::Base::from(&*session), id)?.clone(),
+            None => session.project.clone(),
+        };
+        app.player.pause();
+        app.frames.set_project(project);
+        Ok(())
+    })
 }
 
 /// Keeps a draft as one undoable edit.
 #[tauri::command]
-fn keep_draft(app: State<'_, App>, index: usize) -> Result<Update, String> {
-    let held = app.drafts.held.lock().unwrap().take();
-    let Some((snapshot, mut drafts)) = held else { return Err("That draft is gone. Ask again.".into()) };
-    if index >= drafts.len() { return Err("That draft is gone. Ask again.".into()); }
+fn keep_draft(app: State<'_, App>, id: u32) -> Result<Update, String> {
     with_session(&app, |session| {
-        if serde_json::to_vec(&session.project).unwrap_or_default() != snapshot {
-            return Err("The project changed since I made that draft. Ask me again.".into());
-        }
-        app.player.pause();
-        session.adopt(drafts.swap_remove(index));
-        app.player.set_project(&session.project);
-        app.frames.set_project(session.project.clone());
+        let project = app.drafts.lock().unwrap().get(drafts::Base::from(&*session), id)?.clone();
+        session.adopt(project);
+        refresh_project(&app, session);
         Ok(update(session))
     })
 }
@@ -687,7 +691,7 @@ fn main() {
                 frames,
                 player: Player::start(handle),
                 waves: Mutex::default(),
-                drafts: celine::Drafts::default(),
+                drafts: Mutex::new(drafts::Drafts::default()),
                 deliver: deliver::Deliver::default(),
                 captions: speech::Job::default(),
                 lyrics_draft: Mutex::default(),

@@ -14,6 +14,7 @@ use std::{
 
 pub struct Session {
     id: u64,
+    revision: u64,
     pub project: Project,
     pub path: Option<PathBuf>,
     pub history: History,
@@ -116,12 +117,13 @@ impl Session {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let history = History::new(&project);
-        Self { id, project, path, history }
+        Self { id, revision: 0, project, path, history }
     }
 
     /// Stable across edits and saves so an asynchronous tool can check that
     /// the project it started in is still open.
     pub fn id(&self) -> u64 { self.id }
+    pub fn revision(&self) -> u64 { self.revision }
 
     pub fn open(path: PathBuf) -> Result<Self, String> {
         let text = std::fs::read_to_string(&path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
@@ -155,6 +157,7 @@ impl Session {
             Edit::Undo | Edit::Redo => {
                 let Some(project) = self.history.undo(matches!(edit, Edit::Redo)) else { return Ok(false) };
                 self.project = project;
+                self.revision += 1;
                 return Ok(true);
             }
             Edit::Times { item, start, end, track_delta } => {
@@ -325,6 +328,7 @@ impl Session {
             }
         }
         self.project.assign_media_colors();
+        self.revision += 1;
         self.history.changed(&self.project, false);
         let _ = self.history.sync(false);
         Ok(true)
@@ -363,6 +367,7 @@ impl Session {
     pub fn adopt(&mut self, project: Project) {
         self.project = project;
         self.project.assign_media_colors();
+        self.revision += 1;
         self.history.changed(&self.project, false);
         let _ = self.history.sync(false);
     }

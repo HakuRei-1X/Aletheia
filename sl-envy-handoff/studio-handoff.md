@@ -1,5 +1,18 @@
 # Sl-Envy Studio handoff
 
+## Studio 0.9.24 · 2026-12-12
+
+Classic and Studio now use the same Céline feature catalog. Studio opens
+and highlights available controls, answers clip questions from the project,
+and shows individual Review checks with preview links. The chat, composer
+and active turn stay together when moving between the main and separate
+windows. Draft IDs are tied to the project session and revision.
+
+The integrated suites passed 188 Classic/engine tests, 19 Studio tests
+and five UI tests. The 0.9.23 desktop app also ran the installed local
+Céline model and returned a reply and a draft. The Windows smoke test for
+the new Céline interface follows the 0.9.24 release build.
+
 ## Studio 0.9.23 · 2026-12-12
 
 Preferences now exposes the shared Classic interface, motion, start page,
