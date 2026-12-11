@@ -3,6 +3,8 @@
 //! master frames for display. Eligible seeks skip rendering discarded frames.
 use crate::{media::background_ffmpeg, model::Project, render};
 use eframe::egui::ColorImage;
+#[cfg(windows)]
+use eframe::egui::Color32;
 use std::{borrow::Cow, collections::VecDeque, io::{Read,Seek,SeekFrom}, path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Stdio}, sync::{atomic::{AtomicU64,Ordering},
     mpsc::{self,Receiver}, Arc,Mutex,Condvar}, thread, time::{Duration,Instant,SystemTime}};
@@ -117,23 +119,7 @@ pub(crate) fn direct_source(project: &Project) -> Option<&crate::model::Clip> {
 
 #[cfg(windows)]
 fn native_source(project: &Project, at: f64) -> Option<(&crate::model::Clip, f64)> {
-    // Timed captions and images do not affect the underlying frame outside their range.
-    let visible = |start: f64, end: f64| start - 0.02 <= at && at < end + 0.02;
-    if !project.show_video || project.motion_blur || !project.slows.is_empty()
-        || (project.show_images && project.images.iter().any(|image| visible(image.start,image.end)))
-        || (project.show_lyrics && project.lyrics.iter().any(|line| visible(line.start,line.end)))
-        || preview_adjustments(project).any(|adjustment| adjustment.filter_range()
-            .is_some_and(|(start, end)| {
-                // The graph rounds bounds to milliseconds and may display the next FPS tick.
-                start - 0.0005 <= at + 1.0 / project.fps.max(1.0) && at <= end + 0.0005
-            }))
-        || project.cinema_layers().any(|bars| bars.range(project.duration()).is_some_and(|(a,b)| visible(a,b)))
-        || !project.video_effects.filters(project.export_width, project.export_height).is_empty()
-    {
-        return None;
-    }
-    let (index, source_time) = project.clip_at(at)?;
-    let clip = &project.clips[index];
+    let (clip, source_time) = sl_envy_engine::preview::native_draft_source(project, at)?;
     native_fit(project, clip).then_some((clip,source_time))
 }
 
@@ -375,11 +361,11 @@ fn read_native_draft(platform: &crate::source_preview::MediaFoundation,
     let source = &mut reader.as_mut()?.2;
     let draft = source.as_mut()?;
     let nv12 = draft.uses_nv12();
-    let picture = if draft.supports_size(size) { draft.frame(at, size, &cancelled) } else { None };
-    if picture.is_some() || !nv12 || cancelled() { return picture; }
+    let picture = if draft.supports_size(size) { draft.frame(at, size, &cancelled, Color32::from_rgb) } else { None };
+    if picture.is_some() || !nv12 || cancelled() { return picture.map(|pixels| ColorImage::new(size, pixels)); }
     // The actual sample can change format after opening, or a larger draft can be requested.
     *source = crate::source_preview::SourceReader::open(platform, path, dimensions).ok();
-    source.as_mut()?.frame(at, size, cancelled)
+    source.as_mut()?.frame(at, size, cancelled, Color32::from_rgb).map(|pixels| ColorImage::new(size, pixels))
 }
 
 fn adjustment_revision(project: &Project, key: &[u8]) -> Option<(Vec<u8>, Vec<crate::effects::Adjustment>)> {

@@ -34,6 +34,8 @@ pub mod text_presets;
 pub mod video_look;
 pub mod slow;
 pub mod speech;
+#[cfg(windows)]
+pub mod source_preview;
 pub mod srt;
 pub mod transcribe;
 pub mod storage;

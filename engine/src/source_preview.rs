@@ -1,4 +1,4 @@
-use eframe::egui::{Color32, ColorImage};
+//! Local Windows source decoding shared by both editing frontends.
 use std::{os::windows::ffi::OsStrExt, path::Path, ptr};
 use windows::{
     core::{Interface, GUID, HRESULT, PCWSTR, PROPVARIANT},
@@ -180,11 +180,19 @@ impl SourceReader {
         }
     }
 
-    pub fn frame(&mut self, seconds: f64, size: [usize; 2], cancelled: impl Fn() -> bool) -> Option<ColorImage> {
-        self.frame_with_time(seconds, size, cancelled).map(|(_, image)| image)
+    pub fn frame<P>(&mut self, seconds: f64, size: [usize; 2], cancelled: impl Fn() -> bool,
+                    rgb: impl Fn(u8, u8, u8) -> P) -> Option<Vec<P>> {
+        self.frame_with_time(seconds, size, cancelled, rgb).map(|(_, pixels)| pixels)
     }
 
-    fn frame_with_time(&mut self, seconds: f64, size: [usize; 2], cancelled: impl Fn() -> bool) -> Option<(i64, ColorImage)> {
+    pub fn timed_frame<P>(&mut self, seconds: f64, size: [usize; 2], cancelled: impl Fn() -> bool,
+                          rgb: impl Fn(u8, u8, u8) -> P) -> Option<(f64, Vec<P>)> {
+        self.frame_with_time(seconds, size, cancelled, rgb).map(|(stamp, pixels)| (stamp as f64 / TICKS, pixels))
+    }
+
+    fn frame_with_time<P>(&mut self, seconds: f64, size: [usize; 2], cancelled: impl Fn() -> bool,
+                          rgb: impl Fn(u8, u8, u8) -> P) -> Option<(i64, Vec<P>)> {
+        if !seconds.is_finite() || size.contains(&0) { return None; }
         let target = (seconds * TICKS).round() as i64;
         let can_read_forward = self.current.as_ref().is_some_and(|(stamp, _)| {
             target <= *stamp + (TICKS * 0.28) as i64
@@ -235,18 +243,18 @@ impl SourceReader {
             let (stamp, sample) = self.previous.as_ref()
                 .filter(|(prev, _)| (target - prev).abs() < (target - current.0).abs())
                 .unwrap_or(current);
-            Some((*stamp, self.pixels(sample, size)?))
+            Some((*stamp, self.pixels(sample, size, rgb)?))
         }
     }
 
-    unsafe fn pixels(&self, sample: &IMFSample, size: [usize; 2]) -> Option<ColorImage> {
+    unsafe fn pixels<P>(&self, sample: &IMFSample, size: [usize; 2], rgb: impl Fn(u8, u8, u8) -> P) -> Option<Vec<P>> {
         let buffer = sample.ConvertToContiguousBuffer().ok()?;
         if let Ok(buffer2d) = buffer.cast::<IMF2DBuffer2>() {
             let (mut first, mut stride, mut start, mut length) = (ptr::null_mut(), 0, ptr::null_mut(), 0);
             if buffer2d.Lock2DSize(MF2DBuffer_LockFlags_Read, &mut first, &mut stride, &mut start, &mut length).is_ok() {
                 let image = if first.is_null() || start.is_null() { None } else {
                     let base = first.addr().checked_sub(start.addr());
-                    base.and_then(|base| self.copy_pixels(std::slice::from_raw_parts(start, length as usize), base, stride, size))
+                    base.and_then(|base| self.copy_pixels(std::slice::from_raw_parts(start, length as usize), base, stride, size, rgb))
                 };
                 let _ = buffer2d.Unlock2D();
                 return image;
@@ -256,13 +264,14 @@ impl SourceReader {
         buffer.Lock(&mut bytes, None, Some(&mut length)).ok()?;
         let image = if bytes.is_null() { None } else {
             let base = if self.stride < 0 { (self.coded_height-1) * self.stride.unsigned_abs() as usize } else { 0 };
-            self.copy_pixels(std::slice::from_raw_parts(bytes, length as usize), base, self.stride, size)
+            self.copy_pixels(std::slice::from_raw_parts(bytes, length as usize), base, self.stride, size, rgb)
         };
         let _ = buffer.Unlock();
         image
     }
 
-    fn copy_pixels(&self, bytes: &[u8], base: usize, stride: i32, [width, height]: [usize; 2]) -> Option<ColorImage> {
+    fn copy_pixels<P>(&self, bytes: &[u8], base: usize, stride: i32, [width, height]: [usize; 2],
+                      rgb: impl Fn(u8, u8, u8) -> P) -> Option<Vec<P>> {
         let [source_w, source_h] = self.dimensions;
         if self.nv12 {
             if !self.supports_size([width, height]) { return None; }
@@ -284,10 +293,10 @@ impl SourceReader {
                     let u = i32::from(uv[0]) - 128;
                     let v = i32::from(uv[1]) - 128;
                     let channel = |chroma: i32| ((y + chroma + 128) >> 8).clamp(0, 255) as u8;
-                    pixels.push(Color32::from_rgb(channel(459 * v), channel(-55 * u - 136 * v), channel(541 * u)));
+                    pixels.push(rgb(channel(459 * v), channel(-55 * u - 136 * v), channel(541 * u)));
                 }
             }
-            return Some(ColorImage::new([width, height], pixels));
+            return Some(pixels);
         }
         let row_at = |row: usize| {
             let offset = base.checked_add_signed((self.offset[1] + row) as isize * stride as isize)?
@@ -297,9 +306,9 @@ impl SourceReader {
         let mut pixels = Vec::with_capacity(width * height);
         if [width, height] == self.dimensions {
             for y in 0..height {
-                pixels.extend(row_at(y)?.chunks_exact(4).map(|p| Color32::from_rgb(p[2], p[1], p[0])));
+                pixels.extend(row_at(y)?.chunks_exact(4).map(|p| rgb(p[2], p[1], p[0])));
             }
-            return Some(ColorImage::new([width, height], pixels));
+            return Some(pixels);
         }
         if width.checked_mul(2) == Some(source_w) && height.checked_mul(2) == Some(source_h) {
             for y in 0..height {
@@ -308,10 +317,10 @@ impl SourceReader {
                 for (top, bottom) in top.chunks_exact(8).zip(bottom.chunks_exact(8)) {
                     let avg = |c: usize| ((u16::from(top[c]) + u16::from(top[c + 4])
                         + u16::from(bottom[c]) + u16::from(bottom[c + 4]) + 2) / 4) as u8;
-                    pixels.push(Color32::from_rgb(avg(2), avg(1), avg(0)));
+                    pixels.push(rgb(avg(2), avg(1), avg(0)));
                 }
             }
-            return Some(ColorImage::new([width, height], pixels));
+            return Some(pixels);
         }
         let axis = |target: usize, source: usize, dest: usize| {
             let position = ((target as f32 + 0.5) * source as f32 / dest as f32 - 0.5)
@@ -329,10 +338,10 @@ impl SourceReader {
                     let b = f32::from(bottom[left * 4 + channel]) * (1.0 - u) + f32::from(bottom[right * 4 + channel]) * u;
                     (a * (1.0 - v) + b * v).round() as u8
                 };
-                pixels.push(Color32::from_rgb(sample(2), sample(1), sample(0)));
+                pixels.push(rgb(sample(2), sample(1), sample(0)));
             }
         }
-        Some(ColorImage::new([width, height], pixels))
+        Some(pixels)
     }
 }
 
@@ -340,6 +349,8 @@ impl SourceReader {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    fn rgb(r: u8, g: u8, b: u8) -> [u8; 3] { [r, g, b] }
 
     #[test]
     #[ignore = "requires a hardware-decodable SDR file in SL_ENVY_PLAYBACK_SAMPLE"]
@@ -353,7 +364,7 @@ mod tests {
         let mut draft = SourceReader::open_draft(&platform, path, size, half).unwrap();
         println!("native half-size NV12 negotiated: {}", draft.uses_nv12());
         if !draft.uses_nv12() {
-            assert_eq!(draft.frame(0.0, half, || false).unwrap().size, half);
+            assert_eq!(draft.frame(0.0, half, || false, rgb).unwrap().len(), half[0] * half[1]);
             return;
         }
         for fraction in [0.0, 0.16, 0.63, 0.91] {
@@ -374,15 +385,14 @@ mod tests {
                 .collect();
             let (nearest, &source_time) = times.iter().enumerate()
                 .min_by(|(_, a), (_, b)| (**a - at).abs().total_cmp(&(**b - at).abs())).unwrap();
-            let (stamp, actual) = draft.frame_with_time(at, half, || false).unwrap();
+            let (stamp, actual) = draft.frame_with_time(at, half, || false, rgb).unwrap();
             assert!((stamp as f64 / TICKS - source_time).abs() < 0.0001,
                 "native chose {:.6}s for {at:.6}s, nearest source PTS is {source_time:.6}s",
                 stamp as f64 / TICKS);
-            assert_eq!(actual.size, half);
+            assert_eq!(actual.len(), half[0] * half[1]);
             let frame_bytes = half[0] * half[1] * 3;
             let expected = &result.stdout[nearest * frame_bytes..(nearest + 1) * frame_bytes];
-            let squared_error: u64 = expected.iter().copied().zip(actual.pixels.iter()
-                .flat_map(|pixel| pixel.to_array().into_iter().take(3)))
+            let squared_error: u64 = expected.iter().copied().zip(actual.into_iter().flatten())
                 .map(|(a, b)| (i32::from(a) - i32::from(b)).pow(2) as u64).sum();
             let mse = squared_error as f64 / (half[0] * half[1] * 3) as f64;
             let psnr = 10.0 * (255.0_f64.powi(2) / mse).log10();
@@ -400,8 +410,8 @@ mod tests {
             .expect("could not open source with Media Foundation");
         for fraction in [0.0, 0.73, 0.731, 0.725, 0.60, 0.11] {
             let seek = Instant::now();
-            let frame = reader.frame(clip.duration()*fraction, [960,540], || false).unwrap();
-            assert!(frame.pixels.iter().any(|pixel| pixel.r() > 40 || pixel.g() > 40 || pixel.b() > 40));
+            let frame = reader.frame(clip.duration()*fraction, [960,540], || false, rgb).unwrap();
+            assert!(frame.iter().flatten().any(|&channel| channel > 40));
             println!("source frame at {fraction:.3}: {:.1?}, total {:.1?}",seek.elapsed(),began.elapsed());
         }
     }

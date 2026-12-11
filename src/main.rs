@@ -19,7 +19,7 @@ mod effects;
 mod player;
 mod preview_proxy;
 #[cfg(windows)]
-mod source_preview;
+use sl_envy_engine::source_preview;
 mod program_monitor;
 #[cfg(windows)]
 mod startup;

@@ -1,7 +1,7 @@
 //! Still preview frames as JPEG, for front ends that draw pictures in a web
 //! view rather than uploading textures. The frame goes through the same
 //! preview graph as the egui viewer, so captions and effects match export.
-use crate::{media, model::Project, render};
+use crate::{media, model::{Clip, Project}, render};
 use std::{
     collections::HashMap,
     io::{BufReader, Read},
@@ -13,6 +13,32 @@ use std::{
 
 /// JPEG quality on FFmpeg's 2 (best) to 31 scale.
 const QUALITY: &str = "2";
+
+/// The decoded source can stand in for a draft only where the render graph
+/// would show that source without compositing or picture effects.
+pub fn native_draft_source(project: &Project, at: f64) -> Option<(&Clip, f64)> {
+    let duration = project.duration();
+    if !at.is_finite() || at < 0.0 || at >= duration { return None; }
+    let visible = |start: f64, end: f64| start - 0.02 <= at && at < end + 0.02;
+    let output = (project.export_width, project.export_height);
+    if !project.show_video || project.motion_blur || !project.slows.is_empty()
+        || (project.show_images && project.images.iter().any(|image| visible(image.start, image.end)))
+        || (project.show_lyrics && project.lyrics.iter().any(|line| visible(line.start, line.end)))
+        || (project.show_adjustments && project.adjustments.iter().any(|layer| {
+            layer.filter_range().is_some_and(|(start, end)| {
+                // The graph rounds bounds to milliseconds and can display the next FPS tick.
+                start - 0.0005 <= at + 1.0 / project.fps.max(1.0) && at <= end + 0.0005
+                    && !layer.filters(output.0, output.1).is_empty()
+            })
+        }))
+        || project.cinema_layers().any(|bars| bars.range(duration).is_some_and(|(a, b)| visible(a, b)))
+        || !project.video_effects.filters(output.0, output.1).is_empty()
+    { return None; }
+    let (index, source_time) = project.clip_at(at)?;
+    let clip = &project.clips[index];
+    (clip.chroma_key.is_none() && clip.fade_in <= 0.01 && clip.fade_out <= 0.01
+        && clip.width > 0 && clip.height > 0 && source_time.is_finite()).then_some((clip, source_time))
+}
 
 /// Renders the picture at `at` seconds as a JPEG of about `width`×`height`.
 /// A spot with no video (a gap between clips, past the last cut) is black,
@@ -177,6 +203,29 @@ fn even(v: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_draft_routes_only_uncomposited_source_times() {
+        let mut project: Project = serde_json::from_value(serde_json::json!({
+            "fps":24, "export_width":320, "export_height":180,
+            "clips":[{"path":"video.mp4", "name":"Video", "source_start":1.0, "source_end":7.0,
+                "timeline_start":0.5, "speed":2.0, "fps":24.0, "width":640, "height":360, "has_audio":false}],
+            "lyrics":[{"text":"Caption", "start":2.0, "end":3.0}],
+            "images":[{"path":"overlay.png", "start":3.0, "end":3.4}]
+        })).unwrap();
+        assert!(native_draft_source(&project, 0.25).is_none());
+        assert_eq!(native_draft_source(&project, 1.0).unwrap().1, 2.0);
+        assert!(native_draft_source(&project, 2.5).is_none());
+        assert!(native_draft_source(&project, 3.25).is_none());
+        project.show_lyrics = false;
+        project.show_images = false;
+        assert!(native_draft_source(&project, 2.5).is_some());
+        project.video_effects.gamma = 125.0;
+        assert!(native_draft_source(&project, 1.0).is_none());
+        project.video_effects.gamma = 100.0;
+        project.clips[0].chroma_key = Some(Default::default());
+        assert!(native_draft_source(&project, 1.0).is_none());
+    }
 
     #[test]
     #[ignore = "requires FFmpeg with libass"]
