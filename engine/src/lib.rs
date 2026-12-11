@@ -12,6 +12,7 @@ pub mod encoding;
 pub mod export;
 pub mod feature_help;
 pub mod fonts;
+pub mod gameplay_matte;
 pub mod import;
 pub mod inspect;
 pub mod items;

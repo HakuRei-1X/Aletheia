@@ -88,6 +88,7 @@ pub enum Edit {
     ChromaNumber { index: usize, field: ChromaField, value: f64 },
     ChromaToggle { index: usize, field: ChromaSwitch, enabled: bool },
     ChromaAutotune { index: usize },
+    GameplayMaskRemove { index: usize },
     MaskBounds { index: usize, end: bool, bounds: [f64; 4] },
     MaskOutline { index: usize, points: Vec<[f64; 2]> },
     MaskRectangle { index: usize },
@@ -349,6 +350,7 @@ pub fn apply(project: &mut Project, edit: Edit) -> Result<bool, String> {
             changed | set(&mut key.tolerance, 0.22) | set(&mut key.softness, 0.10)
                 | set(&mut key.spill, 0.6) | set(&mut key.choke, 1.0) | set(&mut key.feather, 1.2)
         }
+        GameplayMaskRemove { index } => chroma(project, index)?.ai.take().is_some(),
         MaskBounds { index, end, bounds } => {
             let bounds = checked_bounds(bounds)?;
             let mask = mask(chroma(project, index)?)?;

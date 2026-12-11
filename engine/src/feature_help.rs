@@ -151,6 +151,7 @@ pub const FEATURES: &[Feature] = &[
     f("Timed adjustments", "Look", "adjustment layer timed effect", "Effects for part of the timeline.", Open(I::VideoFx, "Timed adjustments")),
     f("Motion blur", "Look", "motion blur shutter", "Shared-renderer motion blur.", Open(I::VideoFx, "Motion blur")),
     f("Chroma key", "Look", "green screen chroma key keyer remove background", "Removes a green or blue screen. Pick the key color, then refine with Choke and Feather.", Open(I::VideoFx, "Chroma Key")),
+    f("Gameplay mask", "Look", "gameplay mask foreground analysis moving character first person hands", "Select a gameplay clip in the key and matte controls, then analyze its foreground on this PC.", Open(I::VideoFx, "Chroma Key")),
     f("Image overlays", "Look", "overlay image logo keyframes", "Position, size, fade and keyframes for images.", Open(I::Image, "Image keyframes")),
     f("Cinematic bars settings", "Look", "letterbox bars settings", "Bar height and enter/exit animation.", Open(I::Image, "Cinematic bars")),
     // Deliver
@@ -451,7 +452,7 @@ mod tests {
 
     #[test]
     fn every_classic_feature_keeps_its_exact_name_and_discovery() {
-        assert_eq!(FEATURES.len(), 118);
+        assert_eq!(FEATURES.len(), 119);
         for feature in FEATURES {
             assert_eq!(find(&format!("How do I use {}?", feature.name)).unwrap().name, feature.name);
         }
@@ -461,6 +462,7 @@ mod tests {
     fn guidance_resolves_aliases_to_current_studio_controls() {
         for (prompt, wanted, page, section, group, control) in [
             ("Show me where the green screen keyer is", "Chroma key", Some(Page::Look), Some("Overlays & key"), None, "Chroma key & matte"),
+            ("Show me where the gameplay mask is", "Gameplay mask", Some(Page::Look), Some("Overlays & key"), None, "Chroma key & matte"),
             ("Where can I find the glow edges?", "Neon edges", Some(Page::Look), Some("Picture"), Some("Neon edges"), "Neon edges"),
             ("How do I find the render queue?", "Render queue", Some(Page::Deliver), None, None, "Render queue"),
             ("Show me where to change the arrow-key step", "Arrow-key step", None, Some("Playback"), None, "Arrow-key step"),
