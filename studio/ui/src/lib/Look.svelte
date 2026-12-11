@@ -1,19 +1,22 @@
 <script lang="ts">
   // The Look page: caption style and the picture's color for the whole
   // video. Each change is one undoable edit and shows in the viewer.
-  import { look, type Edit, type Inspection, type ItemId, type ProjectView } from './api';
+  import { look, type Edit, type GameplayActivity, type GameplaySubject, type Inspection, type ItemId, type ProjectView } from './api';
   import MotionLookPanel from './MotionLookPanel.svelte';
   import TextLookPanel from './TextLookPanel.svelte';
   import VideoLookPanel from './VideoLookPanel.svelte';
   import Properties from './Properties.svelte';
 
-  let { project, selected, playhead, onedit, onselect, onimport }: {
+  let { project, selected, playhead, onedit, onselect, onimport, gameplayMask, ongameplay, oncancelgameplay }: {
     project: ProjectView;
     selected: ItemId | null;
     playhead: number;
     onedit: (edit: Edit) => void;
     onselect: (item: ItemId | null) => void;
     onimport: () => void;
+    gameplayMask: GameplayActivity | null;
+    ongameplay: (clip: number, subject: GameplaySubject, fullRate: boolean) => void;
+    oncancelgameplay: () => void;
   } = $props();
   const pages = ['Overview', 'Text', 'Picture', 'Overlays & key'] as const;
   let tab = $state<typeof pages[number]>('Overview');
@@ -71,7 +74,7 @@
     {:else if tab === 'Picture'}
       <VideoLookPanel {project} {selected} {playhead} {onedit} {onselect} />
     {:else}
-      <MotionLookPanel {project} {selected} {playhead} {onedit} {onselect} {onimport} />
+      <MotionLookPanel {project} {selected} {playhead} {onedit} {onselect} {onimport} {gameplayMask} {ongameplay} {oncancelgameplay} />
     {/if}
   </div>
 </section>

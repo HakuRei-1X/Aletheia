@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
-  import { inTauri, inspect, type Edit, type Inspection, type ItemId, type ProjectView, type Property } from './api';
+  import { inTauri, inspect, type Edit, type GameplayActivity, type GameplaySubject, type Inspection, type ItemId, type ProjectView, type Property } from './api';
   import Properties from './Properties.svelte';
 
   type Point = [number, number];
@@ -15,6 +15,7 @@
   interface Key {
     color: [number, number, number]; use_color: boolean; lyric_depth_only: boolean; algorithm: number;
     tolerance: number; softness: number; spill: number; choke: number; feather: number;
+    ai: { fps: number; source_start: number; source_end: number } | null;
     mask: { start: Bounds; end: Bounds | null; feather: number; outline: Point[] } | null;
   }
   interface View {
@@ -24,9 +25,12 @@
     clip: { index: number; start: number; end: number; key: Key | null } | null;
   }
 
-  let { project, selected, playhead, onedit, onselect, onimport }: {
+  let { project, selected, playhead, onedit, onselect, onimport, gameplayMask, ongameplay, oncancelgameplay }: {
     project: ProjectView; selected: ItemId | null; playhead: number;
     onedit: (edit: Edit) => void | Promise<void>; onselect: (item: ItemId | null) => void; onimport?: () => void;
+    gameplayMask: GameplayActivity | null;
+    ongameplay: (clip: number, subject: GameplaySubject, fullRate: boolean) => void;
+    oncancelgameplay: () => void;
   } = $props();
 
   let shown = $state<View | null>(null);
@@ -34,6 +38,7 @@
   let loadError = $state('');
   let loading = $state(true);
   let selectedKey = $state<number | null>(null);
+  let fullRate = $state(false);
   const image = $derived(selected?.kind === 'image' && selected.index === shown?.image?.index ? shown.image : null);
   const cinema = $derived(selected?.kind === 'cinema' && selected.index === shown?.cinema?.index ? shown.cinema : null);
   const clip = $derived(selected?.kind === 'clip' && selected.index === shown?.clip?.index ? shown.clip : null);
@@ -368,6 +373,25 @@
         {#each shown.clips as option (option.index)}<option value={option.index}>{option.name}</option>{/each}
       </select>
     </label>
+    {#if gameplayMask}
+      <div class="actions" aria-label="Foreground analysis">
+        <progress aria-label="Foreground analysis progress" max={gameplayMask.progress?.frames ?? 1}
+          value={gameplayMask.progress?.analyzed}></progress>
+        <button class="ib" disabled={gameplayMask.cancelRequested} onclick={oncancelgameplay}>{gameplayMask.cancelRequested ? 'Canceling…' : 'Cancel analysis'}</button>
+      </div>
+    {:else if clip}
+      <label class="check"><input type="checkbox" bind:checked={fullRate} />Analyze every frame (up to 60 fps)</label>
+      <div class="actions" aria-label="Gameplay mask">
+        <button class="ib" onclick={() => ongameplay(clip!.index, 'character', fullRate)}>Detect moving character</button>
+        <button class="ib" onclick={() => ongameplay(clip!.index, 'first_person', fullRate)}>Detect weapon and hands</button>
+      </div>
+      {#if key?.ai}
+        <div class="actions">
+          <span class="hint">Saved mask · {key.ai.fps.toFixed(1)} fps · {key.ai.source_start.toFixed(2)}–{key.ai.source_end.toFixed(2)} s</span>
+          <button class="ib" onclick={() => motion('gameplay_mask_remove', {index: clip!.index})}>Remove AI mask</button>
+        </div>
+      {/if}
+    {/if}
     {#if clip}
       <label class="check">
         <input type="checkbox" checked={!!key} onchange={(event) => { chooseTool(null); return motion('chroma_enable', { index: clip!.index, enabled: event.currentTarget.checked }); }} />
@@ -480,6 +504,7 @@
   .field input[type=color] { width: 40px; height: 24px; border: 1px solid var(--hair); border-radius: 5px; background: #19191c; }
   .check input { accent-color: var(--wine); }
   .actions { flex-wrap: wrap; }
+  progress { width: 120px; accent-color: var(--rose); }
   details > button { margin-top: 8px; }
   .frame { position: relative; width: min(100%, 340px); margin: 8px auto; background: #141416; }
   .frame:not(.ready) canvas { visibility: hidden; }

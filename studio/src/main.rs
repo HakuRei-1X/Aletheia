@@ -6,6 +6,7 @@ mod deliver;
 mod drafts;
 mod edit;
 mod frames;
+mod gameplay;
 mod library;
 mod stream;
 mod native;
@@ -33,6 +34,7 @@ struct App {
     deliver: deliver::Deliver,
     stream: stream::Stream,
     captions: speech::Job,
+    gameplay_mask: gameplay::Job,
     lyrics_draft: Mutex<Option<speech::Draft>>,
 }
 
@@ -59,6 +61,7 @@ fn refresh_project(app: &App, session: &Session) {
 fn replace_session(app: &App, session: Session) -> Update {
     let mut current = app.session.lock().unwrap();
     app.captions.cancel();
+    app.gameplay_mask.cancel();
     *app.lyrics_draft.lock().unwrap() = None;
     app.drafts.lock().unwrap().clear();
     let opened = update(&session);
@@ -699,6 +702,7 @@ fn main() {
                 drafts: Mutex::new(drafts::Drafts::default()),
                 deliver: deliver::Deliver::default(),
                 captions: speech::Job::default(),
+                gameplay_mask: gameplay::Job::default(),
                 lyrics_draft: Mutex::default(),
             });
             // Autosave: drafts go to the shared Recovery folder on Classic's interval.
@@ -734,7 +738,7 @@ fn main() {
                 _ => responder.respond(missing()),
             }
         })
-        .invoke_handler(tauri::generate_handler![preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, import_paths, recent_projects, autosaves, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, inspect, waveform, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, save, play, pause, set_preview_muted])
+        .invoke_handler(tauri::generate_handler![preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, import_paths, recent_projects, autosaves, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, inspect, waveform, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted])
         .run(tauri::generate_context!())
         .expect("Sl-Envy Studio could not start");
 }

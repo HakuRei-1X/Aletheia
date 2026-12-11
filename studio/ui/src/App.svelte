@@ -25,6 +25,7 @@
   import { editorConversation } from './lib/celineConversation';
   import { findStudioControl, highlightStudioControl, waitForStudioControl } from './lib/spotlight';
   import { applyLyricsDraft, detectBeats, generateCaptions, cancelCaptions, preferences, setPreferences, setPreviewMuted, toggleFullscreen, type Prefs } from './lib/api';
+  import { cancelGameplayMask, gameplayMaskProgress, generateGameplayMask, type GameplayActivity, type GameplaySubject } from './lib/api';
   import { parseTimecode, timecode } from './lib/time';
   import type { Point } from './lib/captionPose';
   import type { CelineReviewTarget, CelineSpotlight } from './lib/api';
@@ -199,6 +200,51 @@
   }
   const findBeats = () => job('Finding beats', detectBeats, (u) => `Found ${u.project.beats.length} beats`);
   const makeCaptions = () => job('Generating captions', generateCaptions, (u) => `Made ${u.project.lyrics.length} captions. Ctrl+Z to undo.`);
+  let gameplayMask = $state<GameplayActivity | null>(null);
+  let gameplayToken = 0;
+
+  async function analyzeGameplay(clip: number, subject: GameplaySubject, fullRate: boolean) {
+    if (gameplayMask || !current) return;
+    const session = current.session_id;
+    const token = ++gameplayToken;
+    gameplayMask = { token, progress: null, cancelRequested: false };
+    let timer: ReturnType<typeof setInterval> | undefined;
+    try {
+      await stop();
+      if (current?.session_id !== session || gameplayMask.cancelRequested) return;
+      const analysis = generateGameplayMask(clip, subject, fullRate);
+      let polling = false;
+      timer = setInterval(async () => {
+        if (polling) return;
+        polling = true;
+        try {
+          const progress = await gameplayMaskProgress();
+          if (gameplayMask?.token !== token || !progress) return;
+          gameplayMask.progress = progress;
+          if (gameplayMask.cancelRequested && !progress.cancelled) await cancelGameplayMask();
+        } catch { /* The final analysis response reports errors. */ }
+        finally { polling = false; }
+      }, 200);
+      const next = await analysis;
+      if (current?.session_id !== session) return;
+      if (!next) { say('Foreground analysis canceled.'); return; }
+      await stop();
+      if (current?.session_id !== session) return;
+      if (current.revision <= next.revision) { current = next; refresh++; }
+      say('Gameplay mask applied. Use View matte to inspect the edges.');
+    } catch (error) {
+      if (current?.session_id === session) say(String(error));
+    } finally {
+      clearInterval(timer);
+      gameplayMask = null;
+    }
+  }
+
+  function stopGameplay() {
+    if (!gameplayMask) return;
+    gameplayMask.cancelRequested = true;
+    void cancelGameplayMask().catch((error) => say(String(error)));
+  }
   const fullscreen = () => toggleFullscreen().catch((e) => say(String(e)));
   let refresh = $state(0);
   const pages = ['Media', 'Edit', 'Audio', 'Lyrics', 'Look', 'Deliver'] as const;
@@ -554,6 +600,7 @@
     { name: 'Inspector', detail: 'Settings for the selected item', keys: 'I', run: () => (side = 'inspector') },
     { name: 'Generate captions', detail: 'Transcribe the song with Whisper', enabled: !!project && !busy, run: makeCaptions },
     ...(busy === 'Generating captions' ? [{ name: 'Stop generating captions', detail: 'Cancel Whisper', run: () => cancelCaptions() }] : []),
+    ...(gameplayMask ? [{ name: 'Cancel foreground analysis', detail: 'Stop generating the gameplay mask', run: stopGameplay }] : []),
     { name: 'Detect beats', detail: 'Find the beats of the song', enabled: !!project && !busy, run: findBeats },
     { name: 'Cut on beats', detail: 'Split the video on every beat from the playhead', enabled: !!project?.beats.length, run: () => change({ op: 'tool', name: 'cut_beats', at: playhead, value: 1 }) },
     { name: 'Snap cuts to beats', detail: 'Move each cut onto the nearest beat', enabled: !!project?.beats.length, run: () => change({ op: 'tool', name: 'snap_cuts' }) },
@@ -585,7 +632,7 @@
     <button class="ib" aria-label="Redo" title="Redo (Ctrl+Y)" onclick={() => change({ op: 'redo' })} disabled={!current?.can_redo}>↷</button>
     <span class="status" data-tauri-drag-region>{current?.status ?? ''}</span>
     <div class="title" data-tauri-drag-region>{project?.name ?? 'Sl-Envy Studio'}</div>
-    <span class="badge" title="Sl-Envy Studio">Studio 0.9.26</span>
+    <span class="badge" title="Sl-Envy Studio">Studio 0.9.27</span>
     <button class="ib" title="Search actions (Ctrl+K)" onclick={() => (searching = true)}>Search</button>
     <button class="ib" class:on={side === 'inspector'} aria-pressed={side === 'inspector'} title="Inspector (I)" onclick={() => showSide('inspector')}>Inspector</button>
     <button class="celine-toggle" class:on={side === 'celine'} onclick={() => showSide('celine')} aria-pressed={side === 'celine'}>
@@ -617,7 +664,8 @@
     <Lyrics bind:this={lyricsPanel} {project} bind:playhead bind:selected onedit={async (edit) => { await change(edit); }} onaudition={audition}
       onprefs={() => (prefsOpen = true)} onapply={applyTranscript} />
     {:else if page === 'Look' && project}
-    <Look bind:this={lookPanel} {project} {selected} {playhead} onedit={change} onselect={(item) => (selected = item)} onimport={() => addMedia()} />
+    <Look bind:this={lookPanel} {project} {selected} {playhead} onedit={change} onselect={(item) => (selected = item)} onimport={() => addMedia()}
+      {gameplayMask} ongameplay={analyzeGameplay} oncancelgameplay={stopGameplay} />
     {:else if page === 'Deliver' && project}
     <Deliver {project} onedit={async (edit) => { await change(edit); }} onsrt={() => srt(true)}
       hardware={prefs?.hardware_export ?? true} onhardware={setHardwareExport} />

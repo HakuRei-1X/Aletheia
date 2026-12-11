@@ -837,6 +837,17 @@ export async function discardLyricsDraft(id: number) {
   if (inTauri) await invoke('discard_lyrics_draft', { id });
 }
 export async function cancelCaptions() { if (inTauri) await invoke('cancel_captions'); }
+
+export type GameplaySubject = 'character' | 'first_person';
+export interface GameplayProgress { frames: number; analyzed: number; cancelled: boolean }
+export interface GameplayActivity { token: number; progress: GameplayProgress | null; cancelRequested: boolean }
+
+export function generateGameplayMask(clip: number, subject: GameplaySubject, fullRate: boolean) {
+  return invoke<Update | null>('generate_gameplay_mask', { clip, subject, fullRate });
+}
+
+export function gameplayMaskProgress() { return invoke<GameplayProgress | null>('gameplay_mask_progress'); }
+export function cancelGameplayMask() { return invoke<void>('cancel_gameplay_mask'); }
 export async function detectBeats(): Promise<Update> {
   if (!inTauri) throw new Error('Beat detection runs in the desktop app.');
   return invoke('detect_beats');
