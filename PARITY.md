@@ -32,7 +32,7 @@ Studio: [shell](studio/ui/src/App.svelte), [File menu](studio/ui/src/lib/FileMen
 | Playback menu actions | Done | Transport, shortcuts and search offer playback and navigation. |
 | Workspace tabs and guided Back/Next navigation | Partial | Media, Edit, Audio, Lyrics, Look and Deliver exist. Guided/narrow-window navigation is outstanding. |
 | Help menu, keyboard reference and version | Done | Version badge, `?` shortcut reference, and action-search entry. |
-| Ctrl+K action search, keyboard results and selection | Partial | Search and keyboard results exist. Fit and shortcut reference entries are absent. |
+| Ctrl+K action search, keyboard results and selection | Done | Includes Fit timeline and the shortcut reference. The Windows smoke test opened search, filtered to Fit and ran it with Enter. |
 | Startup and app/preview fullscreen | Partial | Startup orb and window fullscreen are wired. Isolated viewer fullscreen is outstanding. |
 
 ## Media, viewer and timeline
@@ -49,17 +49,17 @@ Studio: [Library](studio/ui/src/lib/Library.svelte), [Viewer](studio/ui/src/lib/
 | Import video, audio and images via picker and drop | Done | Import picker, app and timeline drops, shared media importer. |
 | Media pool filters, selection, drag to timeline and replace-or-add prompt | Partial | Media cards and drag work. Filters, explicit selection and replace choice are absent. |
 | Medal detection, folder choice, bookmarks, filename/game filter, preview, multi-import | Done | Library page and commands. |
-| Medal duration filters and cached duration badges | Missing | Studio list filters by filename and game. |
+| Medal duration filters and cached duration badges | Done | Studio uses Classic's duration buckets and caches probed lengths by path and file fingerprint. Windows verified filtering and badges with 5 s and 35 s clips. |
 | Play/pause, frame stepping, scrub, start/end and one-second jump | Done | Viewer and shell transport. |
-| Type a timecode, set preview volume/mute and preview scale | Partial | Viewer mute and Lite render scaling are wired. Typed timecode and dedicated preview volume/zoom remain. |
-| Click a caption, context-edit it, drag/reset caption placement | Missing | Viewer draws the caption and timeline opens the Inspector. |
+| Type a timecode, set preview volume/mute and preview scale | Partial | Typed timecode, viewer mute and Lite render scaling are wired. Dedicated preview volume and zoom remain. |
+| Click a caption, context-edit it, drag/reset caption placement | Done | Windows verified click-to-edit, right-click editing, dragging, reset and undo/redo. Placement uses Classic's inherited look scope. |
 | Timeline seek, clip/item move, trim edges and blade | Done | Timeline pointer handlers and shared edit and drag commands. |
 | Clip cut, join, duplicate, copy/paste, delete, layer raise/lower | Partial | Cut, join and delete are available. Duplicate, copy/paste and explicit layer raise/lower are absent. |
 | Clip/source properties: speed, source range, timeline position, audio mute | Partial | Speed and mute are editable in the Inspector, source range is read-only there, and position and trim are edited on the timeline. |
 | Duration/speed ramps, velocity ramp, local slow motion and frame blending | Partial | Existing timed slow ranges display on the effects lane. Classic creation and detailed editing controls are outstanding. |
 | Gap hover/seek, double-click and close gaps | Partial | Empty-space seeking and Close gaps tool exist. Classic's gap-specific double-click action is absent. |
 | Waveform, video filmstrip and visual fade handles | Partial | Waveforms and thumbnails are present. Per-item fades are numeric; validate filmstrip sampling and add Classic fade gestures. |
-| Ruler, overview, zoom/fit and follow | Partial | Timeline ruler and scrolling/zoom exist. Verify follow behavior and add Classic overview and zoom/fit shortcuts. |
+| Ruler, overview, zoom/fit and follow | Partial | Ruler, scrolling, zoom and fit shortcuts are wired. Classic's overview and a dedicated follow control remain. |
 | Snap edges/playhead, bypass, beats | Done | Timeline snap, Alt bypass, beat markers and snap-to-beat. |
 | Detect beats, cut on 1/2/4 beats and snap existing cuts | Done | Tools and shared project edits. Windows worker smoke test is outstanding. |
 | Show tracks, mute video/audio, lock lyrics, mix game audio | Done | Tools checkboxes and shared project flags. |
@@ -105,7 +105,7 @@ Studio: [Lyrics](studio/ui/src/lib/Lyrics.svelte), [Look](studio/ui/src/lib/Look
 | Outline, shadow, neon glow, panel/background, shading and foreground depth | Done | Text sections edit the shared style and foreground settings. |
 | Built-in caption presets, scopes, saved/imported looks, assign/mix looks | Done | Look shares Classic's preset catalog and scopes. Lyrics can assign and cycle looks across selected lines. |
 | Per-line style and overrides, timed lyric styles | Done | The Text panel edits the selected line's look and overrides, and can reset them. |
-| Caption animation, lyric keyframes and canvas placement | Partial | Text panel has motion settings and keyframes. Dragging captions on the viewer remains outstanding. |
+| Caption animation, lyric keyframes and canvas placement | Done | Text panel has motion settings and keyframes. Viewer hit targets follow motion and support placement for captions without moving animation or keyframes, as in Classic. |
 | Stackable text effects and presets | Done | Text panel authors effects stored by the shared renderer. Fast rendering is tracked separately. |
 | Picture grade, transforms, film effects and grade presets | Done | Picture panel exposes Classic controls and named grade looks. |
 | Stylize, neon edges, impact presets, timed adjustments and motion blur | Done | Picture panel authors effects on the shared timeline and supports adding impacts on the beat. |
@@ -180,9 +180,9 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | Comma/period and Home/End | Done | Frame step and timeline bounds. |
 | Left/Right and Shift+Left/Right | Done | Unmodified arrows use the shared seek step. Shift uses one second. |
 | S | Done | Split at playhead. |
-| Alt+P, F11, Esc | Partial | Viewer focus, fullscreen and selected dismissals exist. Compare Esc in viewer fullscreen and lyric selection. |
+| Alt+P, F11, Esc | Partial | Windows verified Alt+P focus from Media and leaving focus with Esc. Compare fullscreen and lyric dismissal behavior. |
 | Ctrl+A and Delete in Lyrics | Done | Select visible cues and delete selected cues, including keyboard routes. |
-| +, -, 0 and ? | Partial | Keyboard reference opens with `?`. Classic zoom and fit keys remain. |
+| +, -, 0 and ? | Done | Windows verified zoom in/out, fit and the shortcut reference. |
 | Alt+F4 | Done | Windows window close. |
 | Studio additions | Done | Ctrl+N/O/I/Shift+S, Ctrl+B, A/B/N/I, Delete/Backspace. Test alongside the Classic bindings and while typing. |
 
@@ -195,8 +195,8 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | Fast gamma, posterize, duotone, pixelate, neon edges, grain, RGB split and text effects | Partial | Fast hands affected projects to the shared Exact renderer. Windows playback verified the fallback with gamma. Native Fast rendering remains outstanding. |
 | Smooth scrubbing and native decoding | Partial | Exact uses half-size, frame-aligned drafts during scrubs and a bounded cache for revisits. Windows testing verified a cache hit after seeking away. Seek benchmarks and a native decoder remain outstanding. |
 | One-file Windows release and install | Done | The x64 MSVC app launches without a loader DLL. The single-file Tauri NSIS installer passed a temporary per-user install and uninstall on Windows. |
-| Every page and shortcut on Windows | Partial | Source review done. Run the desktop pass with a project containing audio, video, captions and an image. |
-| Undo/redo, timing, stutter and memory | Partial | Existing checks provide a baseline. Add regression tests for fixes and run repeated edit/play/scrub cycles. |
+| Every page and shortcut on Windows | Partial | The 0.9.26 Windows smoke test navigated all six pages with audio, video, captions and an image. File-dialog and remaining shortcut regression checks are outstanding. |
+| Undo/redo, timing, stutter and memory | Partial | Verified caption position undo/redo, typed timecode and keyboard seeking on Windows. Repeated playback/scrubbing and memory checks remain. |
 | LRCLIB, Whisper and Céline with real data | Done | Live LRCLIB, local Whisper and the installed Céline model were exercised in Studio on Windows. |
 
 Work order: Audio, Deliver, Look, Lyrics, Preferences, Céline, Fast effects,

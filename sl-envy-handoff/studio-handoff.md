@@ -1,5 +1,27 @@
 # Sl-Envy Studio handoff
 
+## Studio 0.9.26 · 2026-12-12
+
+The program monitor can open a caption in the Inspector, show its context
+actions, and drag its position with Classic's look inheritance and center
+snapping. A drag is one undo step. Reset restores alignment for the project.
+The monitor timecode accepts typed seeks. `+`, `-` and `0` zoom and fit the
+timeline, and Ctrl+K includes Fit timeline. Alt+P from Media opens the viewer.
+The Medal library filters by Classic's five length buckets and adds duration
+badges backed by a cache keyed to file size and modification time.
+
+Windows testing opened all six pages with video, audio, captions and an image.
+It exercised caption text editing, drag, undo, redo and reset, frame/arrow
+seeking, typed timecode, zoom/fit, action search, viewer focus and Medal
+duration filters. A viewer screenshot using the same fixture matched the
+0.9.25 panel positions and styling. The x64 setup passed a temporary install
+and uninstall with the identical app binary and the static WebView2 loader.
+Rust passed 189 Classic/engine tests and 23 Studio tests. Nine frontend tests
+passed and Svelte emitted no diagnostics.
+
+`PARITY.md` tracks the remaining gameplay mask workflow, native playback
+effects, and regression coverage. This release remains a preview.
+
 ## Studio 0.9.25 · 2026-12-12
 
 Fast keeps WebView playback for projects it can display faithfully. Projects
