@@ -11,7 +11,9 @@ remain in the parity audit.
 
 Real local Whisper and FFmpeg transcribed a generated test sentence from all
 three source types, including a trimmed track with a nonzero timeline offset.
-The desktop Lyrics and live LRCLIB checks follow the release build.
+The Windows Lyrics smoke test covered merging lines, real Main song Whisper
+review, applying the transcript and undoing it. A live LRCLIB query returned
+matching results from the Studio command.
 
 ## Studio 0.9.21 · 2026-12-12
 
