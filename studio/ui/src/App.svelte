@@ -7,7 +7,7 @@
   // Title bar colour: light (default) stands out from the dark panels; dark is the old look.
   let topbar = $state(localStorage.getItem('topbar2') ?? 'dark');
   $effect(() => localStorage.setItem('topbar2', topbar));
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { windowAction, edit as applyEdit, importMedia, importSong, inTauri, newProject, onFrame, onNotice, onStopped, openProject, pause as pausePlayback, play as startPlayback, save as saveProject, startupProject, type Edit, type ItemId, type ProjectView, type Stopped, type Update } from './lib/api';
   import Viewer from './lib/Viewer.svelte';
   import Timeline from './lib/Timeline.svelte';
@@ -37,6 +37,7 @@
   let snap = $state(true);
   let snapBeats = $state(false);
   let playing = $state(false);
+  let nativeRun = $state(false);
   let prefs = $state<Prefs | null>(null);
   let previewMuted = $state(false);
   const animateAmbient = $derived((prefs?.ambient_motion ?? true) && !prefs?.reduce_motion);
@@ -55,11 +56,20 @@
   // Fast playback (the WebView decodes the clips itself) unless the person
   // asks for the exact rendered picture while playing.
   let exactPlayback = $state(localStorage.getItem('exactPlayback') === '1');
+  const canPlayNative = $derived(!exactPlayback && !project?.exact_picture_reason &&
+    (inTauri || !!(globalThis as { __demoPlan?: unknown }).__demoPlan));
+  $effect(() => {
+    if (playing && nativeRun && project?.exact_picture_reason) {
+      untrack(() => void stop().then(play));
+    }
+  });
   $effect(() => localStorage.setItem('exactPlayback', exactPlayback ? '1' : '0'));
   async function play() {
     if (backendPause) await backendPause;
     if (!project || project.duration <= 0 || playing || backendStart || page === 'Media') return;
-    if (!exactPlayback && (inTauri || !!(globalThis as { __demoPlan?: unknown }).__demoPlan)) { playing = true; return; }
+    nativeRun = canPlayNative;
+    if (nativeRun) { playing = true; return; }
+    if (!exactPlayback && project.exact_picture_reason) say(`${project.exact_picture_reason} use Exact rendering.`);
     playing = true;
     backendStart = startPlayback(playhead, viewerSize.w || 960, viewerSize.h || 540, previewMuted)
       .then((started) => {
@@ -77,6 +87,7 @@
     if (backendStart) await backendStart;
     if (!playing) return;
     playing = false;
+    nativeRun = false;
     if (backendRun !== null) {
       backendRun = null;
       backendPause = pausePlayback()
@@ -516,7 +527,7 @@
     <button class="ib" aria-label="Redo" title="Redo (Ctrl+Y)" onclick={() => change({ op: 'redo' })} disabled={!current?.can_redo}>↷</button>
     <span class="status" data-tauri-drag-region>{current?.status ?? ''}</span>
     <div class="title" data-tauri-drag-region>{project?.name ?? 'Sl-Envy Studio'}</div>
-    <span class="badge" title="Sl-Envy Studio">Studio 0.9.24</span>
+    <span class="badge" title="Sl-Envy Studio">Studio 0.9.25</span>
     <button class="ib" title="Search actions (Ctrl+K)" onclick={() => (searching = true)}>Search</button>
     <button class="ib" class:on={side === 'inspector'} aria-pressed={side === 'inspector'} title="Inspector (I)" onclick={() => showSide('inspector')}>Inspector</button>
     <button class="celine-toggle" class:on={side === 'celine'} onclick={() => showSide('celine')} aria-pressed={side === 'celine'}>
@@ -600,7 +611,7 @@
     {#if page !== 'Media'}
     <section class="monitor glass" aria-label="Viewer">
       <div class="bar"><strong>{project ? `Timeline · ${project.name}` : 'Viewer'}</strong><span class="mono tc">{timecode(playhead, project?.fps ?? 30)}</span></div>
-      <Viewer {project} bind:playhead {playing} {scrubbing} fast={!exactPlayback}
+      <Viewer {project} bind:playhead {playing} {scrubbing} fast={playing ? nativeRun : canPlayNative}
         lite={prefs?.lite_preview} muted={previewMuted} ambient={animateAmbient}
         onend={() => (playing = false)} {refresh} bind:size={viewerSize} />
       <div class="transport">
@@ -609,7 +620,11 @@
         <button class="ib" aria-label="Forward one second" onclick={() => step(1)} disabled={!project}>⏭</button>
         <button class="ib preview-audio" aria-label={previewMuted ? 'Unmute preview' : 'Mute preview'} aria-pressed={previewMuted}
           onclick={() => mutePreview(!previewMuted)}>{previewMuted ? 'Muted' : 'Sound'}</button>
-        <button class="ib mode" class:on={exactPlayback} disabled={playing} title={exactPlayback ? 'Exact: plays the rendered picture with every effect (slower)' : 'Fast: smooth playback with the video decoder; effects show when paused'} onclick={() => (exactPlayback = !exactPlayback)}>{exactPlayback ? 'Exact' : 'Fast'}</button>
+        <button class="ib mode" class:on={exactPlayback || !!project?.exact_picture_reason} disabled={playing}
+          title={exactPlayback ? 'Exact: use the project renderer' : project?.exact_picture_reason
+            ? `Fast selected · ${project.exact_picture_reason} use Exact rendering`
+            : 'Fast: use the WebView video decoder'}
+          onclick={() => (exactPlayback = !exactPlayback)}>{exactPlayback ? 'Exact' : 'Fast'}</button>
       </div>
     </section>
     {/if}

@@ -57,6 +57,37 @@ pub struct Image { pub path: String, pub start: f64, pub end: f64, pub x: f64, p
 #[derive(Serialize)]
 pub struct Bars { pub start: f64, pub end: f64, pub height: f64, pub mode: String, pub enter: f64, pub exit: f64 }
 
+/// Route effects that the WebView cannot reproduce through the renderer that
+/// owns their definitions. Hidden or unused items leave native playback on.
+pub fn exact_picture_reason(project: &Project) -> Option<&'static str> {
+    let video = &project.video_effects;
+    if video.temperature != 0.0 || video.tint != 0.0 || video.gamma != 100.0
+        || video.posterize != 0.0 || video.duotone || video.pixelate != 0.0
+        || video.edge_outline || video.grain != 0.0 || video.rgb_split != 0.0
+        || video.split_tone != 0.0 || video.isolate || video.sharpen != 0.0
+        || video.vibrance != 0.0 || video.flicker != 0.0 || project.motion_blur
+    {
+        return Some("Picture effects");
+    }
+    if project.show_video && project.clips.iter().any(|clip| clip.chroma_key.is_some()) {
+        return Some("Foreground masks");
+    }
+    if project.show_lyrics && project.lyrics.iter().any(|lyric| {
+        if lyric.text.trim().is_empty() { return false; }
+        let style = project.lyric_style(lyric);
+        style.fx != Default::default() || style.fill != Default::default()
+            || style.glow || style.caption_card || style.white_panel || style.behind_subject
+            || style.text_position_pct.is_some() || !lyric.keyframes.is_empty()
+            || lyric.look.is_some() || !lyric.look_overrides.is_empty()
+            || style.fade_ms > 0 || !matches!(style.layout.as_str(), "" | "normal")
+            || !matches!(style.animation.as_str(), "" | "none")
+            || !matches!(style.reveal.as_str(), "" | "none")
+    }) {
+        return Some("Caption effects");
+    }
+    None
+}
+
 pub fn plan(p: &Project) -> Plan {
     let duration = p.duration();
     // Cut the timeline at every clip edge and keep the clip that shows in each piece.
@@ -219,6 +250,28 @@ fn with_slows(p: &Project, segments: Vec<Segment>) -> Vec<Segment> {
 mod tests {
     use super::*;
     use sl_envy_engine::model::{AudioTrack, Clip};
+
+    #[test]
+    fn fast_playback_uses_the_shared_renderer_for_effects_it_cannot_match() {
+        use serde_json::json;
+        let mut project = Project::default();
+        assert_eq!(exact_picture_reason(&project), None);
+        for patch in [
+            json!({ "cTemp": -10 }), json!({ "cTint": 18 }), json!({ "cGamma": 95 }),
+            json!({ "post": 40 }), json!({ "duoOn": true }), json!({ "pix": 40 }),
+            json!({ "edge": true }), json!({ "grain": 18 }), json!({ "rgbs": 10 }),
+        ] {
+            project.video_effects = serde_json::from_value(patch).unwrap();
+            assert_eq!(exact_picture_reason(&project), Some("Picture effects"));
+        }
+        project.video_effects = Default::default();
+        project.style.fx.karaoke = true;
+        assert_eq!(exact_picture_reason(&project), None);
+        project.lyrics = serde_json::from_value(json!([{ "start": 0.0, "end": 2.0, "text": "Test" }])).unwrap();
+        assert_eq!(exact_picture_reason(&project), Some("Caption effects"));
+        project.show_lyrics = false;
+        assert_eq!(exact_picture_reason(&project), None);
+    }
 
     #[test]
     fn mixer_previews_open_ended_tracks_and_keeps_duplicate_sources_separate() {

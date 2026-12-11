@@ -26,6 +26,7 @@
   let boxHeight = $state(0);
   let canvas: HTMLCanvasElement | undefined = $state();
   let renderMs = $state<number | null>(null);
+  let fromCache = $state(false);
   let error = $state<string | null>(null);
   let waiting = $state(false);
 
@@ -267,6 +268,10 @@
     clearTimeout(settle);
     if (canNative && plan) {
       settle = setTimeout(() => requestFrame(at, w, h), quick ? 140 : 0);
+    } else if (scrubbing) {
+      const fps = Math.max(1, project.fps || 30);
+      const draftAt = Math.floor(at * fps + 1e-8) / fps;
+      requestFrame(draftAt, w / 2, h / 2);
     } else if (quick) {
       requestFrame(at, w / 2, h / 2);
       settle = setTimeout(() => requestFrame(at, w, h), 160);
@@ -306,6 +311,7 @@
       if (event.id < latest) return;
       latest = event.id;
       waiting = false;
+      fromCache = event.cached ?? false;
       if (event.ms > 0) renderMs = event.ms;
       error = event.error;
       if (event.error) { scrub = false; return; }
@@ -346,7 +352,7 @@
       {:else}<canvas bind:this={canvas} aria-label="Program monitor"></canvas>{/if}
       {#if error}<p class="error">{error}</p>{/if}
     </div>
-    {#if !playing}<span class="stat mono" class:busy={waiting}>{renderMs === null ? 'Rendering…' : `${renderMs} ms`}</span>{/if}
+    {#if !playing}<span class="stat mono" class:busy={waiting}>{fromCache ? 'Cached' : renderMs === null ? 'Rendering…' : `${renderMs} ms`}</span>{/if}
   {:else}
     <div class="idle">{#if ambient}<IdleGoo />{/if}<p class="empty">Open a project to see it here.</p></div>
   {/if}

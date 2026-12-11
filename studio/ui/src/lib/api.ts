@@ -48,10 +48,11 @@ export interface ProjectView {
   name: string; path: string; duration: number; full_duration: number; fps: number; width: number; height: number;
   media: MediaItem[]; clips: Item[]; lyrics: LyricItem[]; audio: Item[]; images: Item[]; effects: Item[]; beats: number[];
   text_looks?: string[];
+  exact_picture_reason?: string | null;
   tracks?: Record<string, boolean>;
   mixer: Mixer;
 }
-export interface FrameEvent { id: number; at: number; ms: number; error: string | null; run_id: number | null }
+export interface FrameEvent { id: number; at: number; ms: number; error: string | null; run_id: number | null; cached?: boolean }
 
 export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
