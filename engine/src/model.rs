@@ -738,6 +738,25 @@ impl Project {
         style
     }
 
+    pub fn move_caption_anchor(&mut self, index: usize, anchor: [f32; 2]) -> bool {
+        let Some(line) = self.lyrics.get(index) else { return false; };
+        let style = self.lyric_style(line);
+        if self.lock_lyrics || !self.show_lyrics || !line.keyframes.is_empty() ||
+            !matches!(style.animation.as_str(), "none" | "fade_in" | "fade_out") ||
+            !anchor.iter().all(|point| point.is_finite() && (0.0..=100.0).contains(point)) ||
+            style.anchor_pct() == anchor {
+            return false;
+        }
+        if line.look_overrides.anchor.is_some() {
+            self.lyrics[index].look_overrides.anchor = Some(TextAnchor::Custom(anchor));
+        } else if let Some(look) = line.look.and_then(|index| self.text_looks.get_mut(index)) {
+            look.settings.anchor = Some(TextAnchor::Custom(anchor));
+        } else {
+            self.style.text_position_pct = Some(anchor);
+        }
+        true
+    }
+
     pub fn reset_text_positions(&mut self) -> bool {
         let mut changed = self.style.text_position_pct.take().is_some();
         for look in &mut self.text_looks {

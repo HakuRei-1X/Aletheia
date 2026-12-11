@@ -1,6 +1,6 @@
 //! What the page needs to draw a project: plain numbers and names, no engine types.
 use serde::Serialize;
-use sl_envy_engine::{beats, items::Item as Id, model::Project};
+use sl_envy_engine::{beats, items::Item as Id, keyframe, model::{HorizontalPosition, Lyric, LyricKeyframe, Project, VerticalPosition}, render};
 use std::path::Path;
 
 #[derive(Serialize)]
@@ -75,6 +75,39 @@ pub struct LyricItem {
     confidence: Option<u8>,
     reviewed: bool,
     look: Option<usize>,
+    caption: Caption,
+}
+
+#[derive(Serialize)]
+struct Caption {
+    anchor: [f32; 2],
+    horizontal: HorizontalPosition,
+    vertical: VerticalPosition,
+    font_size: f32,
+    text: String,
+    font: String,
+    bold: bool,
+    italic: bool,
+    animation: String,
+    animation_seconds: f32,
+    keys: Vec<LyricKeyframe>,
+    movable: bool,
+}
+
+impl Caption {
+    fn new(project: &Project, line: &Lyric) -> Self {
+        let style = project.lyric_style(line);
+        let text = if style.uppercase { line.text.to_uppercase() } else { line.text.clone() };
+        Self {
+            anchor: style.anchor_pct(), horizontal: style.horizontal,
+            vertical: style.vertical_position(), font_size: style.size,
+            text: render::lyric_rows(&text, &style.layout).replace(r"\N", "\n"),
+            font: style.font, bold: style.bold, italic: style.italic,
+            movable: line.keyframes.is_empty() && matches!(style.animation.as_str(), "none" | "fade_in" | "fade_out"),
+            animation: style.animation, animation_seconds: style.animation_seconds,
+            keys: keyframe::clean(line),
+        }
+    }
 }
 
 /// The source seconds an item plays: `from` at its start, moving `rate`
@@ -129,7 +162,7 @@ impl ProjectView {
         let lyrics = project.lyrics.iter().enumerate()
             .map(|(i, line)| LyricItem {
                 item: Item { color: None, id: Some(Id::Lyric(i)), name: line.text.clone(), start: line.start, end: line.end, track: 0, wave: None },
-                confidence: line.confidence, reviewed: line.reviewed, look: line.look,
+                confidence: line.confidence, reviewed: line.reviewed, look: line.look, caption: Caption::new(project, line),
             })
             .collect();
         let mut audio: Vec<Item> = project.song.iter()

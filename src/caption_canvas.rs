@@ -186,17 +186,7 @@ impl NativeEditor {
         let next = moved_anchor(drag.anchor, pointer - drag.origin, canvas.size());
         if stopped {
             ui.data_mut(|data| data.remove::<Drag>(id));
-            if next != drag.anchor {
-                let line = &mut self.project.lyrics[index];
-                if line.look_overrides.anchor.is_some() {
-                    line.look_overrides.anchor = Some(model::TextAnchor::Custom(next));
-                } else if let Some(look) =
-                    line.look.and_then(|i| self.project.text_looks.get_mut(i))
-                {
-                    look.settings.anchor = Some(model::TextAnchor::Custom(next));
-                } else {
-                    self.project.style.text_position_pct = Some(next);
-                }
+            if next != drag.anchor && self.project.move_caption_anchor(index, next) {
                 self.modified(ui.ctx());
             }
         } else {

@@ -33,6 +33,8 @@ pub enum Edit {
     RemoveLook { index: usize },
     AssignLook { line: usize, look: Option<usize> },
     ResetLine { line: usize },
+    MoveCaption { line: usize, anchor: [f32; 2] },
+    ResetCaptionPositions,
     AddKey { line: usize, playhead: f64 },
     SetKey { line: usize, index: usize, key: String, value: Value },
     RemoveKey { line: usize, index: usize },
@@ -520,6 +522,8 @@ fn apply_key_preset(line: &mut Lyric, preset: &str, [x, y]: [f32; 2]) -> Result<
 pub fn apply(project: &mut Project, edit: Edit) -> Result<bool, String> {
     match edit {
         Edit::Set { target, key, value } => set_style(project, target, &key, value),
+        Edit::MoveCaption { line, anchor } => Ok(project.move_caption_anchor(line, anchor)),
+        Edit::ResetCaptionPositions => Ok(!project.lock_lyrics && project.reset_text_positions()),
         Edit::EffectPreset { name } => {
             if !TEXT_FX_PRESETS.contains(&name.as_str()) { return Err("Unknown text effect preset.".into()); }
             let before = project.style.clone();
@@ -663,6 +667,33 @@ mod tests {
         assert!(apply(&mut project, Edit::AddKey { line: 0, playhead: 2.5 }).is_err());
         assert!(project.lyrics[0].keyframes.is_empty());
         assert!(project.lyrics[0].look_overrides.is_empty());
+    }
+
+    #[test]
+    fn canvas_drag_uses_inherited_scope_and_preserves_motion_and_lock() {
+        use crate::model::TextAnchor;
+        let mut project = project();
+        let drag = |project: &mut Project, anchor| apply(project, Edit::MoveCaption { line: 0, anchor }).unwrap();
+        assert!(drag(&mut project, [40.0, 50.0]));
+        assert_eq!(project.style.text_position_pct, Some([40.0, 50.0]));
+        let look = project.add_text_look();
+        project.lyrics[0].look = Some(look);
+        assert!(drag(&mut project, [60.0, 30.0]));
+        assert_eq!(project.text_look_style(look).unwrap().anchor_pct(), [60.0, 30.0]);
+        project.lyrics[0].look_overrides.anchor = Some(TextAnchor::Alignment);
+        assert!(drag(&mut project, [20.0, 30.0]));
+        assert_eq!(project.lyric_style(&project.lyrics[0]).anchor_pct(), [20.0, 30.0]);
+        assert_eq!(project.text_look_style(look).unwrap().anchor_pct(), [60.0, 30.0]);
+        project.lyrics[0].keyframes.push(LyricKeyframe::default());
+        assert!(!drag(&mut project, [33.0, 44.0]));
+        project.lock_lyrics = true;
+        assert!(!apply(&mut project, Edit::ResetCaptionPositions).unwrap());
+        project.lock_lyrics = false;
+        assert!(apply(&mut project, Edit::ResetCaptionPositions).unwrap());
+        assert!(project.style.text_position_pct.is_none());
+        assert!(project.text_looks[look].settings.anchor.is_none());
+        assert!(project.lyrics[0].look_overrides.anchor.is_none());
+        assert_eq!(project.lyrics[0].keyframes.len(), 1);
     }
 
     #[test]
