@@ -13,8 +13,10 @@ Preview mute silences Fast and Exact without resetting their clocks. Larger
 lane heights can be scrolled. Native project loading now accepts UTF-8 files
 that start with a byte-order mark.
 
-The workspace suite passed 183 Classic/engine tests. Svelte emitted no
-diagnostics. Céline parity is the next development step.
+The workspace suite passed 183 Classic/engine tests and the Studio suite
+passed 18 tests. Svelte emitted no diagnostics. Windows desktop checks
+confirmed startup page, start-muted, interface scaling at 125%, accent,
+reduced motion, arrow-key step and restoring defaults.
 
 ## Studio 0.9.22 · 2026-12-12
 
