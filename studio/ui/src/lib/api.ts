@@ -296,8 +296,8 @@ let demoAt = 0;
 let demoRun = 0;
 const demoStopped: ((e: Stopped) => void)[] = [];
 
-export async function play(at: number, width: number, height: number): Promise<Started> {
-  if (inTauri) return invoke<Started>('play', { at, width: Math.round(width), height: Math.round(height) });
+export async function play(at: number, width: number, height: number, muted = false): Promise<Started> {
+  if (inTauri) return invoke<Started>('play', { at, width: Math.round(width), height: Math.round(height), muted });
   clearInterval(demoTimer);
   const run_id = ++demoRun;
   const began = performance.now();
@@ -314,6 +314,10 @@ export async function pause(): Promise<number | null> {
   if (inTauri) return invoke<number | null>('pause');
   clearInterval(demoTimer);
   return demoAt;
+}
+
+export async function setPreviewMuted(muted: boolean) {
+  if (inTauri) await invoke('set_preview_muted', { muted });
 }
 
 export async function onStopped(f: (e: Stopped) => void): Promise<() => void> {
@@ -719,17 +723,61 @@ export async function nativePlan(): Promise<NativePlan | null> {
 }
 
 // ---- Classic's tools: preferences, Whisper captions, beat detection, fullscreen ----
-export interface Prefs { whisper_model: string; language: string; caption_mode: string; lead_in: number; word_alignment: boolean; autosave_seconds: number }
-export interface PrefsView { prefs: Prefs; models: string[]; speech: string | null }
-const demoPrefs: PrefsView = { prefs: { whisper_model: '', language: 'auto', caption_mode: 'impact', lead_in: 0.08, word_alignment: true, autosave_seconds: 60 }, models: ['Small'], speech: null };
-
-export async function preferences(): Promise<PrefsView> {
-  if (!inTauri) return structuredClone(demoPrefs);
-  return invoke('preferences');
+export interface Prefs {
+  ui_scale: number;
+  accent: number;
+  reduce_motion: boolean;
+  ambient_motion: boolean;
+  start_page: number;
+  show_media_pool: boolean;
+  startup_orb: boolean;
+  lite_preview: boolean;
+  start_muted: boolean;
+  video_lane_height: number;
+  audio_lane_height: number;
+  seek_step: number;
+  whisper_model: string;
+  language: string;
+  caption_mode: string;
+  lead_in: number;
+  word_alignment: boolean;
+  autosave_seconds: number;
+  hardware_export: boolean;
 }
-export async function setPreferences(prefs: Prefs): Promise<PrefsView> {
-  if (!inTauri) { demoPrefs.prefs = { ...prefs }; return structuredClone(demoPrefs); }
-  return invoke('set_preferences', { prefs });
+export interface PrefsView { prefs: Prefs; models: string[]; speech: string | null }
+const defaultPrefs: Prefs = {
+  ui_scale: 1, accent: 0, reduce_motion: false, ambient_motion: true, start_page: 1, show_media_pool: true,
+  startup_orb: true, lite_preview: false, start_muted: false, video_lane_height: 176, audio_lane_height: 48, seek_step: 0.1,
+  whisper_model: '', language: 'auto', caption_mode: 'impact', lead_in: 0.08, word_alignment: true,
+  autosave_seconds: 60, hardware_export: true,
+};
+const demoPrefs: PrefsView = { prefs: { ...defaultPrefs }, models: ['Small'], speech: null };
+
+// Serializes updates across dialog openings and other settings callers.
+let preferenceQueue: Promise<void> = Promise.resolve();
+function orderedPreference<T>(operation: () => T | Promise<T>): Promise<T> {
+  const request = preferenceQueue.then(operation);
+  preferenceQueue = request.then(() => undefined, () => undefined);
+  return request;
+}
+
+export function preferences(): Promise<PrefsView> {
+  return orderedPreference(() => inTauri ? invoke<PrefsView>('preferences') : structuredClone(demoPrefs));
+}
+export function setPreferences(changes: Partial<Prefs>): Promise<PrefsView> {
+  const patch = { ...changes };
+  return orderedPreference(() => {
+    if (inTauri) return invoke<PrefsView>('set_preferences', { changes: patch });
+    Object.assign(demoPrefs.prefs, patch);
+    return structuredClone(demoPrefs);
+  });
+}
+export function restorePreferences(): Promise<PrefsView> {
+  return orderedPreference(() => {
+    if (inTauri) return invoke<PrefsView>('restore_preferences');
+    demoPrefs.prefs = { ...defaultPrefs };
+    return structuredClone(demoPrefs);
+  });
 }
 export async function generateCaptions(): Promise<Update> {
   if (!inTauri) throw new Error('Whisper runs in the desktop app.');

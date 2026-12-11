@@ -1,32 +1,100 @@
-//! Classic's caption generation, beat detection and the shared preferences
-//! (Whisper model, language, caption mode, autosave) for Studio.
+//! Studio's shared preferences, Whisper caption generation and beat detection.
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use sl_envy_engine::{
     model::{AudioTrack, Lyric, Project},
     storage,
     transcribe::{self, AudioSource},
 };
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{mpsc, Arc, Mutex},
 };
 
-/// The fields of `preferences.json` the Studio preferences panel edits.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+const STARTUP_ORB: &str = "startup_orb";
+pub type PrefChanges = Map<String, Value>;
+
+/// The settings Studio owns. Classic and Studio share all except the startup orb.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Prefs {
+    pub ui_scale: f64,
+    pub accent: usize,
+    pub reduce_motion: bool,
+    pub ambient_motion: bool,
+    pub start_page: usize,
+    pub show_media_pool: bool,
+    pub startup_orb: bool,
+    pub lite_preview: bool,
+    pub start_muted: bool,
+    pub video_lane_height: f64,
+    pub audio_lane_height: f64,
+    pub seek_step: f64,
     pub whisper_model: String,
     pub language: String,
     pub caption_mode: String,
     pub lead_in: f64,
     pub word_alignment: bool,
     pub autosave_seconds: u64,
+    pub hardware_export: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { whisper_model: String::new(), language: "auto".into(), caption_mode: "impact".into(),
-            lead_in: 0.08, word_alignment: true, autosave_seconds: 60 }
+        Self {
+            ui_scale: 1.0,
+            accent: 0,
+            reduce_motion: false,
+            ambient_motion: true,
+            start_page: 1,
+            show_media_pool: true,
+            startup_orb: true,
+            lite_preview: false,
+            start_muted: false,
+            video_lane_height: 176.0,
+            audio_lane_height: 48.0,
+            seek_step: 0.1,
+            whisper_model: String::new(),
+            language: "auto".into(),
+            caption_mode: "impact".into(),
+            lead_in: 0.08,
+            word_alignment: true,
+            autosave_seconds: 60,
+            hardware_export: true,
+        }
+    }
+}
+
+impl Prefs {
+    fn normalized(mut self) -> Self {
+        let defaults = Self::default();
+        self.ui_scale = self.ui_scale.clamp(0.8, 1.5);
+        if self.accent >= 6 { self.accent = defaults.accent; }
+        if self.start_page >= 6 { self.start_page = defaults.start_page; }
+        self.video_lane_height = self.video_lane_height.clamp(112.0, 280.0);
+        self.audio_lane_height = self.audio_lane_height.clamp(40.0, 96.0);
+        if ![0.04, 0.1, 0.25, 0.5, 1.0].contains(&self.seek_step) {
+            self.seek_step = defaults.seek_step;
+        }
+        if !sl_envy_engine::speech::WHISPER_MODELS.iter().any(|(_, id)| *id == self.whisper_model) {
+            self.whisper_model = defaults.whisper_model;
+        }
+        self.language = self.language.trim().to_ascii_lowercase();
+        if self.language != "auto"
+            && (!(2..=3).contains(&self.language.len()) || !self.language.bytes().all(|b| b.is_ascii_lowercase()))
+        {
+            self.language = defaults.language;
+        }
+        if !matches!(self.caption_mode.as_str(), "impact" | "word" | "line") {
+            self.caption_mode = defaults.caption_mode;
+        }
+        self.lead_in = self.lead_in.clamp(0.0, 0.5);
+        self.autosave_seconds = if self.autosave_seconds == 0 {
+            defaults.autosave_seconds
+        } else {
+            self.autosave_seconds.clamp(15, 3600)
+        };
+        self
     }
 }
 
@@ -39,35 +107,115 @@ pub struct PrefsView {
     pub speech: Option<String>,
 }
 
-fn path() -> PathBuf { storage::data_dir().join("preferences.json") }
+fn load_object(path: &Path) -> Result<PrefChanges, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|error| format!("Could not read {}: {error}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
+        Err(error) => Err(format!("Could not read {}: {error}", path.display())),
+    }
+}
+
+fn loaded_prefs(mut shared: PrefChanges, studio: &PrefChanges) -> Prefs {
+    // Installed Classic releases can rewrite their preferences without extra
+    // fields. Keep the orb setting in Studio's own file.
+    shared.remove(STARTUP_ORB);
+    if let Some(orb) = studio.get(STARTUP_ORB) {
+        shared.insert(STARTUP_ORB.into(), orb.clone());
+    }
+    let mut candidate = Value::Object(shared);
+    if let Ok(prefs) = serde_json::from_value::<Prefs>(candidate.clone()) {
+        return prefs.normalized();
+    }
+    // Recover valid fields when one legacy value has the wrong JSON type.
+    if let Value::Object(fields) = &mut candidate {
+        fields.retain(|key, value| {
+            let field = Value::Object(Map::from_iter([(key.clone(), value.clone())]));
+            serde_json::from_value::<Prefs>(field).is_ok()
+        });
+    }
+    serde_json::from_value::<Prefs>(candidate).unwrap_or_default().normalized()
+}
 
 pub fn prefs() -> Prefs {
-    let mut p: Prefs = std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    if p.autosave_seconds == 0 { p.autosave_seconds = 60; }
-    p
+    let dir = storage::data_dir();
+    let shared = load_object(&dir.join("preferences.json")).unwrap_or_default();
+    let studio = load_object(&dir.join("studio-preferences.json")).unwrap_or_default();
+    loaded_prefs(shared, &studio)
 }
 
 pub fn view() -> PrefsView {
+    view_with(prefs())
+}
+
+fn view_with(prefs: Prefs) -> PrefsView {
     let dir = transcribe::speech_dir();
     let models = dir.as_deref().map(transcribe::installed_models).unwrap_or_default()
         .iter().map(|m| transcribe::model_label(m).to_string()).collect();
-    PrefsView { prefs: prefs(), models, speech: dir.map(|d| d.display().to_string()) }
+    PrefsView { prefs, models, speech: dir.map(|d| d.display().to_string()) }
 }
 
-/// Writes these fields into `preferences.json`, keeping every other field.
-pub fn save(prefs: &Prefs) -> Result<PrefsView, String> {
-    let file = path();
-    let mut all: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(&file).ok()
-        .and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    let mut clean = prefs.clone();
-    clean.lead_in = clean.lead_in.clamp(0.0, 0.5);
-    clean.autosave_seconds = clean.autosave_seconds.clamp(15, 3600);
-    clean.language = clean.language.trim().to_lowercase();
-    if clean.language.is_empty() { clean.language = "auto".into(); }
-    if let serde_json::Value::Object(fields) = serde_json::to_value(&clean).map_err(|e| e.to_string())? { all.extend(fields); }
-    if let Some(dir) = file.parent() { std::fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
-    storage::write_atomic(&file, &serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?)?;
-    Ok(view())
+fn owned_fields(prefs: &Prefs) -> Result<PrefChanges, String> {
+    match serde_json::to_value(prefs).map_err(|error| error.to_string())? {
+        Value::Object(fields) => Ok(fields),
+        _ => unreachable!("Prefs serialize as a JSON object"),
+    }
+}
+
+fn apply_changes(
+    shared: &mut PrefChanges, studio: &mut PrefChanges, changes: Option<PrefChanges>,
+) -> Result<Prefs, String> {
+    let existing = loaded_prefs(shared.clone(), studio);
+    let mut merged = owned_fields(&existing)?;
+    let changes = match changes {
+        Some(changes) => changes,
+        None => owned_fields(&Prefs::default())?,
+    };
+    for (key, value) in &changes {
+        let field = merged.get_mut(key).ok_or_else(|| format!("Unknown Studio setting: {key}"))?;
+        *field = value.clone();
+    }
+    let prefs = serde_json::from_value::<Prefs>(Value::Object(merged))
+        .map_err(|error| format!("Invalid Studio preference: {error}"))?
+        .normalized();
+    let mut validated = owned_fields(&prefs)?;
+    for (key, _) in changes {
+        let value = validated.remove(&key).expect("validated preference");
+        let target = if key == STARTUP_ORB { &mut *studio } else { &mut *shared };
+        target.insert(key, value);
+    }
+    Ok(prefs)
+}
+
+fn write_object(path: &Path, fields: &PrefChanges) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(fields).map_err(|error| error.to_string())?;
+    storage::write_atomic(path, &bytes)
+}
+
+/// Writes a patch, or restores only settings owned by this dialog.
+pub fn save(changes: Option<PrefChanges>) -> Result<PrefsView, String> {
+    let dir = storage::data_dir();
+    let shared_path = dir.join("preferences.json");
+    let studio_path = dir.join("studio-preferences.json");
+    let original_shared = load_object(&shared_path)?;
+    let original_studio = load_object(&studio_path)?;
+    let mut shared = original_shared.clone();
+    let mut studio = original_studio.clone();
+    let prefs = apply_changes(&mut shared, &mut studio, changes)?;
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    if studio != original_studio {
+        write_object(&studio_path, &studio)?;
+    }
+    if shared != original_shared {
+        if let Err(error) = write_object(&shared_path, &shared) {
+            if studio != original_studio {
+                write_object(&studio_path, &original_studio)
+                    .map_err(|rollback| format!("{error}. Could not restore the startup setting: {rollback}"))?;
+            }
+            return Err(error);
+        }
+    }
+    Ok(view_with(prefs))
 }
 
 const CANCELLED: &str = "Transcription cancelled.";
@@ -296,6 +444,66 @@ pub fn beat_source(project: &Project) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn object(value: Value) -> PrefChanges {
+        value.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn classic_settings_load_independently_and_are_validated() {
+        let shared = object(json!({
+            "ui_scale": 2.0, "accent": 8, "start_page": 4, "reduce_motion": true,
+            "video_lane_height": 300, "audio_lane_height": 12, "seek_step": 0.25,
+            "language": " JA ", "caption_mode": "invalid", "lead_in": 0.8,
+            "word_alignment": "legacy mistake", "autosave_seconds": 0,
+        }));
+        let studio = object(json!({ "startup_orb": false }));
+        let prefs = loaded_prefs(shared, &studio);
+        assert_eq!((prefs.ui_scale, prefs.accent, prefs.start_page), (1.5, 0, 4));
+        assert_eq!((prefs.video_lane_height, prefs.audio_lane_height, prefs.seek_step), (280.0, 40.0, 0.25));
+        assert_eq!((prefs.language.as_str(), prefs.caption_mode.as_str(), prefs.lead_in), ("ja", "impact", 0.5));
+        assert!(prefs.reduce_motion && prefs.word_alignment);
+        assert!(!prefs.startup_orb);
+        assert_eq!(prefs.autosave_seconds, 60);
+    }
+
+    #[test]
+    fn patches_and_restore_preserve_unowned_classic_and_studio_keys() {
+        let mut shared = object(json!({
+            "ui_scale": 1.2, "ambient_motion": false, "ai_provider": 2,
+            "ai_key": "example-key", "classic_setting": { "keep": true },
+        }));
+        let mut studio = object(json!({ "future_setting": "keep" }));
+        let changed = apply_changes(&mut shared, &mut studio, Some(object(json!({
+            "start_page": 4, "startup_orb": false,
+        })))).unwrap();
+        assert_eq!((changed.ui_scale, changed.start_page), (1.2, 4));
+        assert!(!changed.ambient_motion);
+        assert!(!changed.startup_orb);
+        assert!(!shared.contains_key("startup_orb"));
+        assert_eq!(studio["startup_orb"], json!(false));
+        let classic_resaved = object(json!({ "ui_scale": 1.35 }));
+        assert!(!loaded_prefs(classic_resaved, &studio).startup_orb);
+
+        assert_eq!(apply_changes(&mut shared, &mut studio, None).unwrap(), Prefs::default());
+        assert_eq!(shared["ai_provider"], json!(2));
+        assert_eq!(shared["ai_key"], json!("example-key"));
+        assert_eq!(shared["classic_setting"], json!({ "keep": true }));
+        assert_eq!(studio["future_setting"], json!("keep"));
+        assert_eq!(studio["startup_orb"], json!(true));
+    }
+
+    #[test]
+    fn invalid_patches_leave_both_settings_files_untouched() {
+        let mut shared = object(json!({ "hardware_export": false, "ai_provider": 2 }));
+        let mut studio = object(json!({ "startup_orb": false }));
+        let original = (shared.clone(), studio.clone());
+        for patch in [json!({ "ai_provider": 0, "startup_orb": true }), json!({ "ui_scale": "large" })] {
+            assert!(apply_changes(&mut shared, &mut studio, Some(object(patch))).is_err());
+            assert_eq!((&shared, &studio), (&original.0, &original.1));
+        }
+    }
 
     #[test]
     fn cancelled_or_superseded_run_cannot_complete_or_cancel_new_run() {

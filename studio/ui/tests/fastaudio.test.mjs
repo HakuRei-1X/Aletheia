@@ -48,6 +48,11 @@ test('coincident sounds play independently and pause and seek together', (contex
   assert.equal(elements.length, 2);
   assert.ok(elements.every((element) => !element.paused && element.currentTime === 1.5));
   assert.ok(elements.every((element) => element.volume === 0.85));
+  mixer.tick(plan, { 'audio.wav': 'audio.wav' }, 1, false, true);
+  assert.ok(elements.every((element) => !element.paused && element.volume === 0));
+  mixer.tick(plan, { 'audio.wav': 'audio.wav' }, 1, false, false);
+  assert.equal(elements.length, 2);
+  assert.ok(elements.every((element) => !element.paused && element.volume === 0.85));
   mixer.pause();
   assert.ok(elements.every((element) => element.paused));
   mixer.tick(plan, { 'audio.wav': 'audio.wav' }, 3, true);

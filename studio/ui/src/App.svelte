@@ -3,7 +3,7 @@
   import Library from './lib/Library.svelte';
   import FileMenu from './lib/FileMenu.svelte';
   import { thumbUrl, popOutCeline, emitAll, listenAll, onDropFiles, importSrt, exportSrt, importPaths, openAutosave, recentProjects, autosaves as listAutosaves, ago, type RecentProject, type Draft } from './lib/api';
-  let splash = $state(true);
+  let splash = $state(false);
   // Title bar colour: light (default) stands out from the dark panels; dark is the old look.
   let topbar = $state(localStorage.getItem('topbar2') ?? 'dark');
   $effect(() => localStorage.setItem('topbar2', topbar));
@@ -21,7 +21,7 @@
   import ToolsMenu from './lib/ToolsMenu.svelte';
   import ContextMenu, { type MenuItem } from './lib/ContextMenu.svelte';
   import Preferences from './lib/Preferences.svelte';
-  import { applyLyricsDraft, detectBeats, generateCaptions, cancelCaptions, toggleFullscreen } from './lib/api';
+  import { applyLyricsDraft, detectBeats, generateCaptions, cancelCaptions, preferences, setPreferences, setPreviewMuted, toggleFullscreen, type Prefs } from './lib/api';
   import { timecode } from './lib/time';
 
   let current = $state<Update | null>(null);
@@ -32,6 +32,15 @@
   let snap = $state(true);
   let snapBeats = $state(false);
   let playing = $state(false);
+  let prefs = $state<Prefs | null>(null);
+  let previewMuted = $state(false);
+  const animateAmbient = $derived((prefs?.ambient_motion ?? true) && !prefs?.reduce_motion);
+  $effect(() => {
+    const root = document.documentElement;
+    root.style.zoom = String(prefs?.ui_scale ?? 1);
+    root.dataset.accent = String(prefs?.accent ?? 0);
+    root.classList.toggle('reduce-motion', prefs?.reduce_motion ?? false);
+  });
   let backendRun: number | null = null;
   let backendStart: Promise<void> | null = null;
   let backendPause: Promise<void> | null = null;
@@ -47,7 +56,7 @@
     if (!project || project.duration <= 0 || playing || backendStart || page === 'Media') return;
     if (!exactPlayback && (inTauri || !!(globalThis as { __demoPlan?: unknown }).__demoPlan)) { playing = true; return; }
     playing = true;
-    backendStart = startPlayback(playhead, viewerSize.w || 960, viewerSize.h || 540)
+    backendStart = startPlayback(playhead, viewerSize.w || 960, viewerSize.h || 540, previewMuted)
       .then((started) => {
         backendRun = started.run_id;
         if (started.note) say(started.note);
@@ -82,6 +91,22 @@
     playing = false;
     if (project) playhead = Math.min(event.at, project.duration);
     if (event.error) say(event.error);
+  }
+
+  function mutePreview(muted: boolean) {
+    previewMuted = muted;
+    if (backendRun !== null || backendStart) void setPreviewMuted(muted).catch((failure) => say(String(failure)));
+  }
+
+  function changedPreferences(next: Prefs) {
+    if (next.start_muted !== prefs?.start_muted) mutePreview(next.start_muted);
+    prefs = next;
+    if (celineOut) void emitAll('studio-preferences', next);
+  }
+
+  async function setHardwareExport(hardware_export: boolean) {
+    const next = await setPreferences({ hardware_export });
+    changedPreferences(next.prefs);
   }
 
   const toggle = () => (playing ? stop() : play());
@@ -302,7 +327,8 @@
     if (event.altKey && k === 'p') { event.preventDefault(); focusView = !focusView; return; }
     if (event.key === 'Escape' && focusView) { focusView = false; return; }
     if (event.ctrlKey && k === ',') { event.preventDefault(); prefsOpen = true; return; }
-    if (!event.ctrlKey && k === 'j') { event.preventDefault(); stop().then(() => step(-10 * frame)); return; }
+    const seek = event.shiftKey ? 1 : (prefs?.seek_step ?? 0.1);
+    if (!event.ctrlKey && k === 'j') { event.preventDefault(); stop().then(() => step(-10 * seek)); return; }
     if (k === ',' || k === '.') { event.preventDefault(); stop().then(() => step(k === ',' ? -frame : frame)); return; }
     if (k === ' ' || k === 'k' || (k === 'l' && !event.ctrlKey)) {
       event.preventDefault();
@@ -321,8 +347,8 @@
     else if (!event.ctrlKey && k === 'a') { tool = 'select'; }
     else if (!event.ctrlKey && k === 'n') { snap = !snap; }
     else if (!event.ctrlKey && k === 'i') { showSide('inspector'); }
-    else if (event.key === 'ArrowLeft') { event.preventDefault(); step(event.shiftKey ? -1 : -frame); }
-    else if (event.key === 'ArrowRight') { event.preventDefault(); step(event.shiftKey ? 1 : frame); }
+    else if (event.key === 'ArrowLeft') { event.preventDefault(); step(-seek); }
+    else if (event.key === 'ArrowRight') { event.preventDefault(); step(seek); }
     else if (event.key === 'Home') { playhead = 0; }
     else if (event.key === 'End' && project) { playhead = project.duration; }
   }
@@ -333,7 +359,10 @@
     listenAll('celine-redo', () => change({ op: 'redo' }));
     listenAll<string>('celine-action', (name) => runAction(name));
     listenAll('celine-preview', () => refresh++);
-    listenAll('celine-hello', () => emitAll('playhead', playhead));
+    listenAll('celine-hello', () => {
+      void emitAll('playhead', playhead);
+      if (prefs) void emitAll('studio-preferences', prefs);
+    });
     onDropFiles((paths) => {
       const projects = paths.filter((p) => /\.(json|lyricsproj)$/i.test(p));
       if (projects.length) open(projects[0]); else addPaths(paths);
@@ -342,7 +371,14 @@
     onStopped(backendStopped);
     onNotice(say);
     try {
-      current = await startupProject();
+      const [saved, opened] = await Promise.allSettled([preferences(), startupProject()]);
+      if (saved.status === 'fulfilled') {
+        changedPreferences(saved.value.prefs);
+        page = pages[saved.value.prefs.start_page] ?? 'Edit';
+        splash = saved.value.prefs.startup_orb && !saved.value.prefs.reduce_motion;
+      } else { splash = true; say(String(saved.reason)); }
+      if (opened.status === 'fulfilled') current = opened.value;
+      else say(String(opened.reason));
     } catch (error) {
       say(String(error));
     }
@@ -384,7 +420,7 @@
     { name: 'Cinematic bars', detail: 'Add letterbox bars at the playhead', enabled: !!project, run: () => change({ op: 'tool', name: 'bars', at: playhead }) },
     ...([['show_video', 'video track'], ['mute_video', 'video sound'], ['show_audio', 'audio tracks'], ['mute_audio', 'audio sound'], ['show_lyrics', 'captions'], ['lock_lyrics', 'caption lock'], ['show_images', 'images'], ['mix_game_audio', 'game audio mix']] as const)
       .map(([key, what]) => ({ name: `Toggle ${what}`, detail: project?.tracks?.[key] ? 'Currently on' : 'Currently off', enabled: !!project, run: () => change({ op: 'tool', name: key }) })),
-    { name: 'Preferences', detail: 'Whisper, captions, autosave, title bar', keys: 'Ctrl+,', run: () => (prefsOpen = true) },
+    { name: 'Preferences', detail: 'Interface, playback, timeline, captions and export', keys: 'Ctrl+,', run: () => (prefsOpen = true) },
     { name: focusView ? 'Leave focus viewer' : 'Focus viewer', detail: 'Give the viewer the whole window', keys: 'Alt+P', run: () => { focusView = !focusView; if (page === 'Media') page = 'Edit'; } },
     { name: 'Fullscreen', detail: 'Toggle fullscreen', keys: 'F11', run: fullscreen },
     { name: 'Céline', detail: 'Ask the editing assistant', run: () => (side = 'celine') },
@@ -406,7 +442,7 @@
     <button class="ib" aria-label="Redo" title="Redo (Ctrl+Y)" onclick={() => change({ op: 'redo' })} disabled={!current?.can_redo}>↷</button>
     <span class="status" data-tauri-drag-region>{current?.status ?? ''}</span>
     <div class="title" data-tauri-drag-region>{project?.name ?? 'Sl-Envy Studio'}</div>
-    <span class="badge" title="Sl-Envy Studio">Studio 0.9.22</span>
+    <span class="badge" title="Sl-Envy Studio">Studio 0.9.23</span>
     <button class="ib" title="Search actions (Ctrl+K)" onclick={() => (searching = true)}>Search</button>
     <button class="ib" class:on={side === 'inspector'} aria-pressed={side === 'inspector'} title="Inspector (I)" onclick={() => showSide('inspector')}>Inspector</button>
     <button class="celine-toggle" class:on={side === 'celine'} onclick={() => showSide('celine')} aria-pressed={side === 'celine'}>
@@ -440,11 +476,12 @@
     {:else if page === 'Look' && project}
     <Look {project} {selected} {playhead} onedit={change} onselect={(item) => (selected = item)} onimport={() => addMedia()} />
     {:else if page === 'Deliver' && project}
-    <Deliver {project} onedit={change} onsrt={() => srt(true)} />
+    <Deliver {project} onedit={change} onsrt={() => srt(true)}
+      hardware={prefs?.hardware_export ?? true} onhardware={setHardwareExport} />
     {:else}
     {#if page === 'Media'}
     <Library onimport={addPaths} />
-    {:else}
+    {:else if page !== 'Edit' || !project || prefs?.show_media_pool !== false}
     <section class="pool glass enter" aria-label="Media pool">
       <div class="bar"><span>Media</span><span class="poolbar">{project ? `${project.media.length} items` : ''}{#if project}<button class="ib" onclick={() => addMedia()} title="Import videos, sounds or pictures (Ctrl+I)">+ Import</button>{/if}</span></div>
       {#if project && !project.media.length}
@@ -489,17 +526,21 @@
     {#if page !== 'Media'}
     <section class="monitor glass" aria-label="Viewer">
       <div class="bar"><strong>{project ? `Timeline · ${project.name}` : 'Viewer'}</strong><span class="mono tc">{timecode(playhead, project?.fps ?? 30)}</span></div>
-      <Viewer {project} bind:playhead {playing} {scrubbing} fast={!exactPlayback} onend={() => (playing = false)} {refresh} bind:size={viewerSize} />
+      <Viewer {project} bind:playhead {playing} {scrubbing} fast={!exactPlayback}
+        lite={prefs?.lite_preview} muted={previewMuted} ambient={animateAmbient}
+        onend={() => (playing = false)} {refresh} bind:size={viewerSize} />
       <div class="transport">
         <button class="ib" aria-label="Back one second" onclick={() => step(-1)} disabled={!project}>⏮</button>
         <button class="play" class:live={playing} aria-label={playing ? 'Pause' : 'Play'} title="Play or pause (Space). J back, K stop, L play" onclick={toggle} disabled={!project}>{playing ? '❚❚' : '▶'}</button>
         <button class="ib" aria-label="Forward one second" onclick={() => step(1)} disabled={!project}>⏭</button>
+        <button class="ib preview-audio" aria-label={previewMuted ? 'Unmute preview' : 'Mute preview'} aria-pressed={previewMuted}
+          onclick={() => mutePreview(!previewMuted)}>{previewMuted ? 'Muted' : 'Sound'}</button>
         <button class="ib mode" class:on={exactPlayback} disabled={playing} title={exactPlayback ? 'Exact: plays the rendered picture with every effect (slower)' : 'Fast: smooth playback with the video decoder; effects show when paused'} onclick={() => (exactPlayback = !exactPlayback)}>{exactPlayback ? 'Exact' : 'Fast'}</button>
       </div>
     </section>
     {/if}
 
-    {#if side === 'celine'}<Celine {playhead} onredo={() => change({ op: 'redo' })} onaction={runAction} onpopout={popOut} onkept={(u) => { current = u; refresh++; }} onundo={() => change({ op: 'undo' })} onpreview={() => refresh++} />{:else if side === 'inspector'}<Inspector {selected} {project} onedit={change} />{/if}
+    {#if side === 'celine'}<Celine {playhead} ambient={animateAmbient} onredo={() => change({ op: 'redo' })} onaction={runAction} onpopout={popOut} onkept={(u) => { current = u; refresh++; }} onundo={() => change({ op: 'undo' })} onpreview={() => refresh++} />{:else if side === 'inspector'}<Inspector {selected} {project} onedit={change} />{/if}
   </div>
 
   <section class="lower glass">
@@ -515,7 +556,9 @@
       <ToolsMenu {project} {playhead} {busy} onedit={change} onbeats={findBeats} oncaptions={makeCaptions} onprefs={() => (prefsOpen = true)} />
       <span class="beats">{project?.beats.length ? `${project.beats.length} beats` : ''}</span>
     </div>
-    <Timeline {project} bind:playhead bind:selected bind:scrubbing oncontext={timelineMenu} {tool} {snap} {snapBeats} onedit={change} ondropfiles={(paths, at) => addPaths(paths, at)} />
+    <Timeline {project} bind:playhead bind:selected bind:scrubbing oncontext={timelineMenu} {tool} {snap} {snapBeats}
+      videoHeight={prefs?.video_lane_height} audioHeight={prefs?.audio_lane_height}
+      onedit={change} ondropfiles={(paths, at) => addPaths(paths, at)} />
     <nav class="pages" aria-label="Pages">
       <div class="seg" style:--i={pages.indexOf(page)} style:--n={pages.length}>
       <span class="thumb-slide" aria-hidden="true"></span>
@@ -528,7 +571,7 @@
 
   {#if searching}<Palette {actions} onclose={() => (searching = false)} />{/if}
   {#if ctx}<ContextMenu x={ctx.x} y={ctx.y} items={ctx.items} onclose={() => (ctx = null)} />{/if}
-  {#if prefsOpen}<Preferences bind:topbar onclose={() => (prefsOpen = false)} />{/if}
+  {#if prefsOpen}<Preferences bind:topbar onchange={changedPreferences} onclose={() => (prefsOpen = false)} />{/if}
   {#if focusView}<button class="unfocus ib" onclick={() => (focusView = false)} title="Leave focus viewer (Esc)">Exit focus</button>{/if}
   {#if notice}<div class="notice" role="status">{notice}</div>{/if}
 </div>
@@ -598,6 +641,7 @@
   .monitor { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .transport { position: relative; height: 52px; flex: none; display: flex; align-items: center; justify-content: center; gap: 6px; border-top: 1px solid var(--hair); }
   .transport .ib { width: 36px; height: 32px; padding: 0; font-size: 14px; color: var(--soft); }
+  .transport .preview-audio { position: absolute; left: 12px; width: auto; padding: 0 6px; font-size: 12px; }
   .play { width: 48px; height: 34px; border: 0; border-radius: 6px; background: var(--wine); color: #fff; font-size: 14px; }
   .play:hover:not(:disabled) { background: #82304a; }
   .play.live { background: #8a3450; }

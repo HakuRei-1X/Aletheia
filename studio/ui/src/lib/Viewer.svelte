@@ -11,10 +11,16 @@
     playing = false,
     scrubbing = false,
     fast = false,
+    lite = false,
+    muted = false,
+    ambient = true,
     onend,
     refresh = 0,
     size = $bindable({ w: 0, h: 0 }),
-  }: { project: ProjectView | null; playhead: number; playing?: boolean; scrubbing?: boolean; fast?: boolean; onend?: () => void; refresh?: number; size?: { w: number; h: number } } = $props();
+  }: {
+    project: ProjectView | null; playhead: number; playing?: boolean; scrubbing?: boolean; fast?: boolean;
+    lite?: boolean; muted?: boolean; ambient?: boolean; onend?: () => void; refresh?: number; size?: { w: number; h: number };
+  } = $props();
 
   let boxWidth = $state(0);
   let boxHeight = $state(0);
@@ -177,7 +183,7 @@
       if (!advanced && stall > 0.4) t += dt;
       if (t >= plan.duration) { playhead = plan.duration; stopNative(); onend?.(); return; }
       playhead = t; written = t;
-      audio.tick(plan, urls, t, seek);
+      audio.tick(plan, urls, t, seek, muted);
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
@@ -236,20 +242,24 @@
     const h = Math.max(0, boxHeight - 24);
     return w / h > aspect ? { w: h * aspect, h } : { w, h: w / aspect };
   });
+  const renderSize = $derived.by(() => {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const { w, h } = fit;
+    const scale = lite ? Math.min(dpr * 0.75, 640 / Math.max(w, h), 360 / Math.min(w, h)) : dpr;
+    return { w: w * scale, h: h * scale };
+  });
 
   const fx = $derived(plan && live ? frameFx(plan, playhead, fit.w, fit.h, project?.fps || 30) : null);
 
   // Ask for a new picture whenever the time, the project or the viewer size changes.
   $effect(() => {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    size = { w: fit.w * dpr, h: fit.h * dpr };
+    size = renderSize;
   });
 
   $effect(() => {
     void refresh;
     if (!project || fit.w < 8 || playing) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const at = playhead, w = fit.w * dpr, h = fit.h * dpr;
+    const at = playhead, { w, h } = renderSize;
     const now = performance.now();
     const quick = now - lastChange < 140;
     lastChange = now;
@@ -267,9 +277,8 @@
 
   function draw(image: CanvasImageSource | null, at: number) {
     if (!canvas) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.round(fit.w * dpr);
-    canvas.height = Math.round(fit.h * dpr);
+    canvas.width = Math.round(renderSize.w);
+    canvas.height = Math.round(renderSize.h);
     const g = canvas.getContext('2d')!;
     if (image) {
       g.drawImage(image, 0, 0, canvas.width, canvas.height);
@@ -339,7 +348,7 @@
     </div>
     {#if !playing}<span class="stat mono" class:busy={waiting}>{renderMs === null ? 'Rendering…' : `${renderMs} ms`}</span>{/if}
   {:else}
-    <div class="idle"><IdleGoo /><p class="empty">Open a project to see it here.</p></div>
+    <div class="idle">{#if ambient}<IdleGoo />{/if}<p class="empty">Open a project to see it here.</p></div>
   {/if}
 </div>
 

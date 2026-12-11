@@ -125,7 +125,8 @@ impl Session {
 
     pub fn open(path: PathBuf) -> Result<Self, String> {
         let text = std::fs::read_to_string(&path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
-        let mut project: Project = serde_json::from_str(&text).map_err(|e| format!("Not an Sl-Envy project: {e}"))?;
+        let mut project: Project = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("Not an Sl-Envy project: {e}"))?;
         project.assign_media_colors();
         Ok(Self::from_project(project, Some(path)))
     }
@@ -621,6 +622,14 @@ mod tests {
         assert_eq!((stuck.end, stuck.snapped.map(|(_, label)| label)), (4.0, Some("Video edge")));
         let trimmed = s.drag(&request(Handle::Left, 5.0, false)).unwrap();
         assert!((trimmed.start - 1.95).abs() < 1e-9, "a lyric keeps 0.05 s: {}", trimmed.start);
+    }
+
+    #[test]
+    fn opens_native_project_saved_with_a_utf8_signature() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("windows-editor.json");
+        std::fs::write(&path, "\u{feff}{\"name\":\"From Windows\"}").unwrap();
+        assert_eq!(Session::open(path).unwrap().project.name, "From Windows");
     }
 
     #[test]

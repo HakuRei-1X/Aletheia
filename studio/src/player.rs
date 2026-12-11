@@ -20,7 +20,8 @@ const MAX_FPS: f64 = 30.0;
 
 enum AudioCmd {
     Refresh(Project),
-    Play(f64, Sender<Result<bool, String>>),
+    Play { at: f64, muted: bool, reply: Sender<Result<bool, String>> },
+    Mute(bool),
     Pause,
     Position(Sender<Option<f64>>),
 }
@@ -37,7 +38,8 @@ impl Audio {
             loop {
                 match rx.recv_timeout(Duration::from_millis(100)) {
                     Ok(AudioCmd::Refresh(project)) => audio.refresh_with(&project, || {}),
-                    Ok(AudioCmd::Play(at, reply)) => {
+                    Ok(AudioCmd::Play { at, muted, reply }) => {
+                        audio.set_muted(muted);
                         if let Some(error) = audio.poll() { let _ = app.emit("notice", error); }
                         let result = if !audio.ready() {
                             Err("The sound is still being prepared, so this plays silently.".into())
@@ -46,6 +48,7 @@ impl Audio {
                         };
                         let _ = reply.send(result);
                     }
+                    Ok(AudioCmd::Mute(muted)) => audio.set_muted(muted),
                     Ok(AudioCmd::Pause) => audio.pause(),
                     Ok(AudioCmd::Position(reply)) => { let _ = reply.send(audio.position()); }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -103,14 +106,19 @@ impl Player {
         let _ = self.audio.0.send(AudioCmd::Refresh(project.clone()));
     }
 
-    pub fn play(&self, project: Project, frames: Arc<Frames>, at: f64, width: u32, height: u32) -> Result<Started, String> {
+    /// Changes output volume without stopping the audio device's playback clock.
+    pub fn set_muted(&self, muted: bool) {
+        let _ = self.audio.0.send(AudioCmd::Mute(muted));
+    }
+
+    pub fn play(&self, project: Project, frames: Arc<Frames>, at: f64, width: u32, height: u32, muted: bool) -> Result<Started, String> {
         let duration = project.duration();
         if duration <= 0.0 { return Err("The project has no timeline yet.".into()); }
         let mut slot = self.run.lock().unwrap();
         if let Some(run) = slot.take() { self.stop(run); }
         let at = if at >= duration - 0.05 { 0.0 } else { at.max(0.0) };
         let (tx, rx) = mpsc::channel();
-        self.audio.0.send(AudioCmd::Play(at, tx)).map_err(|_| "The audio thread stopped.")?;
+        self.audio.0.send(AudioCmd::Play { at, muted, reply: tx }).map_err(|_| "The audio thread stopped.")?;
         let (sound, note) = match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok(sound)) => (sound, None),
             Ok(Err(note)) => (false, Some(note)),

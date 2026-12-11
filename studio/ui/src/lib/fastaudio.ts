@@ -82,7 +82,7 @@ export class FastAudio {
     return voice;
   }
 
-  tick(plan: NativePlan, urls: Record<string, string>, time: number, seek: boolean) {
+  tick(plan: NativePlan, urls: Record<string, string>, time: number, seek: boolean, muted = false) {
     const ducking = duckedVolume(plan.ducking, time);
     const nearby = new Set<string>();
     for (const sound of plan.sounds) {
@@ -99,7 +99,7 @@ export class FastAudio {
       }
 
       const source = sound.source + (time - sound.start) * sound.speed;
-      const scale = gainAt(sound, time) * (sound.music ? ducking : 1) * plan.mix_gain;
+      const scale = muted ? 0 : gainAt(sound, time) * (sound.music ? ducking : 1) * plan.mix_gain;
       if (gain) gain.gain.value = scale;
       else {
         if (scale > 1) this.reportOnce('Fast playback could not apply the requested audio boost. Use Exact playback to hear the full level.');

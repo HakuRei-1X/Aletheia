@@ -1,5 +1,21 @@
 # Sl-Envy Studio handoff
 
+## Studio 0.9.23 · 2026-12-12
+
+Preferences now exposes the shared Classic interface, motion, start page,
+media pool, playback, timeline, Whisper, autosave and hardware export
+settings. The startup orb is a Studio preference. Restore defaults preserves
+settings outside this dialog, including the model provider.
+
+Lite reduces Exact render sizes while Fast continues to decode source video
+in WebView. Changing Lite updates the next still or Exact playback start.
+Preview mute silences Fast and Exact without resetting their clocks. Larger
+lane heights can be scrolled. Native project loading now accepts UTF-8 files
+that start with a byte-order mark.
+
+The workspace suite passed 183 Classic/engine tests. Svelte emitted no
+diagnostics. Céline parity is the next development step.
+
 ## Studio 0.9.22 · 2026-12-12
 
 The Lyrics page adds Whisper transcription with a review before replacement,

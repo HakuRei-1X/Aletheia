@@ -19,6 +19,9 @@ use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, Mutex}};
 use sl_envy_engine::waveform::Wave;
 use tauri::{http, Manager, State};
 
+// Studio's general and AI settings update different keys in the same file.
+static PREFERENCE_WRITES: Mutex<()> = Mutex::new(());
+
 struct App {
     session: Mutex<Option<Session>>,
     frames: Arc<Frames>,
@@ -68,6 +71,7 @@ fn ai_settings() -> celine::AiStatus { celine::status() }
 
 #[tauri::command]
 fn set_ai_settings(prefs: sl_envy_engine::assistant::AiPrefs) -> Result<celine::AiStatus, String> {
+    let _write = PREFERENCE_WRITES.lock().unwrap();
     sl_envy_engine::assistant::save_ai_prefs(&prefs)?;
     Ok(celine::status())
 }
@@ -508,8 +512,18 @@ async fn motion_frame(
 fn preferences() -> speech::PrefsView { speech::view() }
 
 #[tauri::command]
-fn set_preferences(prefs: speech::Prefs) -> Result<speech::PrefsView, String> {
-    let view = speech::save(&prefs)?;
+fn set_preferences(changes: speech::PrefChanges) -> Result<speech::PrefsView, String> {
+    persist_preferences(Some(changes))
+}
+
+#[tauri::command]
+fn restore_preferences() -> Result<speech::PrefsView, String> {
+    persist_preferences(None)
+}
+
+fn persist_preferences(changes: Option<speech::PrefChanges>) -> Result<speech::PrefsView, String> {
+    let _write = PREFERENCE_WRITES.lock().unwrap();
+    let view = speech::save(changes)?;
     sl_envy_engine::storage::set_autosave_seconds(view.prefs.autosave_seconds);
     Ok(view)
 }
@@ -629,10 +643,13 @@ fn edit(app: State<'_, App>, edit: Edit) -> Result<Option<Update>, String> {
 /// Plays from `at` with sound. Pictures arrive as `frame` events; `stopped`
 /// comes when playback reaches the end.
 #[tauri::command]
-fn play(app: State<'_, App>, at: f64, width: u32, height: u32) -> Result<Started, String> {
+fn play(app: State<'_, App>, at: f64, width: u32, height: u32, muted: Option<bool>) -> Result<Started, String> {
     let project = app.session.lock().unwrap().as_ref().map(|s| s.project.clone()).ok_or("Open a project first.")?;
-    app.player.play(project, Arc::clone(&app.frames), at, width, height)
+    app.player.play(project, Arc::clone(&app.frames), at, width, height, muted.unwrap_or(false))
 }
+
+#[tauri::command]
+fn set_preview_muted(app: State<'_, App>, muted: bool) { app.player.set_muted(muted); }
 
 /// Stops playback; returns where it stopped.
 #[tauri::command]
@@ -708,7 +725,7 @@ fn main() {
                 _ => responder.respond(missing()),
             }
         })
-        .invoke_handler(tauri::generate_handler![preferences, set_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, import_paths, recent_projects, autosaves, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, inspect, waveform, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, save, play, pause])
+        .invoke_handler(tauri::generate_handler![preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, import_paths, recent_projects, autosaves, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, inspect, waveform, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, save, play, pause, set_preview_muted])
         .run(tauri::generate_context!())
         .expect("Sl-Envy Studio could not start");
 }

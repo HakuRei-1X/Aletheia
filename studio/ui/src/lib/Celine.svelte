@@ -7,9 +7,10 @@
   import { liquid } from './liquid';
   import LavaLamp from './LavaLamp.svelte';
 
-  let { playhead, onkept, onundo, onredo, onaction, onpreview, popped = false, onpopout, onclose }: {
+  let { playhead, onkept, onundo, onredo, onaction, onpreview, popped = false, onpopout, onclose, ambient = true }: {
     playhead: number;
     popped?: boolean;
+    ambient?: boolean;
     onpopout?: () => void;
     onclose?: () => void;
     onkept: (update: Update) => void;
@@ -35,7 +36,7 @@
     const b = onCelineSay((text) => { if (thinking) messages.push({ from: 'celine', text }); });
     return () => { a(); b(); };
   });
-  $effect(() => { void messages.length; void steps.length; body?.scrollTo({ top: body.scrollHeight, behavior: 'smooth' }); });
+  $effect(() => { void messages.length; void steps.length; body?.scrollTo({ top: body.scrollHeight, behavior: ambient ? 'smooth' : 'instant' }); });
 
   const history = () => messages.filter((m) => !m.error).map((m) => `${m.from === 'you' ? 'You' : 'Envy'} · ${m.text}`);
 
@@ -93,7 +94,7 @@
 </script>
 
 <aside class="celine glass enter" class:busy={thinking} aria-label="Céline">
-  <LavaLamp busy={thinking} />
+  {#if ambient}<LavaLamp busy={thinking} />{/if}
   <div class="frost" use:liquid={{ radius: 14, strength: 64, blur: 9 }}>
     <header data-tauri-drag-region={popped ? true : undefined}>
       <div class="orb" class:breathe={thinking} aria-hidden="true"><span></span></div>

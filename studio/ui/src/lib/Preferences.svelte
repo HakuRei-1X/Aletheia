@@ -1,62 +1,195 @@
 <script lang="ts">
-  // Classic's Preferences that matter in Studio: Whisper captions and autosave.
-  // Saved in the shared preferences.json, so Classic sees the same values.
   import { onMount } from 'svelte';
-  import { preferences, setPreferences, type PrefsView } from './api';
+  import { preferences, restorePreferences, setPreferences, type Prefs, type PrefsView } from './api';
 
-  let { onclose, topbar = $bindable('dark') }: { onclose: () => void; topbar?: string } = $props();
+  let { onclose, onchange, topbar = $bindable('dark') }: {
+    onclose: () => void;
+    onchange: (prefs: Prefs) => void;
+    topbar?: string;
+  } = $props();
+
+  let dialog: HTMLDivElement;
   let view = $state<PrefsView | null>(null);
+  let pending = $state(0);
   let saved = $state(false);
+  let error = $state('');
+  let notification: ReturnType<typeof setTimeout> | undefined;
+  let sequence = 0;
+  let live = true;
+
+  const pages = ['Media', 'Edit', 'Audio', 'Lyrics', 'Look', 'Deliver'];
+  const accents = ['Wine', 'Electric blue', 'Jade', 'Amber', 'Coral', 'Violet'];
+  const steps = [0.04, 0.1, 0.25, 0.5, 1];
+  const autosaves = [15, 30, 60, 120, 300];
   const models: [string, string][] = [['', 'Automatic'], ['tiny', 'Tiny'], ['base', 'Base'], ['small', 'Small'], ['medium', 'Medium'], ['large-v3-turbo', 'Large v3 Turbo'], ['large-v3', 'Large v3']];
   const modes: [string, string, string][] = [['impact', 'Impact', 'Short phrases of 1–3 words'], ['word', 'Word', 'One word at a time'], ['line', 'Line', 'Full lyric lines']];
 
-  onMount(async () => { view = await preferences(); });
-  async function save() {
+  onMount(() => {
+    const previousFocus = document.activeElement;
+    dialog.focus();
+    void preferences()
+      .then((loaded) => { if (live) view = loaded; })
+      .catch((failure) => { if (live) error = String(failure); });
+    return () => {
+      live = false;
+      clearTimeout(notification);
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
+    };
+  });
+
+  function save<K extends keyof Prefs>(field: K, value: Prefs[K]) {
     if (!view) return;
-    view = await setPreferences($state.snapshot(view.prefs));
-    saved = true;
-    setTimeout(() => (saved = false), 1400);
+    view.prefs[field] = value;
+    void persist(setPreferences({ [field]: value }));
+  }
+
+  async function persist(request: Promise<PrefsView>, reset = false) {
+    const order = ++sequence;
+    ++pending;
+    error = '';
+    saved = false;
+    clearTimeout(notification);
+    try {
+      const result = await request;
+      onchange(result.prefs);
+      if (live && order === sequence) {
+        view = result;
+        if (reset) topbar = 'dark';
+        saved = true;
+        notification = setTimeout(() => (saved = false), 1400);
+      }
+    } catch (failure) {
+      if (live && order === sequence) {
+        error = String(failure);
+        const current = await preferences().catch(() => null);
+        if (live && order === sequence && current) view = current;
+      }
+    } finally {
+      if (live) --pending;
+    }
+  }
+
+  function handleKeys(event: KeyboardEvent) {
+    event.stopPropagation();
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      onclose();
+    } else if (event.key === 'Tab') {
+      const focusable = Array.from(dialog.querySelectorAll<HTMLElement>('button:not(:disabled), select:not(:disabled), input:not(:disabled)'));
+      const first = focusable[0];
+      const last = focusable.at(-1);
+      if (event.shiftKey && (event.target === first || event.target === dialog)) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && event.target === last) {
+        event.preventDefault();
+        first?.focus();
+      }
+    }
   }
 </script>
 
-<svelte:window onkeydown={(e) => { if (e.key === 'Escape') onclose(); }} />
-
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="scrim" onclick={onclose}>
-  <div class="sheet" role="dialog" aria-modal="true" aria-label="Preferences" tabindex="-1" onclick={(e) => e.stopPropagation()}>
-    <div class="head"><strong>Preferences</strong>{#if saved}<span class="ok">Saved</span>{/if}<button class="ib" onclick={onclose} aria-label="Close">✕</button></div>
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Preferences" tabindex="-1" bind:this={dialog}
+    onclick={(event) => event.stopPropagation()} onkeydown={handleKeys}>
+    <div class="head">
+      <strong>Preferences</strong>
+      {#if pending}<span class="val" role="status">Saving…</span>{:else if saved}<span class="ok" role="status">Saved</span>{/if}
+      <button class="ib" onclick={onclose} aria-label="Close preferences">✕</button>
+    </div>
     {#if view}
+      <h4>Interface</h4>
+      <label>Interface scale <span class="val">{Math.round(view.prefs.ui_scale * 100)}%</span>
+        <input type="range" min="0.8" max="1.5" step="0.05" value={view.prefs.ui_scale}
+          onchange={(event) => save('ui_scale', event.currentTarget.valueAsNumber)} />
+      </label>
+      <label>Accent colour
+        <select value={view.prefs.accent} onchange={(event) => save('accent', Number(event.currentTarget.value))}>
+          {#each accents as name, index (name)}<option value={index}>{name}</option>{/each}
+        </select>
+      </label>
+      <label>Open on page
+        <select value={view.prefs.start_page} onchange={(event) => save('start_page', Number(event.currentTarget.value))}>
+          {#each pages as name, index (name)}<option value={index}>{name}</option>{/each}
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" checked={view.prefs.show_media_pool}
+        onchange={(event) => save('show_media_pool', event.currentTarget.checked)} /> Show media pool on the Edit page</label>
+      <label class="check"><input type="checkbox" checked={view.prefs.reduce_motion}
+        onchange={(event) => save('reduce_motion', event.currentTarget.checked)} /> Reduce interface motion</label>
+      <label class="check"><input type="checkbox" checked={view.prefs.ambient_motion}
+        onchange={(event) => save('ambient_motion', event.currentTarget.checked)} /> Ambient background animation</label>
+      <label class="check"><input type="checkbox" checked={view.prefs.startup_orb}
+        onchange={(event) => save('startup_orb', event.currentTarget.checked)} /> Show startup orb</label>
+
+      <h4>Playback</h4>
+      <label class="check"><input type="checkbox" checked={view.prefs.lite_preview}
+        onchange={(event) => save('lite_preview', event.currentTarget.checked)} /> Lite preview</label>
+      <label class="check"><input type="checkbox" checked={view.prefs.start_muted}
+        onchange={(event) => save('start_muted', event.currentTarget.checked)} /> Start with preview audio muted</label>
+      <label>Arrow-key step
+        <select value={view.prefs.seek_step} onchange={(event) => save('seek_step', Number(event.currentTarget.value))}>
+          {#each steps as step (step)}<option value={step}>{step.toFixed(2)} s</option>{/each}
+        </select>
+      </label>
+
+      <h4>Timeline</h4>
+      <label>Video track height <span class="val">{Math.round(view.prefs.video_lane_height)} px</span>
+        <input type="range" min="112" max="280" step="1" value={view.prefs.video_lane_height}
+          onchange={(event) => save('video_lane_height', event.currentTarget.valueAsNumber)} />
+      </label>
+      <label>Audio track height <span class="val">{Math.round(view.prefs.audio_lane_height)} px</span>
+        <input type="range" min="40" max="96" step="1" value={view.prefs.audio_lane_height}
+          onchange={(event) => save('audio_lane_height', event.currentTarget.valueAsNumber)} />
+      </label>
+
       <h4>Captions (Whisper)</h4>
       <div class="found" class:ok={view.speech}>{view.speech ? `Whisper found · ${view.models.join(', ') || 'no models'}` : 'Whisper not found. Put the speech folder from SL Envy beside Studio, or run SL-Envy-Offline.exe once.'}</div>
       <label>Model
-        <select bind:value={view.prefs.whisper_model} onchange={save}>
+        <select value={view.prefs.whisper_model} onchange={(event) => save('whisper_model', event.currentTarget.value)}>
           {#each models as [id, name]}<option value={id} disabled={!!id && !view.models.includes(name) && !(['medium', 'large-v3'].includes(id) && view.models.includes('Large v3 Turbo'))}>{name}</option>{/each}
         </select>
       </label>
-      <label>Language <input bind:value={view.prefs.language} onchange={save} placeholder="auto, en, ja…" /></label>
+      <label>Language <input value={view.prefs.language}
+        onchange={(event) => save('language', event.currentTarget.value)} placeholder="auto, en, ja…" /></label>
       <div class="field">Caption style
         <div class="seg">
-          {#each modes as [id, name, hint]}<button class:on={view.prefs.caption_mode === id} title={hint} onclick={() => { view!.prefs.caption_mode = id; save(); }}>{name}</button>{/each}
+          {#each modes as [id, name, hint] (id)}
+            <button class:on={view.prefs.caption_mode === id} aria-pressed={view.prefs.caption_mode === id}
+              title={hint} onclick={() => save('caption_mode', id)}>{name}</button>
+          {/each}
         </div>
       </div>
-      {#if view.prefs.caption_mode !== 'line'}
-        <label>Lead-in <span class="val">{view.prefs.lead_in.toFixed(2)} s</span>
-          <input type="range" min="0" max="0.5" step="0.01" bind:value={view.prefs.lead_in} onchange={save} />
-        </label>
-      {/if}
-      <label class="check"><input type="checkbox" bind:checked={view.prefs.word_alignment} onchange={save} /> Word-level alignment (slower, tighter timing)</label>
-      <h4>Project</h4>
-      <label>Autosave every <span class="val">{view.prefs.autosave_seconds} s</span>
-        <input type="range" min="15" max="600" step="15" bind:value={view.prefs.autosave_seconds} onchange={save} />
+      <label>Lead-in <span class="val">{view.prefs.lead_in.toFixed(2)} s</span>
+        <input type="range" min="0" max="0.5" step="0.01" value={view.prefs.lead_in}
+          onchange={(event) => save('lead_in', event.currentTarget.valueAsNumber)} />
       </label>
+      <label class="check"><input type="checkbox" checked={view.prefs.word_alignment}
+        onchange={(event) => save('word_alignment', event.currentTarget.checked)} /> Word-level alignment</label>
+
+      <h4>Saving &amp; export</h4>
+      <label>Autosave every
+        <select value={view.prefs.autosave_seconds} onchange={(event) => save('autosave_seconds', Number(event.currentTarget.value))}>
+          {#if !autosaves.includes(view.prefs.autosave_seconds)}
+            <option value={view.prefs.autosave_seconds}>{view.prefs.autosave_seconds} s</option>
+          {/if}
+          {#each autosaves as seconds (seconds)}<option value={seconds}>{seconds} s</option>{/each}
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" checked={view.prefs.hardware_export}
+        onchange={(event) => save('hardware_export', event.currentTarget.checked)} /> Use hardware encoding when available</label>
+
       <h4>Look</h4>
       <div class="field">Title bar
         <div class="seg">
-          <button class:on={topbar !== 'light'} onclick={() => (topbar = 'dark')}>Dark</button>
-          <button class:on={topbar === 'light'} onclick={() => (topbar = 'light')}>Light</button>
+          <button class:on={topbar !== 'light'} aria-pressed={topbar !== 'light'} onclick={() => (topbar = 'dark')}>Dark</button>
+          <button class:on={topbar === 'light'} aria-pressed={topbar === 'light'} onclick={() => (topbar = 'light')}>Light</button>
         </div>
       </div>
+      <button class="ib restore" onclick={() => void persist(restorePreferences(), true)}>Restore defaults</button>
     {/if}
+    {#if error}<p class="error" role="alert">{error}</p>{:else if !view}<p class="val" role="status">Loading preferences…</p>{/if}
   </div>
 </div>
 
@@ -76,6 +209,9 @@
   input[type=range] { accent-color: #c4466e; }
   .found { font-size: 12px; padding: 8px 10px; border-radius: 6px; background: rgba(196, 70, 110, .12); color: #f2c4d3; }
   .found.ok { background: rgba(80, 160, 110, .14); color: #b9e8c9; }
+  .restore { align-self: flex-start; margin-top: 6px; }
+  .error { color: var(--rose); margin: 4px 0; }
+  :is(input, select):focus-visible { outline: 1px solid var(--rose); outline-offset: 2px; }
   .seg { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: #1a1a1e; }
   .seg button { flex: 1; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--soft); }
   .seg button.on { background: var(--wine); color: #fff; }

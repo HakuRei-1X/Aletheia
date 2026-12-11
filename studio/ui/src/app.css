@@ -64,3 +64,15 @@ button:focus-visible { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .22); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0s !important; animation-iteration-count: 1 !important; transition: none !important; }
 }
+
+:root.reduce-motion *, :root.reduce-motion *::before, :root.reduce-motion *::after {
+  animation-duration: 0s !important;
+  animation-iteration-count: 1 !important;
+  transition: none !important;
+}
+
+:root[data-accent="1"] { --wine: #367cff; --wine-deep: #182c50; --rose: #a8c5ff; }
+:root[data-accent="2"] { --wine: #217a58; --wine-deep: #143d2f; --rose: #89e6bd; }
+:root[data-accent="3"] { --wine: #805316; --wine-deep: #4b3014; --rose: #f5c27a; }
+:root[data-accent="4"] { --wine: #a44340; --wine-deep: #46201d; --rose: #ffaba5; }
+:root[data-accent="5"] { --wine: #634ab2; --wine-deep: #322750; --rose: #c7b6ff; }

@@ -11,6 +11,8 @@
     tool = 'select',
     snap = true,
     snapBeats = false,
+    videoHeight = 176,
+    audioHeight = 48,
     onedit,
     ondropfiles,
     oncontext,
@@ -22,6 +24,8 @@
     tool?: 'select' | 'blade';
     snap?: boolean;
     snapBeats?: boolean;
+    videoHeight?: number;
+    audioHeight?: number;
     onedit: (edit: Edit) => void;
     ondropfiles?: (paths: string[], at: number) => void;
     oncontext?: (info: { x: number; y: number; at: number; item: ItemId | null }) => void;
@@ -52,11 +56,11 @@
     if (!project) return [];
     type Spec = [string, string, Item[], boolean, number, string, string];
     const spec: Spec[] = [
-      ['V1', 'Video', project.clips, true, 44, '#2b5f8f', '#eaf2fa'],
+      ['V1', 'Video', project.clips, true, Math.round(44 * videoHeight / 176), '#2b5f8f', '#eaf2fa'],
       ...(project.effects.length ? [['FX', 'Effects', project.effects, false, 22, '#8a5a1e', '#fff1dc'] as Spec] : []),
       ...(project.images.length ? [['I1', 'Images', project.images, false, 26, '#5a4a86', '#efeaff'] as [string, string, Item[], boolean, number, string, string]] : []),
       ['T1', 'Lyrics', project.lyrics, false, 28, '#6e263d', '#fbe9ef'],
-      ['A1', 'Music', project.audio, false, 44, '#2f7a53', '#e6f7ec'],
+      ['A1', 'Music', project.audio, false, Math.round(44 * audioHeight / 48), '#2f7a53', '#e6f7ec'],
     ];
     let top = RULER;
     return spec.map(([id, name, items, byTrack, rowHeight, fill, text]) => {
@@ -66,6 +70,10 @@
       top += height;
       return lane;
     });
+  });
+  const laneHeight = $derived.by(() => {
+    const last = lanes.at(-1);
+    return last ? last.top + last.height : 0;
   });
 
   // Waveform peaks by source path, fetched once per file.
@@ -109,6 +117,7 @@
 
   let width = $state(0);
   let height = $state(0);
+  let timeline = $state<HTMLDivElement>();
   let canvas: HTMLCanvasElement | undefined = $state();
   let zoom = $state(0); // pixels per second, 0 = fit
   let scroll = $state(0); // seconds at the left edge
@@ -288,7 +297,7 @@
 
   function local(event: PointerEvent | WheelEvent) {
     const rect = canvas!.getBoundingClientRect();
-    return { px: event.clientX - rect.left, py: event.clientY - rect.top };
+    return { px: (event.clientX - rect.left) * width / rect.width, py: (event.clientY - rect.top) * height / rect.height };
   }
 
   function down(event: PointerEvent) {
@@ -354,6 +363,8 @@
 
   function wheel(event: WheelEvent) {
     if (!project) return;
+    if (!event.ctrlKey && !event.metaKey && !event.shiftKey && Math.abs(event.deltaY) > Math.abs(event.deltaX)
+        && timeline && timeline.scrollHeight > timeline.clientHeight) return;
     event.preventDefault();
     if (event.ctrlKey || event.metaKey) {
       const { px } = local(event);
@@ -376,7 +387,7 @@
   });
 </script>
 
-<div class="timeline">
+<div class="timeline" bind:this={timeline}>
   <div class="heads">
     <div style:height="{RULER}px"></div>
     {#each lanes as lane (lane.id)}
@@ -384,6 +395,7 @@
     {/each}
   </div>
   <div class="area" role="region" aria-label="Timeline drop area" bind:clientWidth={width} bind:clientHeight={height}
+    style:min-height="{laneHeight}px"
     ondragover={(e) => { if (!dragged(e)) return; e.preventDefault(); e.dataTransfer!.dropEffect = 'copy'; dropAt = timeAt(e.offsetX); }}
     ondragleave={() => (dropAt = null)}
     ondrop={(e) => { if (!dragged(e)) return; e.preventDefault(); const paths = JSON.parse(e.dataTransfer!.getData('application/x-slenvy-paths') || '[]'); const at = timeAt(e.offsetX); dropAt = null; if (paths.length) ondropfiles?.(paths, at); }}>
@@ -415,7 +427,7 @@
   .export-end span { display: block; margin-left: 4px; padding: 1px 4px; background: #121215; white-space: nowrap; font-size: 10px; }
   .playhead::before { content: ''; position: absolute; top: 0; left: -5px; border: 6px solid transparent; border-top: 8px solid #e9a2bb; border-bottom: 0; }
   .drop { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--rose); box-shadow: 0 0 0 3px rgba(233, 162, 187, .25); pointer-events: none; }
-  .timeline { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+  .timeline { flex: 1; min-height: 0; display: flex; overflow-x: hidden; overflow-y: auto; }
   .heads { width: 110px; flex: none; background: var(--panel-2); border-right: 1px solid var(--hair); }
   .head { display: flex; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid var(--hair); border-left: 3px solid var(--lane); background: color-mix(in srgb, var(--lane) 16%, #18181b); }
   .head b { font-size: 11px; min-width: 22px; padding: 1px 5px; border-radius: 4px; background: var(--lane); color: #fff; text-align: center; }

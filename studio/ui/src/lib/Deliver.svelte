@@ -6,10 +6,12 @@
   } from './api';
   import { shortTime } from './time';
 
-  let { project, onedit, onsrt }: {
+  let { project, onedit, onsrt, hardware, onhardware }: {
     project: ProjectView;
     onedit: (edit: Edit) => Promise<void>;
     onsrt: () => void;
+    hardware: boolean;
+    onhardware: (enabled: boolean) => Promise<void>;
   } = $props();
 
   const targets = [
@@ -32,12 +34,11 @@
   let target = $state<ExportOptions['platform']>('custom');
   let quality = $state<ExportOptions['quality']>('maximum');
   let multiplier = $state(1);
-  let hardware = $state(localStorage.getItem('studioHardwareExport') !== '0');
+  let savingHardware = $state(false);
   let queue = $state<ExportQueue>({ revision: -1, jobs: [] });
   let picking = $state(false);
   let error = $state('');
   let outputEdits = Promise.resolve();
-  $effect(() => localStorage.setItem('studioHardwareExport', hardware ? '1' : '0'));
 
   function accept(next: ExportQueue | null) {
     if (next && next.revision > queue.revision) queue = next;
@@ -81,6 +82,13 @@
     error = '';
     try { accept(await updateExport(id, action)); }
     catch (failure) { error = String(failure); }
+  }
+
+  async function setHardware(input: HTMLInputElement) {
+    savingHardware = true;
+    try { await onhardware(input.checked); }
+    catch (failure) { error = String(failure); input.checked = hardware; }
+    finally { savingHardware = false; }
   }
 </script>
 
@@ -139,11 +147,11 @@
       {/each}
     </div>
     <label class="check">
-      <input type="checkbox" bind:checked={hardware} />
+      <input type="checkbox" checked={hardware} disabled={savingHardware} onchange={(event) => setHardware(event.currentTarget)} />
       <span>NVIDIA hardware encoding with CPU fallback</span>
     </label>
     <div class="actions">
-      <button class="primary" disabled={picking || project.duration <= 0} onclick={start}>Add to render queue…</button>
+      <button class="primary" disabled={picking || savingHardware || project.duration <= 0} onclick={start}>Add to render queue…</button>
       <button class="ghost" disabled={!project.lyrics.length} onclick={onsrt}>Save lyrics (.srt)…</button>
     </div>
     {#if project.duration <= 0}<p class="note">Add media or lyrics to export video.</p>{/if}

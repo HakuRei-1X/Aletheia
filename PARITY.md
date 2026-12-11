@@ -4,7 +4,7 @@ Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which inclu
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
 [`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes Studio 0.9.19
-Audio, 0.9.20 Deliver, 0.9.21 Look and 0.9.22 Lyrics changes.
+Audio, 0.9.20 Deliver, 0.9.21 Look, 0.9.22 Lyrics and 0.9.23 Preferences changes.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -27,12 +27,12 @@ Studio: [shell](studio/ui/src/App.svelte), [File menu](studio/ui/src/lib/FileMen
 | Open or drop legacy `.lyricsproj` and show conversion report | Partial | Open/drop and conversion wired. Conversion notices are transient. Provide a report the user can reopen. |
 | Reopen autosaves, rename them and remove them | Partial | File menu and start panel reopen drafts. Recovery manager operations are absent. |
 | Edit menu actions | Partial | Toolbar, Tools and search cover undo/redo, split and preferences. Select all lyrics is absent. |
-| View menu actions | Partial | Inspector, viewer focus and fullscreen exist. Media pool visibility, Lite preview semantics, ambient and reduced-motion settings are gaps. |
+| View menu actions | Done | Inspector, viewer focus and fullscreen are accessible. Preferences exposes media pool visibility, Lite and motion controls. |
 | Playback menu actions | Done | Transport, shortcuts and search offer playback and navigation. |
 | Workspace tabs and guided Back/Next navigation | Partial | Media, Edit, Audio, Lyrics, Look and Deliver exist. Guided/narrow-window navigation is outstanding. |
 | Help menu, keyboard reference and version | Partial | Version badge and shortcut hints exist. The keyboard reference and its `?` shortcut are absent. |
 | Ctrl+K action search, keyboard results and selection | Partial | Search and keyboard results exist. Fit and shortcut reference entries are absent. |
-| Startup and app/preview fullscreen | Partial | Startup animation and window fullscreen are wired. Verify startup orb parity and add isolated viewer fullscreen. |
+| Startup and app/preview fullscreen | Partial | Startup orb and window fullscreen are wired. Isolated viewer fullscreen is outstanding. |
 
 ## Media, viewer and timeline
 
@@ -99,7 +99,7 @@ Studio: [Lyrics](studio/ui/src/lib/Lyrics.svelte), [Look](studio/ui/src/lib/Look
 | Multi-select, marquee, select all, merge and batch delete | Partial | Ctrl/Shift selection, Ctrl+A, merge and batch deletion are wired. Timeline marquee remains. |
 | Confidence/review filters, line audition and mark reviewed | Done | Lyrics exposes review and confidence filters, audition and per-line or selected review state. |
 | Correct lyric timing, shift selected/all, stretch and retime | Partial | Timing fields and shifting selected/all cues are present. Stretch and retime controls remain. |
-| Published-lyrics lookup, alignment, review and one-undo corrections | Partial | Studio adds LRCLIB lookup and per-correction selection. Live lookup remains unverified. |
+| Published-lyrics lookup, alignment, review and one-undo corrections | Done | Studio adds LRCLIB lookup and per-correction selection. The Windows command returned a matching result from the live service. |
 | Text font/weight/case, fill, spacing, line layout and positioning | Done | Text panel exposes caption typography, fill, layout and position fields. |
 | Outline, shadow, neon glow, panel/background, shading and foreground depth | Done | Text sections edit the shared style and foreground settings. |
 | Built-in caption presets, scopes, saved/imported looks, assign/mix looks | Done | Look shares Classic's preset catalog and scopes. Lyrics can assign and cycle looks across selected lines. |
@@ -137,14 +137,14 @@ Classic inventory: [all preference sections](src/prefs.rs) and
 
 | Classic option | Studio | Evidence or remaining work |
 | --- | --- | --- |
-| Interface scale and accent | Missing | No controls or shared preference application. Preserve the default Studio palette. |
-| Start page and Edit media pool visibility | Missing | Studio starts on Edit with the pool. |
-| Ambient and reduced interface motion | Missing | No equivalent preference controls. |
-| Preview quality and start muted | Partial | Fast/Exact toggle exists. Classic Lite mode and start-muted preference are absent. |
-| Arrow-key step and video/audio lane heights | Missing | Studio uses one-frame arrows and fixed lane sizing. |
+| Interface scale and accent | Done | Shared Classic settings apply to Studio and Céline's separate window. The default retains the Studio palette. |
+| Start page and Edit media pool visibility | Done | Studio uses the shared workflow index and preserves the media pool preference. |
+| Ambient and reduced interface motion | Done | Ambient scenes and motion respond to the shared choices. |
+| Preview quality and start muted | Done | Lite renders reduced-resolution frames. Preview can start muted and toggle sound during playback. |
+| Arrow-key step and video/audio lane heights | Done | Studio applies the shared seek step and maps classic lane settings to the existing Studio default heights. |
 | Default Whisper model, language, mode, lead-in and alignment | Done | Preferences share relevant JSON fields with Classic. |
 | Autosave interval | Done | Studio loads and stores the interval and uses it in the session. |
-| Hardware export and restore defaults | Partial | Deliver remembers hardware encoding in Studio. The shared preferences setting and restore defaults are outstanding. |
+| Hardware export and restore defaults | Done | Deliver uses the shared hardware setting. Restore defaults resets the settings this dialog owns. |
 | Built-in / GGUF / own server, model paths / endpoint / key | Done | Céline settings provide the three backend choices. Real-model smoke test is outstanding. |
 
 ## Céline
@@ -175,9 +175,9 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | Keys and behavior | Studio | Evidence or remaining work |
 | --- | --- | --- |
 | Ctrl+S, Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y, Ctrl+K, Ctrl+, | Done | Save, history, search and preferences handlers. |
-| Space and J/K/L | Partial | Shuttle keys exist. J steps ten frames in Studio, ten configured seek steps in Classic. |
+| Space and J/K/L | Done | Shuttle keys and Classic's ten configured seek steps are wired. |
 | Comma/period and Home/End | Done | Frame step and timeline bounds. |
-| Left/Right and Shift+Left/Right | Partial | Shift uses one second. Unmodified arrows use a frame and need the Classic preference. |
+| Left/Right and Shift+Left/Right | Done | Unmodified arrows use the shared seek step. Shift uses one second. |
 | S | Done | Split at playhead. |
 | Alt+P, F11, Esc | Partial | Viewer focus, fullscreen and selected dismissals exist. Compare Esc in viewer fullscreen and lyric selection. |
 | Ctrl+A and Delete in Lyrics | Done | Select visible cues and delete selected cues, including keyboard routes. |
@@ -196,7 +196,7 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | One-file Windows release and install | Partial | The PC 0.9.18 MSVC executable uses the static WebView2 loader. Verify isolated launch and produce/test the single-file installer. |
 | Every page and shortcut on Windows | Partial | Source review done. Run the desktop pass with a project containing audio, video, captions and an image. |
 | Undo/redo, timing, stutter and memory | Partial | Existing checks provide a baseline. Add regression tests for fixes and run repeated edit/play/scrub cycles. |
-| LRCLIB, Whisper and Céline with real data | Partial | Live results are pending. |
+| LRCLIB, Whisper and Céline with real data | Partial | Live LRCLIB and Whisper were verified on Windows. Céline with a real model remains outstanding. |
 
 Work order: Audio, Deliver, Look, Lyrics, Preferences, Céline, Fast effects,
 scrubbing/native decoding, installer, then full regression and release checks.
