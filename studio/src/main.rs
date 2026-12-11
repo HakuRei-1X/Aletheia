@@ -406,19 +406,49 @@ fn lyric_check(app: State<'_, App>, plain: Option<String>, synced: Option<String
     Ok(serde_json::json!({ "check": check, "published": published }))
 }
 
-/// Asks where to save, then exports to MP4. Progress comes as `export` events.
+/// Freezes the current project and settings into a queued MP4 export.
 #[tauri::command]
-fn export_video(handle: tauri::AppHandle, app: State<'_, App>, platform: String, quality: String) -> Result<Option<String>, String> {
-    let project = with_session(&app, |s| Ok(s.project.clone()))?;
+async fn export_video(
+    handle: tauri::AppHandle, app: State<'_, App>, platform: String, quality: String, multiplier: f64, hardware: bool,
+) -> Result<Option<deliver::Snapshot>, String> {
+    let settings = deliver::settings(&platform, &quality, multiplier)?;
+    let mut project = with_session(&app, |s| Ok(s.project.clone()))?;
+    if let (true, Some(song), None) = (project.end_at_audio, &project.song, project.song_duration) {
+        let song = song.clone();
+        let seconds = tauri::async_runtime::spawn_blocking(move || sl_envy_engine::media::probe_audio_duration(&song))
+            .await.map_err(|e| e.to_string())?
+            .map_err(|e| format!("Could not read main song length: {e}"))?;
+        project.song_duration = Some(seconds);
+    }
+    if project.duration() <= 0.0 { return Err("There's nothing on the timeline to export.".into()); }
     let name = if project.name.trim().is_empty() { "Sl-Envy export".to_owned() } else { project.name.clone() };
-    let Some(path) = rfd::FileDialog::new().add_filter("MP4", &["mp4"]).set_file_name(format!("{name}.mp4")).save_file() else { return Ok(None) };
-    app.player.pause();
-    app.deliver.start(handle, project, path.clone(), deliver::settings(&platform, &quality))?;
-    Ok(Some(path.display().to_string()))
+    let Some(file) = rfd::AsyncFileDialog::new().set_title("Save export").add_filter("MP4", &["mp4"])
+        .set_file_name(format!("{name}.mp4")).save_file().await else { return Ok(None) };
+    let path = file.path().to_path_buf();
+    if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")) {
+        return Err("Choose a file name ending in .mp4.".into());
+    }
+    let request = sl_envy_engine::export::ExportRequest { project, path, hardware, settings };
+    app.deliver.enqueue(&handle, request).map(Some)
 }
 
 #[tauri::command]
-fn cancel_export(app: State<'_, App>) { app.deliver.cancel(); }
+fn export_queue(app: State<'_, App>) -> deliver::Snapshot { app.deliver.snapshot() }
+
+#[tauri::command]
+fn cancel_export(app: State<'_, App>, handle: tauri::AppHandle, id: u64) -> Result<deliver::Snapshot, String> {
+    app.deliver.cancel(&handle, id)
+}
+
+#[tauri::command]
+fn remove_export(app: State<'_, App>, handle: tauri::AppHandle, id: u64) -> Result<deliver::Snapshot, String> {
+    app.deliver.remove(&handle, id)
+}
+
+#[tauri::command]
+fn retry_export(app: State<'_, App>, handle: tauri::AppHandle, id: u64) -> Result<deliver::Snapshot, String> {
+    app.deliver.retry(&handle, id)
+}
 
 /// Shows an exported file in Explorer.
 #[tauri::command]
@@ -582,7 +612,7 @@ fn main() {
                 _ => responder.respond(missing()),
             }
         })
-        .invoke_handler(tauri::generate_handler![preferences, set_preferences, generate_captions, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, import_paths, recent_projects, autosaves, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, inspect, waveform, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_video, cancel_export, reveal, look, save, play, pause])
+        .invoke_handler(tauri::generate_handler![preferences, set_preferences, generate_captions, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, import_paths, recent_projects, autosaves, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, inspect, waveform, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, save, play, pause])
         .run(tauri::generate_context!())
         .expect("Sl-Envy Studio could not start");
 }

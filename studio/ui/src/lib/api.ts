@@ -17,6 +17,7 @@ export type Edit =
   | { op: 'set'; item: ItemId; key: string; value: number | boolean | string }
   | { op: 'texts'; changes: [number, string][] }
   | { op: 'look'; key: string; value: number | boolean | string }
+  | { op: 'output'; name?: string; fps?: number; size?: OutputSize }
   | { op: 'tool'; name: string; at?: number; value?: unknown }
   | { op: 'undo' } | { op: 'redo' };
 export interface DragRequest { item: ItemId; handle: Handle; delta: number; scale: number; snap: boolean; snap_beats: boolean; playhead: number; bypass: boolean }
@@ -189,26 +190,79 @@ export async function lyricCheck(match: LyricMatch): Promise<{ check: { correcti
   return invoke('lyric_check', { plain: match.plain, synced: match.synced });
 }
 
-export interface ExportEvent { progress: number | null; done: string | null; error: string | null; cancelled: boolean }
-export async function exportVideo(platform: string, quality: string): Promise<string | null> {
-  if (!inTauri) {
-    let p = 0;
-    const t = setInterval(() => {
-      p = Math.min(1, p + 0.1);
-      exportListeners.forEach((f) => f(p >= 1 ? { progress: 1, done: 'C:/Videos/Nightfall Edit.mp4', error: null, cancelled: false } : { progress: p, done: null, error: null, cancelled: false }));
-      if (p >= 1) clearInterval(t);
+export const outputSizes = [
+  { id: '720p', name: '720p', width: 1280, height: 720 },
+  { id: '1080p', name: '1080p', width: 1920, height: 1080 },
+  { id: '9:16', name: 'Portrait 9:16', width: 1080, height: 1920 },
+  { id: '1:1', name: 'Square 1:1', width: 1080, height: 1080 },
+  { id: '4:5', name: 'Portrait 4:5', width: 1080, height: 1350 },
+] as const;
+export type OutputSize = typeof outputSizes[number]['id'];
+
+export interface ExportOptions {
+  platform: 'custom' | 'tiktok' | 'reel' | 'story' | 'android';
+  quality: 'fast' | 'high' | 'maximum';
+  multiplier: number;
+  hardware: boolean;
+}
+export interface ExportJob {
+  id: number;
+  path: string;
+  status: 'queued' | 'running' | 'cancelling' | 'done' | 'failed' | 'cancelled';
+  progress: number | null;
+  error: string | null;
+}
+export interface ExportQueue { revision: number; jobs: ExportJob[] }
+
+const demoExports: ExportQueue = { revision: 0, jobs: [] };
+const exportListeners = new Set<(queue: ExportQueue) => void>();
+let demoExportId = 0;
+let demoExportTimer: ReturnType<typeof setInterval> | undefined;
+
+function demoQueueChanged(): ExportQueue {
+  demoExports.revision++;
+  const snapshot = structuredClone(demoExports);
+  for (const listener of exportListeners) listener(snapshot);
+  if (!demoExportTimer && demoExports.jobs.some((job) => job.status === 'queued')) {
+    demoExportTimer = setInterval(() => {
+      const next = demoExports.jobs.find((job) => job.status === 'running') ?? demoExports.jobs.find((job) => job.status === 'queued');
+      if (!next) { clearInterval(demoExportTimer); demoExportTimer = undefined; return; }
+      next.progress = Math.min(1, (next.progress ?? 0) + 0.05);
+      next.status = next.progress === 1 ? 'done' : 'running';
+      demoQueueChanged();
     }, 150);
-    return 'C:/Videos/Nightfall Edit.mp4';
   }
-  return invoke<string | null>('export_video', { platform, quality });
+  return snapshot;
 }
-const exportListeners: ((e: ExportEvent) => void)[] = [];
-export function onExport(f: (e: ExportEvent) => void) {
-  if (!inTauri) { exportListeners.push(f); return () => exportListeners.splice(exportListeners.indexOf(f), 1); }
-  const stop = listen<ExportEvent>('export', (e) => f(e.payload));
-  return () => { stop.then((u) => u()); };
+
+export async function exportQueue(): Promise<ExportQueue> {
+  return inTauri ? invoke<ExportQueue>('export_queue') : structuredClone(demoExports);
 }
-export async function cancelExport() { if (inTauri) await invoke('cancel_export'); }
+
+export async function exportVideo(options: ExportOptions): Promise<ExportQueue | null> {
+  if (inTauri) return invoke('export_video', { ...options });
+  const id = ++demoExportId;
+  demoExports.jobs.push({ id, path: `C:/Videos/${demo.project?.name || 'Edit'} ${id}.mp4`, status: 'queued', progress: null, error: null });
+  return demoQueueChanged();
+}
+
+export async function onExportQueue(listener: (queue: ExportQueue) => void): Promise<() => void> {
+  if (inTauri) return listen<ExportQueue>('export-queue', ({ payload }) => listener(payload));
+  exportListeners.add(listener);
+  return () => { exportListeners.delete(listener); };
+}
+
+export async function updateExport(id: number, action: 'cancel' | 'remove' | 'retry'): Promise<ExportQueue> {
+  if (inTauri) return invoke<ExportQueue>(`${action}_export`, { id });
+  const index = demoExports.jobs.findIndex((job) => job.id === id);
+  if (index >= 0) {
+    const job = demoExports.jobs[index];
+    if (action === 'remove') demoExports.jobs.splice(index, 1);
+    else if (action === 'cancel') job.status = 'cancelled';
+    else { job.status = 'queued'; job.progress = null; }
+  }
+  return demoQueueChanged();
+}
 export async function reveal(path: string) { if (inTauri) await invoke('reveal', { path }); }
 
 export async function look(): Promise<Inspection> {
@@ -383,6 +437,12 @@ const demo = {
       }
     }
     if (change.op === 'look') this.looks[change.key] = change.value;
+    if (change.op === 'output') {
+      if (change.name !== undefined) p.name = change.name.trim();
+      if (change.fps !== undefined) p.fps = Math.min(240, Math.max(24, change.fps));
+      const size = outputSizes.find((size) => size.id === change.size);
+      if (size) { p.width = size.width; p.height = size.height; }
+    }
     if (change.op === 'texts') for (const [i, text] of change.changes) p.lyrics[i].name = text;
     if (change.op === 'tool') {
       const t = (p.tracks ??= { show_video: true, mute_video: false, show_audio: true, mute_audio: false, show_lyrics: true, lock_lyrics: false, show_images: true, show_adjustments: true, mix_game_audio: false });

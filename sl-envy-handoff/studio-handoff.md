@@ -1,5 +1,20 @@
 # Sl-Envy Studio handoff
 
+## Studio 0.9.20 · 2026-12-12
+
+Deliver now runs a serial render queue with per-job project snapshots,
+progress, cancellation, removal, recent history and retry. Queued exports
+continue across page and project changes. Export jobs use the shared NVIDIA
+encoder with CPU fallback when enabled.
+
+Deliver includes the Classic project name, size presets, frame rate,
+quality, original bitrate multipliers and SRT export. The hardware toggle is
+saved in Studio and will move into the shared preferences during that phase.
+
+The lockfile tests passed in the Deliver checkout (88 engine, 80 Classic,
+nine Studio and three Fast audio tests). Desktop export verification is
+pending. Look is the next parity step.
+
 ## Studio 0.9.19 · 2026-12-12
 
 Branch `studio-0.9` is based on remote `f32a5a1` (0.9.16) and includes the

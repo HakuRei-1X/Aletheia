@@ -1,10 +1,16 @@
 <script lang="ts">
-  // The Deliver page: pick where the video is going, then export to MP4.
   import { onMount } from 'svelte';
-  import { cancelExport, exportVideo, onExport, reveal, type ProjectView } from './api';
+  import {
+    exportQueue, exportVideo, onExportQueue, outputSizes, reveal, updateExport,
+    type Edit, type ExportJob, type ExportOptions, type ExportQueue, type ProjectView,
+  } from './api';
   import { shortTime } from './time';
 
-  let { project }: { project: ProjectView } = $props();
+  let { project, onedit, onsrt }: {
+    project: ProjectView;
+    onedit: (edit: Edit) => Promise<void>;
+    onsrt: () => void;
+  } = $props();
 
   const targets = [
     { id: 'custom', name: 'Original', detail: 'Project size and frame rate' },
@@ -12,32 +18,69 @@
     { id: 'reel', name: 'Reels', detail: 'Instagram vertical' },
     { id: 'story', name: 'Stories', detail: 'Short vertical' },
     { id: 'android', name: 'Phone', detail: 'Smaller file for sharing' },
-  ];
+  ] as const;
   const qualities = [
     { id: 'fast', name: 'Small file' },
     { id: 'high', name: 'High' },
     { id: 'maximum', name: 'Best' },
-  ];
-  let target = $state('custom');
-  let quality = $state('maximum');
-  let progress = $state<number | null>(null);
-  let output = $state<string | null>(null);
-  let done = $state<string | null>(null);
-  let error = $state<string | null>(null);
+  ] as const;
+  const bitrates = [1, 1.5, 2, 3];
+  const status: Record<ExportJob['status'], string> = {
+    queued: 'Queued', running: 'Rendering', cancelling: 'Cancelling…',
+    done: 'Saved', failed: 'Failed', cancelled: 'Cancelled',
+  };
+  let target = $state<ExportOptions['platform']>('custom');
+  let quality = $state<ExportOptions['quality']>('maximum');
+  let multiplier = $state(1);
+  let hardware = $state(localStorage.getItem('studioHardwareExport') !== '0');
+  let queue = $state<ExportQueue>({ revision: -1, jobs: [] });
+  let picking = $state(false);
+  let error = $state('');
+  let outputEdits = Promise.resolve();
+  $effect(() => localStorage.setItem('studioHardwareExport', hardware ? '1' : '0'));
 
-  onMount(() => onExport((e) => {
-    if (e.progress !== null) progress = e.progress;
-    if (e.done) { done = e.done; progress = null; }
-    if (e.error) { error = e.error; progress = null; }
-    if (e.cancelled) { progress = null; error = 'Export cancelled.'; }
-  }));
+  function accept(next: ExportQueue | null) {
+    if (next && next.revision > queue.revision) queue = next;
+  }
+
+  onMount(() => {
+    let live = true;
+    let unlisten: (() => void) | undefined;
+    void (async () => {
+      const stop = await onExportQueue((next) => { if (live) accept(next); });
+      if (!live) { stop(); return; }
+      unlisten = stop;
+      const snapshot = await exportQueue();
+      if (live) accept(snapshot);
+    })().catch((failure) => { if (live) error = String(failure); });
+    return () => { live = false; unlisten?.(); };
+  });
+
+  function pickTarget(next: ExportOptions['platform']) {
+    if (next === target) return;
+    target = next;
+    if (next !== 'custom') { quality = 'high'; multiplier = 1; }
+  }
+
+  function changeOutput(change: Extract<Edit, { op: 'output' }>) {
+    outputEdits = outputEdits.then(() => onedit(change));
+  }
 
   async function start() {
-    error = null; done = null;
+    picking = true;
+    error = '';
+    const options = { platform: target, quality, multiplier, hardware };
     try {
-      output = await exportVideo(target, quality);
-      if (output) progress = 0;
-    } catch (e) { error = String(e); }
+      await outputEdits;
+      accept(await exportVideo(options));
+    } catch (failure) { error = String(failure); }
+    finally { picking = false; }
+  }
+
+  async function updateJob(id: number, action: 'cancel' | 'remove' | 'retry') {
+    error = '';
+    try { accept(await updateExport(id, action)); }
+    catch (failure) { error = String(failure); }
   }
 </script>
 
@@ -47,32 +90,95 @@
     <h3>Where is it going?</h3>
     <div class="targets">
       {#each targets as t (t.id)}
-        <button class:on={target === t.id} aria-pressed={target === t.id} onclick={() => (target = t.id)} disabled={progress !== null}>
+        <button class:on={target === t.id} aria-pressed={target === t.id} onclick={() => pickTarget(t.id)}>
           <strong>{t.name}</strong><span>{t.detail}</span>
         </button>
       {/each}
     </div>
+    <h3>Quality</h3>
+    <div class="seg">
+      {#each qualities as q (q.id)}
+        <button class:on={quality === q.id} aria-pressed={quality === q.id} onclick={() => (quality = q.id)}>{q.name}</button>
+      {/each}
+    </div>
     {#if target === 'custom'}
-      <h3>Quality</h3>
+      <h3>Bitrate</h3>
       <div class="seg">
-        {#each qualities as q (q.id)}
-          <button class:on={quality === q.id} aria-pressed={quality === q.id} onclick={() => (quality = q.id)} disabled={progress !== null}>{q.name}</button>
+        {#each bitrates as rate (rate)}
+          <button class:on={multiplier === rate} aria-pressed={multiplier === rate} onclick={() => (multiplier = rate)}>{rate === 1 ? 'Auto' : `${rate}×`}</button>
         {/each}
       </div>
     {/if}
-    {#if progress !== null}
-      <div class="progress" role="progressbar" aria-valuenow={Math.round(progress * 100)} aria-valuemin="0" aria-valuemax="100">
-        <div style:width="{progress * 100}%"></div>
+    {#if target === 'story' && project.duration > 60.5}
+      <p class="note">This edit exceeds the 60-second Story duration.</p>
+    {/if}
+
+    <h3>Output</h3>
+    <div class="fields">
+      <label>Project name
+        <input value={project.name} onchange={(event) => changeOutput({ op: 'output', name: event.currentTarget.value })}
+          onkeydown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
+      </label>
+      <label>Frames per second
+        <input type="number" min="24" max="240" step="any" value={project.fps}
+          onchange={(event) => {
+            const fps = event.currentTarget.valueAsNumber;
+            if (Number.isFinite(fps)) {
+              const clamped = Math.min(240, Math.max(24, fps));
+              event.currentTarget.value = String(clamped);
+              changeOutput({ op: 'output', fps: clamped });
+            } else event.currentTarget.value = String(project.fps);
+          }}
+          onkeydown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
+      </label>
+    </div>
+    <div class="format">
+      {#each outputSizes as size (size.id)}
+        {@const active = size.width === project.width && size.height === project.height}
+        <button class="ghost" class:on={active} aria-pressed={active} onclick={() => changeOutput({ op: 'output', size: size.id })}>{size.name}</button>
+      {/each}
+    </div>
+    <label class="check">
+      <input type="checkbox" bind:checked={hardware} />
+      <span>NVIDIA hardware encoding with CPU fallback</span>
+    </label>
+    <div class="actions">
+      <button class="primary" disabled={picking || project.duration <= 0} onclick={start}>Add to render queue…</button>
+      <button class="ghost" disabled={!project.lyrics.length} onclick={onsrt}>Save lyrics (.srt)…</button>
+    </div>
+    {#if project.duration <= 0}<p class="note">Add media or lyrics to export video.</p>{/if}
+    {#if error}<p class="error" role="alert">{error}</p>{/if}
+
+    <h3>Render queue</h3>
+    {#if !queue.jobs.length}<p class="note">Queue is empty.</p>{/if}
+    {#each queue.jobs as job (job.id)}
+      {@const name = job.path.split(/[\\/]/).pop() ?? job.path}
+      {@const percent = Math.round((job.progress ?? 0) * 100)}
+      <div class="job">
+        <div class="row">
+          <strong title={job.path}>{name}</strong>
+          <span class:done={job.status === 'done'}>{status[job.status]}{job.status === 'running' ? ` ${percent}%` : ''}</span>
+        </div>
+        {#if job.status === 'running' || job.status === 'cancelling'}
+          <div class="progress" role="progressbar" aria-label={`Rendering ${name}`} aria-valuenow={percent} aria-valuemin="0" aria-valuemax="100">
+            <div style:width="{percent}%"></div>
+          </div>
+        {/if}
+        {#if job.error}<p class="error">{job.error}</p>{/if}
+        <div class="actions">
+          {#if job.status === 'running'}
+            <button class="ghost" onclick={() => updateJob(job.id, 'cancel')}>Cancel</button>
+          {:else if job.status === 'queued'}
+            <button class="ghost" onclick={() => updateJob(job.id, 'remove')}>Remove</button>
+          {:else if job.status === 'failed' || job.status === 'cancelled'}
+            <button class="ghost" onclick={() => updateJob(job.id, 'retry')}>Retry</button>
+            <button class="ghost" onclick={() => updateJob(job.id, 'remove')}>Remove</button>
+          {:else if job.status === 'done'}
+            <button class="ghost" onclick={() => reveal(job.path)}>Show in folder</button>
+          {/if}
+        </div>
       </div>
-      <div class="row"><span>Exporting… {Math.round(progress * 100)}%</span><button class="ghost" onclick={cancelExport}>Cancel</button></div>
-    {:else}
-      <button class="primary" onclick={start}>Export MP4…</button>
-    {/if}
-    {#if done}
-      <div class="done"><span>Saved {done.split(/[\\/]/).pop()}</span><button class="ghost" onclick={() => reveal(done!)}>Show in folder</button></div>
-    {/if}
-    {#if error}<p class="error">{error}</p>{/if}
-    <p class="note">Exports use the same renderer as the viewer, so what you see is what you get.</p>
+    {/each}
   </div>
 </section>
 
@@ -92,8 +198,19 @@
   .ghost { height: 28px; padding: 0 12px; border-radius: 7px; border: 1px solid #34343a; background: transparent; color: var(--soft); }
   .progress { height: 8px; border-radius: 4px; background: #141416; overflow: hidden; }
   .progress div { height: 100%; background: linear-gradient(90deg, var(--wine), var(--rose)); transition: width .2s; }
-  .row, .done { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--soft); }
-  .done span { color: #8fd6ac; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--soft); }
+  .row strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row span { flex: none; }
+  .done { color: #8fd6ac; }
+  .fields { display: grid; grid-template-columns: 1fr 112px; gap: 8px; }
+  .fields label { display: grid; gap: 4px; min-width: 0; color: var(--soft); }
+  .fields input { width: 100%; min-width: 0; height: 28px; padding: 0 6px; border: 1px solid var(--hair); border-radius: 6px; background: #19191c; color: var(--text); font: inherit; box-sizing: border-box; }
+  .fields input:focus-visible, .ghost:focus-visible { outline: 1px solid var(--rose); }
+  .actions, .format, .check { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .check { color: var(--soft); }
+  .check input { accent-color: var(--wine); }
+  .format .on { border-color: var(--wine); color: var(--text); }
+  .job { display: grid; gap: 8px; border-top: 1px solid var(--hair); padding-top: 8px; }
   .error { margin: 0; color: var(--rose); }
   .note { margin: 0; font-size: 11px; color: var(--muted); }
 </style>

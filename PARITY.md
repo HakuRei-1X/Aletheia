@@ -3,8 +3,8 @@
 Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which includes
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
-[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes the Studio 0.9.19
-Audio changes.
+[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes Studio 0.9.19
+Audio and 0.9.20 Deliver changes.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -121,13 +121,13 @@ Classic inventory: [queue and export inspector](src/main.rs),
 
 | Classic feature | Studio | Evidence or remaining work |
 | --- | --- | --- |
-| MP4 export, progress, cancellation, failure and reveal | Done | Single-job worker and Deliver UI. Test state across page changes. |
-| Render queue, remove pending jobs, history and retry | Missing | Worker accepts one active job. |
-| NVIDIA hardware encoding with CPU fallback | Missing | Studio explicitly requests CPU. Engine already has the Classic implementation. |
+| MP4 export, progress, cancellation, failure and reveal | Done | Deliver uses the shared engine and app-level queue. |
+| Render queue, remove pending jobs, history and retry | Done | The queue renders project snapshots in order, exposes recent jobs across page changes and retries the original settings. |
+| NVIDIA hardware encoding with CPU fallback | Done | Deliver can request the shared NVIDIA encoder and fall back to CPU. |
 | Original, social targets and quality | Done | Original, TikTok, Reels, Stories and Phone with the engine settings. |
-| Output size/aspect presets, FPS edit and export name | Partial | Target presets and read-only size/FPS exist. Classic direct project size/FPS/name controls are absent. |
-| Encoding multiplier and export settings | Partial | Renderer receives the same settings type. Studio fixes multiplier at 1. |
-| Save SRT directly from Deliver | Partial | SRT output is reachable in File. |
+| Output size/aspect presets, FPS edit and export name | Done | Deliver edits the project name, frame rate and Classic's five size presets with undo. |
+| Encoding multiplier and export settings | Done | Original exports expose Classic's bitrate multipliers. Social targets use the same engine caps. |
+| Save SRT directly from Deliver | Done | Deliver and File call the same SRT export action. |
 
 ## Preferences
 
@@ -144,7 +144,7 @@ Classic inventory: [all preference sections](src/prefs.rs) and
 | Arrow-key step and video/audio lane heights | Missing | Studio uses one-frame arrows and fixed lane sizing. |
 | Default Whisper model, language, mode, lead-in and alignment | Done | Preferences share relevant JSON fields with Classic. |
 | Autosave interval | Done | Studio loads and stores the interval and uses it in the session. |
-| Hardware export and restore defaults | Missing | No equivalent controls. |
+| Hardware export and restore defaults | Partial | Deliver remembers hardware encoding in Studio. The shared preferences setting and restore defaults are outstanding. |
 | Built-in / GGUF / own server, model paths / endpoint / key | Done | Céline settings provide the three backend choices. Real-model smoke test is outstanding. |
 
 ## Céline

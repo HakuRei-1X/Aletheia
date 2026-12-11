@@ -24,7 +24,7 @@
     title: 'Main song',
     kind: 'Audio',
     properties: mixer.song ? [{
-      key: 'song_volume', label: 'Main song volume', section: 'Level',
+      key: 'song_volume', label: 'Song volume', section: 'Level',
       control: { type: 'number', min: 0, max: 2, step: 0.01, unit: '×' }, value: mixer.song_volume,
     }] : [],
   });

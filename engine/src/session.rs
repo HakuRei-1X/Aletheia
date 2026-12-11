@@ -29,12 +29,44 @@ pub enum Edit {
     Set { item: Item, key: String, value: serde_json::Value },
     /// A Look page change: see `inspect::set_look`.
     Look { key: String, value: serde_json::Value },
+    /// Project output settings edited together by Deliver.
+    Output {
+        name: Option<String>,
+        fps: Option<f64>,
+        size: Option<OutputSize>,
+    },
     /// New text for several lyric lines at once (timings stay).
     Texts { changes: Vec<(usize, String)> },
     /// A project-wide tool: track switches, mixing, timeline edits and beat cuts.
     Tool { name: String, #[serde(default)] at: f64, #[serde(default)] value: serde_json::Value },
     Undo,
     Redo,
+}
+
+#[derive(Deserialize)]
+pub enum OutputSize {
+    #[serde(rename = "720p")]
+    P720,
+    #[serde(rename = "1080p")]
+    P1080,
+    #[serde(rename = "9:16")]
+    Portrait,
+    #[serde(rename = "1:1")]
+    Square,
+    #[serde(rename = "4:5")]
+    PortraitFourFive,
+}
+
+impl OutputSize {
+    fn dimensions(&self) -> (u32, u32) {
+        match self {
+            Self::P720 => (1280, 720),
+            Self::P1080 => (1920, 1080),
+            Self::Portrait => (1080, 1920),
+            Self::Square => (1080, 1080),
+            Self::PortraitFourFive => (1080, 1350),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -121,6 +153,20 @@ impl Session {
             }
             Edit::Look { key, value } => {
                 if !crate::inspect::set_look(p, &key, &value)? { return Ok(false); }
+            }
+            Edit::Output { name, fps, size } => {
+                if fps.is_some_and(|fps| !fps.is_finite()) {
+                    return Err("Enter a valid frame rate.".into());
+                }
+                let fps = fps.map(|fps| fps.clamp(24.0, 240.0)).unwrap_or(p.fps);
+                let size = size.map(|size| size.dimensions()).unwrap_or((p.export_width, p.export_height));
+                let renamed = name.as_deref().is_some_and(|name| name.trim() != p.name);
+                if !renamed && fps == p.fps && size == (p.export_width, p.export_height) {
+                    return Ok(false);
+                }
+                if let Some(name) = name { p.name = name.trim().to_owned(); }
+                p.fps = fps;
+                (p.export_width, p.export_height) = size;
             }
             Edit::Tool { name, at, value } => {
                 let on = value.as_bool();
@@ -357,6 +403,24 @@ mod tests {
         assert!(!session.project.end_at_audio);
         assert!(session.apply(Edit::Undo).unwrap());
         assert!(session.project.end_at_audio);
+    }
+
+    #[test]
+    fn output_edits_are_atomic_and_undoable() {
+        let mut session = session();
+        let before = (session.project.name.clone(), session.project.fps, session.project.export_width, session.project.export_height);
+        let invalid = Edit::Output { name: Some("Changed".into()), fps: Some(f64::NAN), size: Some(OutputSize::Square) };
+        assert!(session.apply(invalid).is_err());
+        assert_eq!(session.project.name, before.0);
+        assert!(!session.history.can_undo());
+
+        let edit: Edit = serde_json::from_str(r#"{"op":"output","name":"Portrait","fps":48,"size":"9:16"}"#).unwrap();
+        assert!(session.apply(edit).unwrap());
+        assert_eq!(session.project.name, "Portrait");
+        assert_eq!((session.project.fps, session.project.export_width, session.project.export_height), (48.0, 1080, 1920));
+        assert!(session.apply(Edit::Undo).unwrap());
+        assert_eq!((session.project.name.as_str(), session.project.fps, session.project.export_width, session.project.export_height),
+            (before.0.as_str(), before.1, before.2, before.3));
     }
 
     #[test]
