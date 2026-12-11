@@ -110,7 +110,7 @@ Studio: [Lyrics](studio/ui/src/lib/Lyrics.svelte), [Look](studio/ui/src/lib/Look
 | Picture grade, transforms, film effects and grade presets | Done | Picture panel exposes Classic controls and named grade looks. |
 | Stylize, neon edges, impact presets, timed adjustments and motion blur | Done | Picture panel authors effects on the shared timeline and supports adding impacts on the beat. |
 | Chroma key, color sampler, matte modes, mask trace and mask animation | Done | Overlays & key can sample source frames, show the matte, trace a mask and edit its bounds. Desktop verification is pending. |
-| Gameplay subject and weapon/hand mask generation, progress and cancel | Missing | Studio can render supported saved masks. There is no mask-generation UI. |
+| Gameplay subject and weapon/hand mask generation, progress and cancel | Done | Studio uses Classic's local segmentation worker. Windows verified both modes, live progress, cancellation, matte view, removal and undo, and render after saving and reopening the project. |
 | Image overlays: position, size, opacity, timing, fade and animation | Done | The overlay editor exposes fields, presets and keyframes. |
 | Cinematic bars: create, adjust ranges and enter/exit animation | Done | Overlays & key can create, edit and remove bar ranges, including height and transitions. |
 
@@ -180,7 +180,7 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | Comma/period and Home/End | Done | Frame step and timeline bounds. |
 | Left/Right and Shift+Left/Right | Done | Unmodified arrows use the shared seek step. Shift uses one second. |
 | S | Done | Split at playhead. |
-| Alt+P, F11, Esc | Partial | Windows verified Alt+P focus from Media and leaving focus with Esc. Compare fullscreen and lyric dismissal behavior. |
+| Alt+P, F11, Esc | Partial | Windows verified Alt+P focus from Media, leaving focus with Esc and toggling native fullscreen with F11. Compare Esc in fullscreen and lyric selection. |
 | Ctrl+A and Delete in Lyrics | Done | Select visible cues and delete selected cues, including keyboard routes. |
 | +, -, 0 and ? | Done | Windows verified zoom in/out, fit and the shortcut reference. |
 | Alt+F4 | Done | Windows window close. |
@@ -195,8 +195,8 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | Fast gamma, posterize, duotone, pixelate, neon edges, grain, RGB split and text effects | Partial | Fast hands affected projects to the shared Exact renderer. Windows playback verified the fallback with gamma. Native Fast rendering remains outstanding. |
 | Smooth scrubbing and native decoding | Partial | Exact uses half-size, frame-aligned drafts during scrubs and a bounded cache for revisits. Windows testing verified a cache hit after seeking away. Seek benchmarks and a native decoder remain outstanding. |
 | One-file Windows release and install | Done | The x64 MSVC app launches without a loader DLL. The single-file Tauri NSIS installer passed a temporary per-user install and uninstall on Windows. |
-| Every page and shortcut on Windows | Partial | The 0.9.26 Windows smoke test navigated all six pages with audio, video, captions and an image. File-dialog and remaining shortcut regression checks are outstanding. |
-| Undo/redo, timing, stutter and memory | Partial | Verified caption position undo/redo, typed timecode and keyboard seeking on Windows. Repeated playback/scrubbing and memory checks remain. |
+| Every page and shortcut on Windows | Partial | Windows tests navigated all six pages and verified split, undo/redo, save, fullscreen and timeline tool shortcuts. Native file-dialog and remaining shortcut checks are outstanding. |
+| Undo/redo, timing, stutter and memory | Partial | Windows verified caption position undo/redo, typed timecode and keyboard seeking. A 144-seek cache test passed with 81 KiB retained in the WebView JS heap after collection. Long playback and process-wide memory checks remain. |
 | LRCLIB, Whisper and Céline with real data | Done | Live LRCLIB, local Whisper and the installed Céline model were exercised in Studio on Windows. |
 
 Work order: Audio, Deliver, Look, Lyrics, Preferences, Céline, Fast effects,

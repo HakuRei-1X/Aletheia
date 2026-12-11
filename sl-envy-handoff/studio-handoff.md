@@ -1,5 +1,28 @@
 # Sl-Envy Studio handoff
 
+## Studio 0.9.27 · 2026-12-12
+
+Look → Overlays & key → Chroma key & matte can analyze characters or
+first-person hands and weapons in a gameplay clip. Classic and Studio share
+the same local segmentation worker, with live progress, a full-rate option,
+and cancellation. Studio finds the `foreground-ai` folder beside the editor
+or in the extracted Sl-Envy Offline installation. Saved masks live in
+`Sl-Envy Masks` beside the source clips. A completed mask is an undoable edit.
+
+The Windows app generated and rendered both modes on gameplay recordings.
+It verified progress, cancel cleanup, matte view, mask removal and undo,
+saving, reopening, and applying a completed mask during playback. The
+reopen test used a fresh app profile and rendered both saved masks. The
+x64 NSIS setup installed the identical MSVC binary and passed uninstall.
+190 Classic/engine tests, 24 Studio tests and nine frontend tests passed,
+along with the Classic integration test that renders a reopened gameplay mask.
+
+Windows shortcut testing also covered `S`, Ctrl+B, Ctrl+Z, Ctrl+Shift+Z,
+Ctrl+S, F11, `A`, `B` and `N`. A preview test completed 144 cached revisits
+and retained about 81 KiB of WebView JavaScript heap after collection.
+`PARITY.md` has 71 done and 30 partial rows. Native Fast effects, native
+decoding and the full regression pass remain open. Studio remains a preview.
+
 ## Studio 0.9.26 · 2026-12-12
 
 The program monitor can open a caption in the Inspector, show its context
