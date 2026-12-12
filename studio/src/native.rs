@@ -70,7 +70,8 @@ pub struct Image { pub path: String, pub start: f64, pub end: f64, pub x: f64, p
 #[derive(Serialize)]
 pub struct Bars { pub start: f64, pub end: f64, pub height: f64, pub mode: String, pub enter: f64, pub exit: f64 }
 
-pub fn spatial_effects(project: &Project) -> bool {
+#[cfg(test)]
+fn spatial_effects(project: &Project) -> bool {
     let fx = &project.video_effects;
     fx.pixel_size() >= 2 || fx.channel_shift(project.export_height).is_some() || fx.grain_strength().is_some()
         || fx.edge_outline
@@ -78,7 +79,8 @@ pub fn spatial_effects(project: &Project) -> bool {
 
 /// Route effects that the WebView cannot reproduce through the renderer that
 /// owns their definitions. Hidden or unused items leave native playback on.
-pub fn exact_picture_reason(project: &Project) -> Option<&'static str> {
+#[cfg(test)]
+fn exact_picture_reason(project: &Project) -> Option<&'static str> {
     let video = &project.video_effects;
     let grade_after_transform = video.posterize_levels().is_some() || video.duotone;
     let resamples = video.rotation.abs() > 0.01 || video.zoom > 100.3;

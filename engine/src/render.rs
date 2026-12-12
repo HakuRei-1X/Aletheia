@@ -2024,6 +2024,30 @@ mod tests {
         assert!(a.contains("eval=frame"));
     }
     #[test]
+    fn exact_playback_keeps_export_effect_order_and_caption_layers() {
+        let mut project = example();
+        project.fps = 30.0;
+        project.motion_blur = false;
+        project.style.fx.karaoke = true;
+        project.style.fx.rgb_split = 14.0;
+        project.style.fx.entrance = "scale_pop".into();
+        project.video_effects = serde_json::from_value(serde_json::json!({
+            "cTemp":18, "cTint":15, "cGamma":130, "post":7, "duoOn":true,
+            "pix":20, "rgbs":12, "grain":8, "edge":true
+        })).unwrap();
+        let subtitles = Some(Path::new("captions.ass"));
+        let output = build_graph(&project, subtitles, RenderTarget::Export, false).unwrap();
+        let live = build_graph_at(&project, subtitles, RenderTarget::LivePreview {
+            width:project.export_width, height:project.export_height
+        }, false, Some(0.0), Some(30.0), None, Path::new(".")).unwrap();
+        // Live decoding requests explicit scale flags. The effect chain and
+        // subtitle passes must otherwise be identical at the same size and rate.
+        assert!(live.contains("ass=filename=") && live.contains("noise=alls="));
+        let normalized = live.replace(":flags=bicubic+accurate_rnd", "");
+        assert_eq!(normalized.split("[master]").next(), output.split("[master]").next());
+    }
+
+    #[test]
     fn picture_pipeline_is_identical_before_output() {
         let project = example();
         let subtitles = Path::new("captions.ass");
