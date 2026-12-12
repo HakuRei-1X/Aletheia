@@ -60,7 +60,7 @@ export async function checkReferences({ evaluate, wait, until, listViews, connec
   await evaluate(report + '.click()');
   await wait(button('Copy report') + ' !== undefined');
   assert.equal(await evaluate("!!" + button('Send report')), false);
-  assert.equal(await evaluate(modal + ".querySelector('textarea[readonly]').value"),'Sl-Envy Studio 0.9.42 · Céline safety report\nHarmful response · Draft');
+  assert.equal(await evaluate(modal + ".querySelector('textarea[readonly]').value"),'Sl-Envy Studio 0.9.43 · Céline safety report\nHarmful response · Draft');
   // Avoid changing the tester's real clipboard.
   await evaluate(`(() => {
     Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>window.checkedReport=value}});

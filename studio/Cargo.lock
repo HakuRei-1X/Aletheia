@@ -3475,7 +3475,7 @@ dependencies = [
 
 [[package]]
 name = "sl-envy-studio"
-version = "0.9.42"
+version = "0.9.43"
 dependencies = [
  "dom_query",
  "image",
@@ -3485,6 +3485,7 @@ dependencies = [
  "sl-envy-engine",
  "tauri",
  "tauri-build",
+ "tempfile",
 ]
 
 [[package]]

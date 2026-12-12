@@ -8,6 +8,7 @@ mod deliver;
 mod drafts;
 mod edit;
 mod frames;
+mod exact;
 mod gameplay;
 mod library;
 mod stream;
@@ -31,6 +32,7 @@ static PREFERENCE_WRITES: Mutex<()> = Mutex::new(());
 struct App {
     session: Mutex<Option<Session>>,
     frames: Arc<Frames>,
+    exact: exact::Exact,
     player: Player,
     drafts: Mutex<drafts::Drafts>,
     deliver: deliver::Deliver,
@@ -55,6 +57,7 @@ fn with_same_session<T>(
 }
 
 fn refresh_project(app: &App, session: &Session) {
+    app.exact.invalidate();
     app.player.pause();
     app.player.set_project(&session.project);
     app.frames.set_project(session.project.clone());
@@ -496,6 +499,8 @@ fn preview_draft(app: State<'_, App>, id: Option<u32>) -> Result<(), String> {
             None => session.project.clone(),
         };
         app.player.pause();
+        app.exact.invalidate();
+        app.player.set_project(&project);
         app.frames.set_project(project);
         Ok(())
     })
@@ -747,6 +752,7 @@ async fn detect_beats(app: State<'_, App>, track: Option<usize>) -> Result<Updat
         let mut next = session.project.clone();
         next.detected_beats.insert(path, times);
         session.adopt(next);
+        app.exact.invalidate();
         app.frames.set_project(session.project.clone());
         app.player.set_project(&session.project);
         Ok(update(session))
@@ -760,6 +766,7 @@ fn edit(app: State<'_, App>, edit: Edit) -> Result<Option<Update>, String> {
         app.player.pause();
         if !session.apply(edit)? { return Ok(None); }
         app.player.set_project(&session.project);
+        app.exact.invalidate();
         app.frames.set_project(session.project.clone());
         Ok(Some(update(session)))
     })
@@ -769,8 +776,8 @@ fn edit(app: State<'_, App>, edit: Edit) -> Result<Option<Update>, String> {
 /// comes when playback reaches the end.
 #[tauri::command]
 fn play(app: State<'_, App>, at: f64, width: u32, height: u32, muted: Option<bool>, volume: Option<f32>) -> Result<Started, String> {
-    let project = app.session.lock().unwrap().as_ref().map(|s| s.project.clone()).ok_or("Open a project first.")?;
-    app.player.play(project, Arc::clone(&app.frames), at, width, height, muted.unwrap_or(false), volume.filter(|v| v.is_finite()).unwrap_or(0.9))
+    let project = app.frames.viewer_project().ok_or("Open a project first.")?;
+    app.player.play((*project).clone(), Arc::clone(&app.frames), at, width, height, muted.unwrap_or(false), volume.filter(|v| v.is_finite()).unwrap_or(0.9))
 }
 
 #[tauri::command]
@@ -817,6 +824,7 @@ fn main() {
                 stream,
                 session: Mutex::default(),
                 frames,
+                exact: exact::Exact::default(),
                 player: Player::start(handle),
                 drafts: Mutex::new(drafts::Drafts::default()),
                 deliver: deliver::Deliver::default(),
@@ -857,7 +865,7 @@ fn main() {
                 _ => responder.respond(missing()),
             }
         })
-        .invoke_handler(tauri::generate_handler![references::lookup_reference, references::has_web_search, safety_report::report_host, safety_report::send_safety_report, tracks::apply_tracks, preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, pick_videos, import_paths, recent_projects, autosaves, rename_autosave, remove_autosave, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, copy_clip, inspect, waveform, filmstrip, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted, set_preview_volume])
+        .invoke_handler(tauri::generate_handler![exact::prepare_exact, exact::discard_exact, exact::exact_source, references::lookup_reference, references::has_web_search, safety_report::report_host, safety_report::send_safety_report, tracks::apply_tracks, preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, pick_videos, import_paths, recent_projects, autosaves, rename_autosave, remove_autosave, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, copy_clip, inspect, waveform, filmstrip, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted, set_preview_volume])
         .run(tauri::generate_context!())
         .expect("Sl-Envy Studio could not start");
 }

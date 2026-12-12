@@ -6,7 +6,7 @@
   import type { Point } from './captionPose';
 
   let {
-    project,
+    project, movie,
     sessionId,
     playhead,
     playing = false,
@@ -20,13 +20,17 @@
     refresh = 0,
     size = $bindable({ w: 0, h: 0 }),
   }: {
-    project: ProjectView | null; sessionId: number; playhead: number; playing?: boolean; scrubbing?: boolean;
+    project: ProjectView | null; movie: HTMLVideoElement | null; sessionId: number; playhead: number; playing?: boolean; scrubbing?: boolean;
     lite?: boolean; previewScale?: number; ambient?: boolean; refresh?: number; size?: { w: number; h: number };
     oncaptionedit: (item: ItemId, at: number) => void;
     oncaptioncontext: (item: ItemId, at: number, x: number, y: number) => void;
     oncaptionmove: (item: ItemId, point: Point) => void;
   } = $props();
 
+  function mountMovie(node: HTMLElement, video: HTMLVideoElement) {
+    node.appendChild(video);
+    return {destroy() { video.remove(); }};
+  }
   let boxWidth = $state(0);
   let boxHeight = $state(0);
   let canvas: HTMLCanvasElement | undefined = $state();
@@ -195,18 +199,20 @@
 <div class="viewer" bind:clientWidth={boxWidth} bind:clientHeight={boxHeight}>
   {#if project}
     <div class="frame" style:width="{fit.w}px" style:height="{fit.h}px">
-      {#if picture}
+      {#if movie}
+        {#key movie}<div class="movie" use:mountMovie={movie}></div>{/key}
+      {:else if picture}
         <img class="live" class:concealed={painted} bind:this={decoder} crossorigin="anonymous"
           src={picture} onload={schedulePaint} alt="Program monitor" draggable="false" />
         {#if picture === stream}
           <canvas class="playback" class:concealed={!painted} bind:this={surface} aria-label="Program monitor"></canvas>
         {/if}
       {:else}<canvas bind:this={canvas} aria-label="Program monitor"></canvas>{/if}
-      {#if project.tracks?.show_lyrics && !project.tracks.lock_lyrics && !scrubbing && !error && (!waiting || playing)}
+      {#if !movie && project.tracks?.show_lyrics && !project.tracks.lock_lyrics && !scrubbing && !error && (!waiting || playing)}
         <CaptionHandles {project} at={shownAt} width={fit.w} height={fit.h} {playing}
           onedit={oncaptionedit} oncontext={oncaptioncontext} onmove={oncaptionmove} />
       {/if}
-      {#if error}<p class="error">{error}</p>{/if}
+      {#if !movie && error}<p class="error">{error}</p>{/if}
     </div>
     {#if project.duration && !playing}<span class="stat mono" class:busy={waiting}>{fromCache ? 'Cached' : fromNativeDraft ? `Native draft · ${renderMs ?? 0} ms` : renderMs === null ? 'Rendering…' : `${renderMs} ms`}</span>{/if}
   {:else}
@@ -217,6 +223,7 @@
 <style>
   .viewer { flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; background: #050506; }
   .frame { position: relative; background: #000; border-radius: 2px; overflow: hidden; box-shadow: 0 0 0 1px #0c0c0d; }
+  .movie, .movie :global(video) { width:100%; height:100%; object-fit:contain; display:block; pointer-events:none; }
   canvas, .live { display: block; width: 100%; height: 100%; }
   .live, .playback { object-fit: contain; }
   .concealed { display: none; }

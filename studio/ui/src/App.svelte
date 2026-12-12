@@ -2,6 +2,10 @@
   import { remapLines } from './lib/lyricSelection';
   import Tracks from './lib/Tracks.svelte';
   import { applyTracks, type TrackSettings } from './lib/api';
+  import { invoke } from '@tauri-apps/api/core';
+  import { listen } from '@tauri-apps/api/event';
+  import { mediaUrl } from './lib/api';
+  type ExactSource = { path:string; offset:number; silent:boolean; prepared:boolean };
   import PreviewSettings from './lib/PreviewSettings.svelte';
   import Splash from './lib/Splash.svelte';
   import Library from './lib/Library.svelte';
@@ -104,12 +108,70 @@
       void stop(true);
     }
   });
-  async function play() {
-    if (backendPause) await backendPause;
-    if (!current || !project || project.duration <= 0 || playing || backendStart || fullLibrary) return;
-    if (playhead >= project.duration - 0.05) playhead = 0;
-    playingRevision = { session:current.session_id, revision:current.revision };
-    playing = true;
+  let movie = $state.raw<HTMLVideoElement | null>(null);
+  let activeSource = $state.raw<ExactSource | null>(null);
+  let generation = 0;
+  let clockFrame = 0;
+  let preparing = $state(false);
+  let prepared = $state(false);
+  let progress = $state(0);
+  const projectKey = $derived(current ? current.session_id+'-'+current.revision : '');
+  let preparation = 0;
+  let cacheKey = $state('');
+  $effect(() => {
+    if (cacheKey && cacheKey !== projectKey) {
+      cacheKey = '';
+      prepared = preparing = false;
+    }
+  });
+
+  onMount(() => {
+    if (!inTauri) return;
+    const detach = listen<[number,number,number]>('exact-progress', ({payload:[session,revision,fraction]}) => {
+      if (cacheKey === session+'-'+revision && preparing) progress = Math.floor(100*fraction);
+    });
+    return () => { void detach.then(f => f()); };
+  });
+
+  async function prepareExact() {
+    if (!current || !project?.duration || playing || !inTauri) return;
+    if (preparing || prepared) {
+      ++preparation;
+      await invoke('discard_exact');
+      prepared = preparing = false;
+      cacheKey = '';
+      return;
+    }
+    const request = ++preparation;
+    const key = projectKey;
+    cacheKey = key;
+    progress = 0;
+    preparing = true;
+    try {
+      await invoke('prepare_exact', {sessionId:current.session_id, revision:current.revision, hardware:prefs?.hardware_export ?? true});
+      if (request === preparation && key === projectKey && cacheKey === key) {
+        prepared = true;
+        say('Exact preview ready. Press Play to watch.');
+      }
+    } catch (e) {
+      if (request === preparation && key === projectKey && cacheKey === key) say(String(e));
+    } finally {
+      if (request === preparation && key === cacheKey) preparing = false;
+    }
+  }
+
+  function releaseMovie() {
+    cancelAnimationFrame(clockFrame);
+    if (movie) {
+      movie.onerror = movie.onended = null;
+      movie.pause();
+      movie.removeAttribute('src');
+      movie.load();
+    }
+    movie = activeSource = null;
+  }
+
+  function useLiveRenderer() {
     backendStart = startPlayback(playhead, viewerSize.w || 960, viewerSize.h || 540, previewMuted, previewVolume)
       .then((started) => {
         backendRun = started.run_id;
@@ -117,7 +179,61 @@
       })
       .catch((error) => { playing = false; say(String(error)); })
       .finally(() => { backendStart = null; pendingStop = null; });
-    await backendStart;
+    return backendStart;
+  }
+
+  async function play() {
+    if (backendPause) await backendPause;
+    if (!current || !project || project.duration <= 0 || playing || backendStart || fullLibrary) return;
+    if (playhead >= project.duration - 0.05) playhead = 0;
+    playingRevision = { session:current.session_id, revision:current.revision };
+    playing = true;
+    const token = ++generation, key = projectKey, duration = project.duration;
+    const valid = () => token === generation && playing && projectKey === key;
+    const fallback = () => {
+      if (!valid()) return;
+      generation++;
+      releaseMovie();
+      void useLiveRenderer();
+    };
+    try {
+      const source = inTauri && (prepared || (!prefs?.lite_preview && project.fps>=50))
+        ? await invoke<ExactSource | null>('exact_source',{sessionId:current.session_id, revision:current.revision})
+        : null;
+      if (!valid()) return;
+      if (!source) { await useLiveRenderer(); return; }
+      const url = await mediaUrl(source.path);
+      if (!valid()) return;
+      const video = document.createElement('video');
+      video.playsInline = true;
+      video.muted = source.silent || previewMuted;
+      video.volume = previewVolume;
+      video.setAttribute('aria-label','Program monitor');
+      video.disablePictureInPicture = true;
+      video.onerror = fallback;
+      video.onended = () => {
+        if (valid()) { playhead = duration; void stop(true); }
+      };
+      activeSource = source;
+      movie = video;
+      await tick();
+      if (!valid()) return;
+      video.src = url;
+      video.currentTime = source.offset + playhead;
+      await video.play();
+      if (!valid()) return;
+      // The compositor owns video cadence. Updating every editor panel at
+      // monitor refresh speed would contend with its decoder and timeline.
+      let last = 0;
+      const updateClock = (now: number) => {
+        if (!valid()) return;
+        const at = Math.max(0,video.currentTime-source.offset);
+        if (at >= duration) { playhead = duration; void stop(true); return; }
+        if (now-last >= 1000/60) { playhead = at; last=now; }
+        clockFrame = requestAnimationFrame(updateClock);
+      };
+      clockFrame = requestAnimationFrame(updateClock);
+    } catch { fallback(); }
   }
 
   async function stop(keepTarget = false) {
@@ -126,6 +242,11 @@
     auditionEnd = null;
     if (backendStart) await backendStart;
     if (!playing) return;
+    generation++;
+    if (movie && activeSource && !keepTarget && movie.readyState>=1 && project) {
+      playhead = Math.min(project.duration,Math.max(0,movie.currentTime-activeSource.offset));
+    }
+    releaseMovie();
     playing = false;
     if (backendRun !== null) {
       backendRun = null;
@@ -150,11 +271,13 @@
 
   function mutePreview(muted: boolean) {
     previewMuted = muted;
+    if (movie) movie.muted = muted || !!activeSource?.silent;
     if (backendRun !== null || backendStart) void setPreviewMuted(muted).catch((failure) => say(String(failure)));
   }
 
   function changePreviewVolume(volume: number) {
     previewVolume = volume;
+    if (movie) movie.volume = volume;
     if (backendRun !== null || backendStart) void setPreviewVolume(volume).catch((failure) => say(String(failure)));
   }
 
@@ -496,7 +619,7 @@
 
   async function addMedia(audioOnly = false) {
     if (!current) await fresh();
-    if (backendStart || backendRun !== null) await stop();
+    if (playing || backendStart || backendRun !== null) await stop();
     try {
       const result = await importMedia(playhead, audioOnly);
       if (!result) return;
@@ -593,7 +716,7 @@
   async function change(edit: Edit) {
     if (!current) return false;
     const session = current.session_id;
-    if (backendStart || backendRun !== null || backendPause) await stop();
+    if (playing || backendStart || backendRun !== null || backendPause) await stop();
     if (current?.session_id !== session) return false;
     try {
       const previous = current.project;
@@ -739,7 +862,7 @@
     onundo: () => change({ op: 'undo' }),
     onredo: () => change({ op: 'redo' }),
     onaction: runAction,
-    onpreview: async () => { await stop(); refresh++; },
+    onpreview: async () => { ++preparation; cacheKey = ''; prepared = preparing = false; await stop(); refresh++; },
     onspotlight: showControl,
     onreviewtarget: jumpToReview,
   }));
@@ -943,7 +1066,7 @@
     <button class="ib" aria-label="Redo" title="Redo (Ctrl+Y)" onclick={() => change({ op: 'redo' })} disabled={!current?.can_redo}>↷</button>
     <span class="status" data-tauri-drag-region>{current?.status ?? ''}</span>
     <div class="title" data-tauri-drag-region>{project?.name ?? 'Sl-Envy Studio'}</div>
-    <span class="badge" title="Sl-Envy Studio">Studio 0.9.42</span>
+    <span class="badge" title="Sl-Envy Studio">Studio 0.9.43</span>
     <button class="ib" title="Search actions (Ctrl+K)" onclick={() => (searching = true)}>Search</button>
     <button class="ib" class:on={side === 'inspector'} aria-pressed={side === 'inspector'} title="Inspector (I)" onclick={() => showSide('inspector')}>Inspector</button>
     <button class="celine-toggle" class:on={side === 'celine'} onclick={() => showSide('celine')} aria-pressed={side === 'celine'}>
@@ -1047,7 +1170,7 @@
           onfocus={(event) => { timeDraft = event.currentTarget.value; event.currentTarget.select(); }}
           oninput={(event) => (timeDraft = event.currentTarget.value)} onblur={() => (timeDraft = null)} onkeydown={submitTimecode} />
       </div>
-      <Viewer {project} sessionId={current?.session_id ?? 0} {playhead} playing={playing || !!backendPause} {scrubbing} lite={prefs?.lite_preview}
+      <Viewer {movie} {project} sessionId={current?.session_id ?? 0} {playhead} playing={playing || !!backendPause} {scrubbing} lite={prefs?.lite_preview}
         previewScale={previewFull ? 1 : previewScale} ambient={animateAmbient}
         oncaptionedit={editCaption} oncaptioncontext={captionMenu} oncaptionmove={placeCaption}
         {refresh} bind:size={viewerSize} />
@@ -1058,7 +1181,7 @@
         <div class="preview-audio">
           <button class="ib preview-mute" aria-label={previewMuted ? 'Unmute preview' : 'Mute preview'} aria-pressed={previewMuted}
             onclick={() => mutePreview(!previewMuted)}>{previewMuted ? 'Muted' : 'Sound'}</button>
-          <PreviewSettings volume={previewVolume} scale={previewScale} onvolume={changePreviewVolume} onscale={value => previewScale = value} />
+          <PreviewSettings {preparing} {prepared} {progress} disabled={!project?.duration || playing || !inTauri} onprepare={prepareExact} volume={previewVolume} scale={previewScale} onvolume={changePreviewVolume} onscale={value => previewScale = value} />
         </div>
         <span class="ib mode on" title="Preview uses the project renderer">Exact</span>
       </div>

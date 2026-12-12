@@ -162,6 +162,11 @@ impl Frames {
         let _ = self.app.emit("frame", FrameEvent { id, at, ms: 0, error: None, run_id: Some(run_id), cached: false, native_draft: false });
     }
 
+    // Includes a Céline draft while its preview is active.
+    pub fn viewer_project(&self) -> Option<Arc<Project>> {
+        self.shared.0.lock().unwrap().project.clone()
+    }
+
     pub fn set_project(&self, project: Project) {
         let (lock, wake) = &*self.shared;
         let mut shared = lock.lock().unwrap();
