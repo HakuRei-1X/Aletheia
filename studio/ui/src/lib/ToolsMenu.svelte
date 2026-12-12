@@ -4,9 +4,9 @@
   import type { Edit, ProjectView } from './api';
   import { liquid } from './liquid';
 
-  let { project, playhead, busy, onedit, onbeats, oncaptions, onprefs }: {
+  let { project, playhead, busy, onedit, onbeats, oncaptions, onprefs, ontracks }: {
     project: ProjectView | null; playhead: number; busy: string;
-    onedit: (edit: Edit) => void; onbeats: () => void; oncaptions: () => void; onprefs: () => void;
+    onedit: (edit: Edit) => void; onbeats: () => void; oncaptions: () => void; onprefs: () => void; ontracks: () => void;
   } = $props();
   let open = $state(false);
   const tracks = $derived(project?.tracks ?? {});
@@ -39,6 +39,7 @@
       <button role="menuitem" disabled={!!busy} onclick={run(oncaptions)}>Generate captions with Whisper</button>
       <button role="menuitem" onclick={run(onprefs)}>Caption and app preferences…</button>
       <hr /><p>Tracks</p>
+      <button role="menuitem" onclick={run(ontracks)}>Track settings…</button>
       {#each flags as [key, label] (key)}
         <button role="menuitemcheckbox" aria-checked={!!tracks[key]} onclick={() => onedit({ op: 'tool', name: key, value: !tracks[key] })}>
           <span class="check">{tracks[key] ? '✓' : ''}</span>{label}

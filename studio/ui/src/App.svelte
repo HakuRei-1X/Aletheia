@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { remapLines } from './lib/lyricSelection';
+  import Tracks from './lib/Tracks.svelte';
+  import { applyTracks, type TrackSettings } from './lib/api';
   import Splash from './lib/Splash.svelte';
   import Library from './lib/Library.svelte';
   import FileMenu from './lib/FileMenu.svelte';
@@ -35,6 +38,32 @@
   $effect(() => editorConversation.setProject(current?.session_id ?? null, current?.revision ?? 0));
   let playhead = $state(0);
   let selected = $state<ItemId | null>(null);
+  let chosenLines = $state<number[]>([]);
+  let lyricAnchor = $state<number | null>(null);
+  $effect(() => {
+    const index = selected?.kind === 'lyric' ? selected.index : null;
+    if (index === null || !project?.lyrics[index]) {
+      if (chosenLines.length) chosenLines = [];
+      lyricAnchor = null;
+      if (index !== null) selected = null;
+    } else if (!chosenLines.includes(index)) {
+      chosenLines = [index];
+      lyricAnchor = index;
+    }
+  });
+  function selectAllLyrics() {
+    if (!project?.lyrics.length) return;
+    chosenLines = project.lyrics.map((_, i) => i);
+    lyricAnchor = 0;
+    selected = project.lyrics[0].id;
+    lyricsPanel?.revealSelection();
+  }
+  function deleteItem(item: ItemId) {
+    if (item.kind === 'lyric' && chosenLines.includes(item.index)) {
+      return change({ op: 'lyrics', action: {kind: 'delete', indices: chosenLines} });
+    }
+    return change({ op: 'delete', item });
+  }
   let tool = $state<'select' | 'blade'>('select');
   let snap = $state(true);
   let snapBeats = $state(false);
@@ -198,7 +227,7 @@
         { label: 'Move to higher video track', enabled: clip.track > 0, run: act({ kind: 'raise' }) },
         { label: 'Move to lower video track', enabled: clip.track < 7, run: act({ kind: 'lower' }) },
       ] : []),
-      { label: 'Delete', keys: 'Del', enabled: !!info.item, run: () => info.item && change({ op: 'delete', item: info.item }) },
+      { label: 'Delete', keys: 'Del', enabled: !!info.item, run: () => info.item && deleteItem(info.item) },
       { separator: true, label: '' },
       { label: 'Move playhead here', run: () => (playhead = info.at) },
       { label: 'Add cinematic bars here', run: tool('bars') },
@@ -215,6 +244,22 @@
     ] };
   }
   let prefsOpen = $state(false);
+  let trackSettings = $state<TrackSettings | null>(null);
+  function openTracks() {
+    if (!current || trackSettings) return;
+    const original = current.project.tracks ?? { show_video:true, show_audio:true, show_lyrics:true, show_images:true,
+      show_adjustments:true, mute_video:false, mute_audio:false, lock_lyrics:false };
+    const heights = [prefs?.video_lane_height ?? 176, prefs?.audio_lane_height ?? 48];
+    trackSettings = { session_id:current.session_id, original:{...original}, flags:{...original},
+      original_heights:[...heights], heights };
+  }
+  async function commitTracks(settings: TrackSettings) {
+    await stop();
+    const result = await applyTracks(settings);
+    if (current?.session_id !== settings.session_id) return;
+    current = result.update;
+    changedPreferences(result.prefs);
+  }
   let focusView = $state(false);
   async function job(label: string, work: () => Promise<Update>, done: (u: Update) => string) {
     if (busy || !current) return;
@@ -307,7 +352,7 @@
   const pages = ['Media', 'Edit', 'Audio', 'Lyrics', 'Look', 'Deliver'] as const;
   type Page = typeof pages[number];
   let page = $state<Page>('Edit');
-  let lyricsPanel = $state<{ generateTrack: (index: number) => Promise<void>; handleKey: (event: KeyboardEvent) => boolean }>();
+  let lyricsPanel = $state<{ revealSelection: () => void; generateTrack: (index: number) => Promise<void>; handleKey: (event: KeyboardEvent) => boolean }>();
   let lookPanel = $state<{ openText: () => void }>();
   let timeline = $state<{ zoomBy: (direction: -1 | 0 | 1) => void }>();
   let timeDraft = $state<string | null>(null);
@@ -407,7 +452,7 @@
   async function srt(out: boolean) {
     try {
       if (out) { const path = await exportSrt(); if (path) say(`Saved lyrics to ${path}`); }
-      else { const next = await importSrt(); if (next) { current = next; refresh++; say('Lyrics imported. Undo brings the old ones back.'); } }
+      else { const next = await importSrt(); if (next) { current = next; selected = null; refresh++; say('Lyrics imported. Undo brings the old ones back.'); } }
     } catch (error) {
       say(String(error));
     }
@@ -448,10 +493,18 @@
     // Fast playback keeps running through an edit; only the exact player has to stop.
     if (backendStart || backendRun !== null) await stop();
     try {
+      const previous = current.project;
       const next = await applyEdit(edit.op === 'split' ? { ...edit, beat_track: beatTrack } : edit);
       if (!next) return false;
       current = next;
       playhead = Math.min(playhead, next.project.full_duration);
+      if (edit.op === 'lyrics' && (edit.action.kind === 'shift' || edit.action.kind === 'stretch') &&
+          selected?.kind === 'lyric' && next.project.lyrics.length === previous.lyrics.length) {
+        const order = remapLines(previous.lyrics, edit.action);
+        chosenLines = chosenLines.map(i => order[i]).sort((a,b) => a-b);
+        if (lyricAnchor !== null) lyricAnchor = order[lyricAnchor] ?? null;
+        selected = next.project.lyrics[order[selected.index]]?.id ?? null;
+      }
       if (edit.op === 'paste' || (edit.op === 'timeline' && edit.action.kind === 'duplicate' && edit.item.kind === 'clip')) {
         selected = { kind: 'clip', index: next.project.clips.length - 1 };
       } else if (edit.op === 'timeline' && (edit.action.kind === 'detach' || (edit.action.kind === 'duplicate' && edit.item.kind === 'audio'))) {
@@ -460,7 +513,7 @@
         selected = null;
       }
       if (edit.op === 'delete' || edit.op === 'undo' || edit.op === 'redo' ||
-          (edit.op === 'lyrics' && ['add', 'merge', 'delete', 'shift'].includes(edit.action.kind))) selected = null;
+          (edit.op === 'lyrics' && ['add', 'merge', 'delete'].includes(edit.action.kind))) selected = null;
       return true;
     } catch (error) {
       say(String(error));
@@ -489,6 +542,7 @@
   }
 
   function key(event: KeyboardEvent) {
+    if (trackSettings) return;
     const tag = (event.target as HTMLElement).tagName;
     if ((event.target as HTMLElement).isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || searching) return;
     if (shortcutHelp) {
@@ -503,6 +557,10 @@
     }
     if (event.key === 'Escape' && focusView) { focusView = false; return; }
     if (page === 'Lyrics' && lyricsPanel?.handleKey(event)) return;
+    if (selected?.kind === 'lyric' && event.key === 'Escape') { selected = null; return; }
+    if (page === 'Edit' && event.ctrlKey && event.key.toLowerCase() === 'a' && project?.lyrics.length) {
+      event.preventDefault(); selectAllLyrics(); return;
+    }
     const frame = 1 / (project?.fps || 30);
     const k = event.key.toLowerCase();
     if (event.ctrlKey && k === 'k') { event.preventDefault(); searching = true; return; }
@@ -538,7 +596,7 @@
     else if (event.ctrlKey && (k === 'y' || (k === 'z' && event.shiftKey))) { event.preventDefault(); change({ op: 'redo' }); }
     else if (event.ctrlKey && k === 'z') { event.preventDefault(); change({ op: 'undo' }); }
     else if ((event.ctrlKey && k === 'b') || (!event.ctrlKey && k === 's')) { event.preventDefault(); change({ op: 'split', at: playhead, snap_beats: snapBeats }); }
-    else if ((k === 'delete' || k === 'backspace') && selected) { event.preventDefault(); change({ op: 'delete', item: selected }); }
+    else if ((k === 'delete' || k === 'backspace') && selected) { event.preventDefault(); deleteItem(selected); }
     else if (!event.ctrlKey && k === 'b') { tool = 'blade'; }
     else if (!event.ctrlKey && k === 'a') { tool = 'select'; }
     else if (!event.ctrlKey && k === 'n') { snap = !snap; }
@@ -665,7 +723,8 @@
     { name: 'Undo edit', detail: 'Restore the previous state', keys: 'Ctrl+Z', enabled: !!current?.can_undo, run: () => change({ op: 'undo' }) },
     { name: 'Redo edit', detail: 'Reapply the last change', keys: 'Ctrl+Y', enabled: !!current?.can_redo, run: () => change({ op: 'redo' }) },
     { name: 'Split at playhead', detail: 'Cut the clip under the playhead', keys: 'S', enabled: !!project?.clips.length, run: () => change({ op: 'split', at: playhead, snap_beats: snapBeats }) },
-    { name: 'Delete selected', detail: 'Remove the selected item', keys: 'Del', enabled: !!selected, run: () => selected && change({ op: 'delete', item: selected }) },
+    { name: 'Select all lyrics', detail: 'Select every cue on the timeline', keys: 'Ctrl+A', enabled: !!project?.lyrics.length, run: selectAllLyrics },
+    { name: 'Delete selected', detail: 'Remove the selected item', keys: 'Del', enabled: !!selected, run: () => selected && deleteItem(selected) },
     { name: playing ? 'Pause' : 'Play', detail: 'Playback with sound', keys: 'Space', enabled: !!project, run: toggle },
     { name: 'Go to start', detail: 'Move the playhead to 0', keys: 'Home', enabled: !!project, run: () => (playhead = 0) },
     { name: 'Go to end', detail: 'Move the playhead to the end', keys: 'End', enabled: !!project, run: () => project && (playhead = project.duration) },
@@ -687,6 +746,7 @@
     { name: 'Cinematic bars', detail: 'Add letterbox bars at the playhead', enabled: !!project, run: () => change({ op: 'tool', name: 'bars', at: playhead }) },
     ...([['show_video', 'video track'], ['mute_video', 'video sound'], ['show_audio', 'audio tracks'], ['mute_audio', 'audio sound'], ['show_lyrics', 'captions'], ['lock_lyrics', 'caption lock'], ['show_images', 'images'], ['mix_game_audio', 'game audio mix']] as const)
       .map(([key, what]) => ({ name: `Toggle ${what}`, detail: project?.tracks?.[key] ? 'Currently on' : 'Currently off', enabled: !!project, run: () => change({ op: 'tool', name: key }) })),
+    { name: 'Track settings', detail: 'Show, mute, lock and size timeline tracks', enabled: !!project, run: openTracks },
     { name: 'Preferences', detail: 'Interface, playback, timeline, captions and export', keys: 'Ctrl+,', run: () => (prefsOpen = true) },
     { name: 'Keyboard shortcuts', detail: 'See Studio key commands', keys: '?', run: () => (shortcutHelp = true) },
     { name: focusView ? 'Leave focus viewer' : 'Focus viewer', detail: 'Give the viewer the whole window', keys: 'Alt+P', run: toggleFocusViewer },
@@ -741,7 +801,7 @@
     </section>
     {/if}
     {:else if page === 'Lyrics' && project}
-    <Lyrics bind:this={lyricsPanel} {project} bind:playhead bind:selected onedit={async (edit) => { await change(edit); }} onaudition={audition}
+    <Lyrics bind:this={lyricsPanel} {project} bind:playhead bind:selected bind:chosenLines bind:anchor={lyricAnchor} onedit={change} onaudition={audition}
       onprefs={() => (prefsOpen = true)} onapply={applyTranscript} />
     {:else if page === 'Look' && project}
     <Look bind:this={lookPanel} {project} {selected} {playhead} onedit={change} onselect={(item) => (selected = item)} onimport={() => addMedia()}
@@ -832,12 +892,13 @@
       <button class="ib" class:on={snap} aria-pressed={snap} title="Snap to edges, the playhead and 30-second marks (N). Hold Alt to drag freely." onclick={() => (snap = !snap)}>Snap</button>
       <button class="ib" class:on={snapBeats} aria-pressed={snapBeats} disabled={!grid?.length} title={grid?.length ? 'Snap to beats' : 'Detect beats first (Tools, Detect beats)'} onclick={() => (snapBeats = !snapBeats)}>Beats</button>
       <span class="sep"></span>
-      <button class="ib" disabled={!selected} title="Delete the selected item (Delete)" onclick={() => selected && change({ op: 'delete', item: selected })}>Delete</button>
+      <button class="ib" disabled={!selected} title="Delete the selected item (Delete)" onclick={() => selected && deleteItem(selected)}>Delete</button>
       <span class="sep"></span>
-      <ToolsMenu {project} {playhead} {busy} onedit={change} onbeats={findBeats} oncaptions={makeCaptions} onprefs={() => (prefsOpen = true)} />
+      <ToolsMenu ontracks={openTracks} {project} {playhead} {busy} onedit={change} onbeats={findBeats} oncaptions={makeCaptions} onprefs={() => (prefsOpen = true)} />
       <span class="beats">{grid?.length ? `${grid.length} beats` : ''}</span>
     </div>
-    <Timeline bind:this={timeline} {project} sessionId={current?.session_id ?? 0} {playing} bind:playhead bind:selected bind:scrubbing oncontext={timelineMenu} {tool} {snap} {snapBeats}
+    <Timeline bind:this={timeline} {project} sessionId={current?.session_id ?? 0} {playing} bind:playhead bind:selected bind:scrubbing
+      bind:chosenLines bind:lyricAnchor onselectlyrics={(open) => { if (open) pick('Lyrics'); lyricsPanel?.revealSelection(); }} oncontext={timelineMenu} {tool} {snap} {snapBeats}
       videoHeight={prefs?.video_lane_height} audioHeight={prefs?.audio_lane_height}
       onedit={change} ondropfiles={(paths, at) => addPaths(paths, at)} />
     <nav class="pages" aria-label="Pages">
@@ -852,6 +913,7 @@
 
   {#if searching}<Palette {actions} onclose={() => (searching = false)} />{/if}
   {#if ctx}<ContextMenu x={ctx.x} y={ctx.y} items={ctx.items} onclose={() => (ctx = null)} />{/if}
+  {#if trackSettings}<Tracks initial={trackSettings} onapply={commitTracks} onclose={() => trackSettings = null} />{/if}
   {#if prefsOpen}<Preferences bind:topbar onchange={changedPreferences} onclose={() => (prefsOpen = false)} />{/if}
   {#if shortcutHelp}<ShortcutHelp onclose={() => (shortcutHelp = false)} />{/if}
   {#if previewFull}<button class="unfocus ib" onclick={() => fullscreen()} title="Exit fullscreen viewer (Esc)">Exit fullscreen</button>

@@ -12,7 +12,7 @@
     ['A / B', 'Select or Blade'], ['S / Ctrl+B', 'Split at the playhead'],
     ['N', 'Toggle snapping'], ['Alt+drag', 'Bypass snapping'],
     ['Ctrl+wheel / + / −', 'Zoom timeline'], ['0', 'Fit timeline'], ['I', 'Show or hide Inspector'],
-    ['Delete / Backspace', 'Delete selection'], ['Ctrl+A', 'Select visible lines on Lyrics'],
+    ['Delete / Backspace', 'Delete selection'], ['Ctrl+A', 'Select lyrics · visible lines on Lyrics'],
     ['Ctrl+Z / Ctrl+Y', 'Undo or redo'], ['Ctrl+Shift+Z', 'Redo'],
     ['Ctrl+N / O / I', 'New, open or import'], ['Ctrl+S / Ctrl+Shift+S', 'Save or Save As'],
     ['Ctrl+,', 'Preferences'], ['Ctrl+K', 'Search actions'],

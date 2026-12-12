@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { pickLine } from './lyricSelection';
   // The Lyrics page: the lines with their timings, and the online checker.
   // On open it guesses the song, searches, picks the likeliest match and
   // lines it up with the transcript, so usually the user only reviews.
@@ -10,8 +11,8 @@
   } from './api';
   import { shortTime } from './time';
 
-  let { project, playhead = $bindable(0), selected = $bindable(null), onedit, onaudition, onprefs, onapply }: {
-    project: ProjectView; playhead: number; selected: ItemId | null; onedit: (edit: Edit) => Promise<void>;
+  let { project, playhead = $bindable(0), selected = $bindable(null), chosenLines = $bindable([]), anchor = $bindable(null), onedit, onaudition, onprefs, onapply }: {
+    project: ProjectView; playhead: number; selected: ItemId | null; chosenLines: number[]; anchor: number | null; onedit: (edit: Edit) => Promise<boolean>;
     onaudition: (start: number, end: number) => void; onprefs: () => void; onapply: (id: number) => Promise<void>;
   } = $props();
 
@@ -31,8 +32,8 @@
   let whisperMessage = $state('');
   let active = true;
   let filter = $state('all');
-  let chosenLines = $state<number[]>([]);
-  let anchor = $state<number | null>(null);
+  let timingPercent = $state<number | undefined>(100);
+  export function revealSelection() { filter = 'all'; }
   let offset = $state<number | undefined>(0);
   let look = $state('');
   let changing = $state(false);
@@ -164,24 +165,18 @@
   }
 
   function pick(index: number, event: MouseEvent) {
-    if (event.shiftKey && anchor !== null) {
-      const lo = Math.min(index, anchor), hi = Math.max(index, anchor);
-      chosenLines = lines.map((line) => line.index).filter((row) => row >= lo && row <= hi);
-    } else {
-      anchor = index;
-      chosenLines = event.ctrlKey || event.metaKey
-        ? chosenLines.includes(index) ? chosenLines.filter((row) => row !== index) : [...chosenLines, index]
-        : [index];
-    }
-    if (chosenLines.includes(index)) jump(index);
-    else selected = null;
+    const next = pickLine(indices, anchor, index, lines.map(line => line.index), event.ctrlKey || event.metaKey, event.shiftKey);
+    anchor = next.anchor;
+    chosenLines = next.indices;
+    if (next.active === index) jump(index);
+    else selected = next.active === null ? null : project.lyrics[next.active].id;
   }
 
   async function editAction(action: LyricAction, reset = false) {
     if (locked || changing) return;
     changing = true;
     try {
-      await onedit({ op: 'lyrics', action });
+      if (!await onedit({ op: 'lyrics', action })) return;
       if (reset) clearSelection();
       if (action.kind === 'add') {
         const index = project.lyrics.reduce((found, line, index) => line.start === action.at && !line.name ? index : found, -1);
@@ -334,9 +329,18 @@
       <div class="actions">
         <label>Shift (s) <input type="number" step="0.05" min="-36000" max="36000" bind:value={offset} disabled={locked} /></label>
         <button class="ib" disabled={locked || changing || !offset || !indices.length}
-          onclick={() => editAction({ kind: 'shift', indices, seconds: offset ?? 0 }, true)}>Shift selected</button>
+          onclick={() => editAction({ kind: 'shift', indices, seconds: offset ?? 0 })}>Shift selected</button>
         <button class="ib" disabled={locked || changing || !offset}
-          onclick={() => editAction({ kind: 'shift', indices: project.lyrics.map((_, index) => index), seconds: offset ?? 0 }, true)}>Shift all</button>
+          onclick={() => editAction({ kind: 'shift', indices: project.lyrics.map((_, index) => index), seconds: offset ?? 0 })}>Shift all</button>
+      </div>
+      <div class="actions">
+        <button class="ib" disabled={locked || changing || !activeLine || !indices.length}
+          title="Move the active line to the playhead and keep the spacing of selected lines"
+          onclick={() => activeLine && editAction({ kind: 'shift', indices, seconds: playhead - activeLine.start })}>Align start to playhead</button>
+        <label>Duration (%) <input type="number" min="0.01" step="0.1" bind:value={timingPercent} disabled={locked} /></label>
+        <button class="ib" disabled={locked || changing || !indices.length || !timingPercent || timingPercent <= 0 || timingPercent === 100}
+          title="Scale the selected lines and gaps around the earliest selected start"
+          onclick={() => editAction({ kind: 'stretch', indices, factor: (timingPercent ?? 100) / 100 })}>Stretch selected</button>
       </div>
       {#if project.text_looks?.length}
         <div class="actions">

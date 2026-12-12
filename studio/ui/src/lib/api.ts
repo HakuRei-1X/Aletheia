@@ -20,6 +20,7 @@ export type LyricAction =
   | { kind: 'add'; at: number }
   | { kind: 'delete' | 'merge' | 'mix_looks'; indices: number[] }
   | { kind: 'shift'; indices: number[]; seconds: number }
+  | { kind: 'stretch'; indices: number[]; factor: number }
   | { kind: 'review'; indices: number[]; reviewed: boolean }
   | { kind: 'assign_look'; indices: number[]; look: number | null };
 export interface Wave { peaks: number[]; pps: number }
@@ -523,6 +524,18 @@ const demo = {
           const delta = Math.max(action.seconds, -Math.min(...cues.map((cue) => cue.start)));
           for (const cue of cues) { cue.start += delta; cue.end += delta; }
         }
+        if (action.kind === 'stretch' && cues.length) {
+          const first = Math.min(...cues.map(cue => cue.start));
+          const scale = (time: number) => first + (time - first) * action.factor;
+          if (cues.some(cue => scale(cue.end) - scale(cue.start) < 0.05 - 1e-9 || scale(cue.end) > 36000)) {
+            this.past.pop();
+            throw Error('Keep lines at least 0.05 s long and within the timeline.');
+          }
+          for (const cue of cues) {
+            cue.start = scale(cue.start); cue.end = scale(cue.end);
+            for (const key of cue.caption?.keys ?? []) key.time *= action.factor;
+          }
+        }
         if (action.kind === 'review') for (const cue of cues) cue.reviewed = action.reviewed;
         if (action.kind === 'assign_look') for (const cue of cues) cue.look = action.look;
         if (action.kind === 'mix_looks') cues.forEach((cue, index) => {
@@ -816,6 +829,20 @@ function orderedPreference<T>(operation: () => T | Promise<T>): Promise<T> {
   return request;
 }
 
+export interface TrackSettings {
+  session_id: number; original: Record<string, boolean>; flags: Record<string, boolean>;
+  original_heights: number[]; heights: number[];
+}
+export function applyTracks(settings: TrackSettings): Promise<{update: Update; prefs: Prefs}> {
+  return orderedPreference(() => {
+    if (inTauri) return invoke<{update: Update; prefs: Prefs}>('apply_tracks', { settings });
+    if (!demo.project || demo.sessionId !== settings.session_id) throw Error('The project changed.');
+    demo.remember();
+    demo.project.tracks = { ...settings.flags };
+    [demoPrefs.prefs.video_lane_height, demoPrefs.prefs.audio_lane_height] = settings.heights;
+    return { update: demo.update(), prefs: structuredClone(demoPrefs.prefs) };
+  });
+}
 export function preferences(): Promise<PrefsView> {
   return orderedPreference(() => inTauri ? invoke<PrefsView>('preferences') : structuredClone(demoPrefs));
 }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { pickLine, shiftGroup } from './lyricSelection';
   import { onDestroy, untrack } from 'svelte';
   import { overviewWindow, followPosition, SourceQueue, decodeStrip, dragFade, fadeHandles, hitFade, paintFades, paintStrip, sourceStart, type Fades } from './timelineMedia';
   import { inTauri, filmstrip, drag as dragTo, waveform, type Edit, type Handle, type Item, type ItemId, type ProjectView } from './api';
@@ -10,6 +11,9 @@
     playing,
     playhead = $bindable(0),
     selected = $bindable(null),
+    chosenLines = $bindable([]),
+    lyricAnchor = $bindable(null),
+    onselectlyrics,
     scrubbing = $bindable(false),
     tool = 'select',
     snap = true,
@@ -25,6 +29,9 @@
     playing: boolean;
     playhead: number;
     selected: ItemId | null;
+    chosenLines: number[];
+    lyricAnchor: number | null;
+    onselectlyrics: (open: boolean) => void;
     scrubbing?: boolean;
     tool?: 'select' | 'blade';
     snap?: boolean;
@@ -166,8 +173,19 @@
     return 600;
   }
 
+  const chosenSet = $derived(new Set(chosenLines));
+  let marquee = $state<{ x0:number; x1:number; top:number; bottom:number } | null>(null);
+  const groupShift = $derived.by(() => {
+    if (!project || override?.id.kind !== 'lyric' || !chosenSet.has(override.id.index) || chosenLines.length < 2) return null;
+    const source = project.lyrics[override.id.index];
+    if (!source || Math.abs((override.end - override.start) - (source.end - source.start)) > 1e-6) return null;
+    return shiftGroup(project.lyrics, chosenLines, override.start - source.start);
+  });
   function box(lane: Lane, placed: Placed) {
-    const moving = override && same(override.id, placed.item.id) ? override : null;
+    const id = placed.item.id;
+    const moving = id?.kind === 'lyric' && chosenSet.has(id.index) && groupShift !== null
+      ? { start: placed.item.start + groupShift, end: placed.item.end + groupShift }
+      : override && same(override.id, id) ? override : null;
     const start = moving ? moving.start : placed.item.start;
     const end = moving ? moving.end : placed.item.end;
     const top = lane.top + 3 + placed.row * lane.rowHeight;
@@ -243,7 +261,7 @@
         const end = moving ? moving.end : item.end;
         const source = item.id?.kind === 'clip' && project.clip_sources?.[item.id.index];
         const strip = source && strips.get(source.path);
-        const selectedItem = same(selected, item.id);
+        const selectedItem = same(selected, item.id) || (item.id?.kind === 'lyric' && chosenSet.has(item.id.index));
         // Use a separate path so waveform and fade drawing cannot change the selection outline.
         const outline = new Path2D();
         outline.roundRect(x0 + 1, top, w, h, Math.min(4, w / 2));
@@ -273,6 +291,14 @@
           g.stroke(outline);
         }
       }
+    }
+
+    if (marquee) {
+      const {x0, x1, top, bottom} = marquee;
+      g.fillStyle = 'rgba(255,255,255,.11)';
+      g.fillRect(x0, top, x1-x0, bottom-top);
+      g.strokeStyle = '#e9a2bb'; g.lineWidth = 1;
+      g.strokeRect(x0, top, x1-x0, bottom-top);
     }
 
     // Snap guide while dragging
@@ -374,6 +400,7 @@
   type Gesture =
     | { kind: 'scrub' }
     | { kind: 'pan'; grab: number }
+    | { kind: 'marquee'; x: number; y: number; lane: Lane; project: ProjectView }
     | { kind: 'fade'; id: ItemId; originX: number; hit: FadeHit; project: ProjectView }
     | { kind: 'drag'; id: ItemId; handle: Handle; originX: number; moved: boolean; seq: number; project: ProjectView };
   let gesture: Gesture | null = null;
@@ -396,6 +423,18 @@
     if (inGap(px, py) && !hit(px, py)) onedit({ op: 'closegap', at: timeAt(px), include_layers: event.shiftKey });
   }
 
+  function selectBox(g: Extract<Gesture, {kind: 'marquee'}>, px: number, py: number) {
+    const { lane } = g;
+    const x0 = Math.max(0, Math.min(g.x, px)), x1 = Math.min(width, Math.max(g.x, px));
+    const top = Math.max(lane.top, Math.min(g.y, py)), bottom = Math.min(lane.top + lane.height, Math.max(g.y, py));
+    if (Math.abs(px - g.x) < 3 && Math.abs(py - g.y) < 3) { marquee = null; return []; }
+    marquee = { x0, x1, top, bottom };
+    return lane.placed.flatMap(p => {
+      const b = box(lane, p);
+      return p.item.id && b.x1 >= x0 && b.x0 <= x1 && b.top + b.h >= top && b.top <= bottom ? [p.item.id.index] : [];
+    });
+  }
+
   function down(event: PointerEvent) {
     if (event.button !== 0 || !project) return;
     const { px, py } = local(event);
@@ -415,7 +454,19 @@
       return;
     }
     if (found?.item.id) {
-      selected = found.item.id;
+      const id = found.item.id;
+      if (id.kind === 'lyric') {
+        onselectlyrics(false);
+        const toggle = event.ctrlKey || event.metaKey;
+        if (toggle || event.shiftKey || !chosenSet.has(id.index) || found.handle !== 'body') {
+          const next = pickLine(chosenLines, lyricAnchor, id.index, project.lyrics.map((_, i) => i), toggle, event.shiftKey);
+          chosenLines = next.indices;
+          lyricAnchor = next.anchor;
+          selected = next.active === null ? null : project.lyrics[next.active].id;
+          if (toggle || event.shiftKey) return;
+        } else selected = id;
+        if (project.tracks?.lock_lyrics) return;
+      } else selected = id;
       if (found.fade) {
         gesture = { kind: 'fade', id: found.item.id, originX: px, hit: found.fade, project };
         hoverTip = '';
@@ -425,6 +476,8 @@
       return;
     }
     if (found) return;
+    const lane = lanes.find(l => l.id === 'T1' && py >= l.top && py < l.top + l.height);
+    if (lane && tool === 'select') { gesture = { kind:'marquee', x:px, y:py, lane, project }; return; }
     selected = null;
     gesture = { kind: 'scrub' };
     scrubbing = true; tipX = px;
@@ -446,6 +499,10 @@
       } else if (!found) hoverCursor = inGap(px, py) ? 'pointer' : 'default';
       else hoverCursor = tool === 'blade' && found.item.id && ['clip', 'audio', 'cinema'].includes(found.item.id.kind)
         ? 'crosshair' : !found.item.id ? 'default' : found.handle === 'body' ? 'grab' : 'ew-resize';
+      return;
+    }
+    if (gesture.kind === 'marquee') {
+      selectBox(gesture, px, py);
       return;
     }
     if (gesture.kind === 'pan') {
@@ -479,7 +536,19 @@
     gesture = null;
     scrubbing = false;
     fadePreview = null;
-    if (event.type === 'pointercancel') { override = null; return; }
+    if (event.type === 'pointercancel') { override = null; marquee = null; return; }
+    if (g?.kind === 'marquee') {
+      const {px, py} = local(event);
+      if (g.project === project) {
+        chosenLines = selectBox(g, px, py);
+        lyricAnchor = chosenLines[0] ?? null;
+        selected = lyricAnchor === null ? null : project.lyrics[lyricAnchor].id;
+        if (marquee && chosenLines.length) onselectlyrics(true);
+        if (!marquee) playhead = Math.min(duration, timeAt(px));
+      }
+      marquee = null;
+      return;
+    }
     if (g?.kind === 'fade' && g.project === project) {
       const delta = local(event).px - g.originX;
       const { values, side, scale, length } = g.hit;
@@ -491,7 +560,10 @@
       // The last asynchronous move can arrive after pointerup. Resolve the actual release position.
       try {
         const { start, end } = await dragResult(g, local(event).px, event.altKey);
-        if (g.project === project) onedit({ op: 'times', item: g.id, start, end });
+        if (g.project !== project) return;
+        if (g.id.kind === 'lyric' && g.handle === 'body' && chosenSet.has(g.id.index) && chosenLines.length > 1) {
+          onedit({ op:'lyrics', action:{ kind:'shift', indices: chosenLines, seconds:start - project.lyrics[g.id.index].start } });
+        } else onedit({ op: 'times', item: g.id, start, end });
       } catch { /* project closed during release */ }
     }
   }
