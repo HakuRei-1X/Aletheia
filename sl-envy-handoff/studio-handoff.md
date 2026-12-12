@@ -23,6 +23,37 @@ portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
 
+## Studio 0.9.43 · 2026-12-13
+
+106/117 done (90.6%), seven partial, four missing. Original Classic rows
+remain complete. Read [the tests and timing limits](../PARITY.md#high-frame-rates-and-lyric-phrasing-in-0943).
+Continue the model worker integration in CELINE-GOAL.md. Do not promote
+Studio to default while the expanded requirements remain open.
+
+Deliver → Original → 2560 × 1440 · 120 fps. Best Auto peaks around 95 Mbps
+and the 4× option caps at 240 Mbps. Clean compatible high-rate clips can
+play directly. For edits, use Preview settings → Prepare Exact preview.
+This renders a temporary MP4 with sound at project settings. Changes clear
+it. The 120 fps fixture yielded 119.68 callbacks/s direct and 119.70
+prepared, zero dropped frames on each. The captioned temporary video was
+121.3 Mbps. On this PC live caption playback submitted 99.68 frames/s
+at 656 × 368. Prior .40/.41/.42 measured 30.25/29.98/29.96 canvas draws/s.
+Use the raw samples and measurement caveats in PARITY.md for status updates.
+
+The two lyric Impact corrections now reflow a six-word cue to two groups
+of three without adding a hit. AI: requests use the configured model path.
+The installed local model chose 2 for a pairs request, which produced
+three phrases. Preview, Keep and Undo passed. A separate local songwriting
+request returned one draft. Quick commands and confirmations still use
+templates. The model has 20 edit types and the shared planner has 34 steps.
+
+301 default tests passed. The x64 installer verified install, static loader,
+the expected missing-FFmpeg message, successful import with FFmpeg on PATH
+and clean uninstall. Release outputs are unsigned. FFmpeg, Whisper and
+model runtimes remain separate. Previous release files were replaced.
+- Sl-Envy-Studio-0.9.43.exe SHA-256 73CAE5D9841216AF155EF6E35D2ABABBB603DD3C92995D5A9D5C12A05917E5D0
+- installer/Sl-Envy-Studio-0.9.43-Setup.exe SHA-256 618916DF8CE357F24504A8D6F41804F4EC138B69265BECC0531501F5C83E4707
+
 ## Studio 0.9.42 · 2026-12-12
 
 Rei picked Cuberto’s droplet lift for the tabs and requested simple motion.

@@ -1,0 +1,83 @@
+{
+  "0.9.40": {
+    "startMs": 294.9000000000233,
+    "seconds": 3.5046999999999535,
+    "refresh": 301.0243387451177,
+    "submissions": 30.24509943789808,
+    "callbacks": 0,
+    "width": 642,
+    "height": 360,
+    "videoSeconds": null,
+    "total": null,
+    "dropped": null,
+    "presented": 0
+  },
+  "0.9.41": {
+    "startMs": 301.9000000000233,
+    "seconds": 3.501900000000023,
+    "refresh": 284.4170307547313,
+    "submissions": 29.983723121733718,
+    "callbacks": 0,
+    "width": 656,
+    "height": 368,
+    "videoSeconds": null,
+    "total": null,
+    "dropped": null,
+    "presented": 0
+  },
+  "0.9.42": {
+    "startMs": 355.70000000006985,
+    "seconds": 3.5050999999999766,
+    "refresh": 294.42811902656325,
+    "submissions": 29.956349319563124,
+    "callbacks": 0,
+    "width": 656,
+    "height": 368,
+    "videoSeconds": null,
+    "total": null,
+    "dropped": null,
+    "presented": 0
+  },
+  "0.9.43-direct": {
+    "startMs": 378.80000000004657,
+    "seconds": 3.50109999999986,
+    "refresh": 316.1863414355615,
+    "submissions": 0,
+    "callbacks": 119.67667304561901,
+    "width": 2560,
+    "height": 1440,
+    "videoSeconds": 3.501538,
+    "total": 420,
+    "dropped": 0,
+    "presented": 433
+  },
+  "0.9.43-live-caption": {
+    "startMs": 256.60000000009313,
+    "seconds": 3.5013000000000467,
+    "refresh": 257.3329906034867,
+    "submissions": 99.67726273098431,
+    "callbacks": 0,
+    "width": 656,
+    "height": 368,
+    "videoSeconds": null,
+    "total": null,
+    "dropped": null,
+    "presented": 0
+  },
+  "0.9.43-prepared-caption": {
+    "startMs": 380.19999999995343,
+    "seconds": 3.5003999999999067,
+    "refresh": 318.2493429322448,
+    "submissions": 0,
+    "callbacks": 119.70060564507233,
+    "width": 2560,
+    "height": 1440,
+    "videoSeconds": 3.5006120000000003,
+    "total": 420,
+    "dropped": 0,
+    "presented": 433,
+    "bitsPerSecond": 121299300,
+    "beforeCaption": 0,
+    "duringCaption": 423
+  }
+}

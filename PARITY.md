@@ -3,7 +3,7 @@
 Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which includes
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
-[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.42.
+[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.43.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -188,7 +188,7 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 
 | Requirement | Studio | Evidence or remaining work |
 | --- | --- | --- |
-| Exact playback, audio-only projects and mixer routing | Done | The viewer now always plays the FFmpeg picture stream with the shared audio mix and limiter. The audio clock waits for the first frame. Native draft decoding is limited to scrubbing. |
+| Exact playback, audio-only projects and mixer routing | Done | Composited playback uses the shared renderer and audio mix. Studio can play a compatible clean source directly or prepare the current edit as a continuous movie. |
 | Temperature, tint and combined spatial and color effects in playback | Done | Playback uses the shared FFmpeg filters. The regression compares live and export graph order at matching resolution and rate. |
 | Gamma, posterize, duotone, pixelate, neon edges, grain, RGB split and text effects in playback | Done | Windows played a project stacking these effects with karaoke captions. The former Fast renderer and its approximations are no longer used for playback. |
 | Smooth scrubbing and native decoding | Done | Studio shares Classic's Media Foundation source decoder for eligible Windows scrub drafts. Composited frames and settled previews use the shared render graph. Windows tested pointer scrubbing, portrait letterboxing and independent caches. Warm draft latency was 14 ms versus 1,060 ms for the same stills through Exact on the 720p test clip. |
@@ -220,6 +220,55 @@ pass. Run the implementation from that file in order.
 | Editing quality against Sol and Sonnet | Missing | Compare equivalent editing tasks and actual results against identified references. |
 | Reference searches and public links with consent | Done | Live Wikipedia and public page checks, one approval per lookup, no automatic edits. Optional Brave integration tested with fixtures only. |
 | Report potentially harmful Céline behavior | Partial | Report review and copy work. Private receiver tested locally. No live inbox is configured for automatic delivery after approval. |
+
+## High frame rates and lyric phrasing in 0.9.43
+
+| Requested improvement | Studio | Evidence and limits |
+| --- | --- | --- |
+| 1440p120 playback and higher bitrate | Done | Original has a 2560 × 1440 · 120 fps preset and a 240 Mbps ceiling. Clean compatible clips can play at source quality. Use Prepare Exact preview for composited edits. Measurements below. |
+| Existing lyrics in Impact phrases | Done | Both screenshot messages draft shorter phrases. Default maximum three words. The model can also choose one to eight words. Original words and cue boundaries survive. Interior times are estimated. |
+
+The expanded list is 106/117 done (90.6%), with seven partial and four missing.
+The original Classic list is complete. Default promotion remains open.
+
+### Windows tests in 0.9.43
+
+The [motion test](tests/studio-motion-rate.mjs) uses a six-second 2560 × 1440
+H.264 motion fixture with AAC audio at 120 fps and 99.3 Mbps video. Numbers
+are single 3.5-second samples from the Windows WebView on a Ryzen 9 5900X
+and Radeon RX 7800 XT with the desktop set to 1920 × 1080 at 320 Hz.
+The video is decoded at its own resolution and fitted to the monitor.
+The earlier releases used CPU canvas submissions. The continuous video
+path uses video frame callbacks and playback quality counters. These measure
+different stages and do not establish physical panel output or an overall
+app speedup. Lower frame rate sources do not gain new motion.
+
+| Studio and sample | Frame size | Rate per second | Time to sample (ms) |
+| --- | --- | ---: | ---: |
+| 0.9.40 canvas | 642 × 360 | 30.25 | 295 |
+| 0.9.41 canvas | 656 × 368 | 29.98 | 302 |
+| 0.9.42 canvas | 656 × 368 | 29.96 | 356 |
+| 0.9.43 direct | 2560 × 1440 | 119.68 | 379 |
+| 0.9.43 live captions, canvas | 656 × 368 | 99.68 | 257 |
+| 0.9.43 prepared captions | 2560 × 1440 | 119.70 | 380 |
+
+[Raw samples](tests/studio-motion-043.json). Startup uses different thresholds
+for canvas and video (two draws or 0.1 seconds of movie time). Prepared time
+excludes the initial offline render. Both continuous paths reported 420 frames
+and zero drops. FFprobe confirmed 720 frames at 120/1, H.264 at 121.3 Mbps
+with AAC. Luma differences confirmed visible caption pixels at 2 s.
+Changing to 720p removed the cache file. Reapplying the preset and undoing it
+passed. 4× showed a 240 Mbps ceiling. The actual bitrate varies by content.
+Live overload resync reduces cadence if the graph falls behind audio.
+
+The [lyric test](tests/studio-lyric-phrasing.mjs) used a six-word cue.
+Both screenshot requests drafted two phrases of three words. The installed
+GGUF model selected a two-word limit for “AI: Regroup my captions into pairs
+of words”. Preview, Keep and Undo preserved the source text and outer times.
+Tool confirmations are templated. The broader command and model work remains
+open. Default tests passed (138 engine, 80 Classic, 50 Studio, 33 UI).
+The Windows run also covered transport settings, all six pages, help, clip
+facts, Review and chat pop-out history.
 
 ### Motion refinement in 0.9.42
 
