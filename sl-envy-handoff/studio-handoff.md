@@ -23,6 +23,10 @@ portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
 
+## Aletheia 0.9.50 · 2026-12-13
+
+Solid #271A29 icon background. Preserved the original A, play symbol and border. Verified rendered pixels, six Windows icon sizes in both executables, temporary install, import and uninstall. All 316 default tests passed. No playback changes.
+
 ## Aletheia 0.9.49 · 2026-12-13
 
 Studio is now Aletheia. The source stays in studio/ on studio-0.9. The
