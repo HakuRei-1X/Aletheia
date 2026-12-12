@@ -3,7 +3,7 @@
 Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which includes
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
-[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.45.
+[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.46.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -212,7 +212,7 @@ pass. Run the implementation from that file in order.
 | Model-requested transcription | Done | Classic and Studio ran real Whisper jobs through the shared model path. Verified recorded words, options and draft isolation. Studio also tested Keep, Undo, missing selection and cancellation. |
 | Flexible editing language | Partial | Keep direct routes and send unmatched safe editing requests to the model. |
 | Project and selection context | Partial | Supply relevant audio, effects, beats, format, selection and recent changes within a token budget. |
-| Stop an active Céline turn | Missing | Stop local, server and Whisper jobs from either chat window without late updates. |
+| Stop an active Céline turn | Done | Both windows share one turn ID. Stop ends local inference, disconnects the HTTP client or cancels the turn’s private Whisper job. |
 | Drafts across unrelated edits | Partial | Reconcile changes by part and explain real conflicts without losing other edits. |
 | Draft-aware follow-ups | Partial | Retain structured choices and resolve revisions and targeted undo. |
 | Every user-facing Studio command and feature | Partial | Audit and test execution of each action, including controls outside the planner and help table. |
@@ -220,6 +220,24 @@ pass. Run the implementation from that file in order.
 | Editing quality against Sol and Sonnet | Missing | Compare equivalent editing tasks and actual results against identified references. |
 | Reference searches and public links with consent | Done | Live Wikipedia and public page checks, one approval per lookup, no automatic edits. Optional Brave integration tested with fixtures only. |
 | Report potentially harmful Céline behavior | Partial | Report review and copy work. Private receiver tested locally. No live inbox is configured for automatic delivery after approval. |
+
+### Céline cancellation in 0.9.46
+
+108/117 done (92.3%), seven partial and two missing. 309 default tests passed
+(143 engine, 80 Classic, 52 Studio, 34 UI). 65 Rust tests ignored by default.
+The [desktop check](tests/studio-stop.mjs) observed the real local model PID
+before clicking Stop, verified its exit and measured acknowledgement in
+115 ms docked and 114 ms popped out with 100 ms polling. Restarting with
+a clip question worked. The [speech check](tests/studio-model-speech.mjs)
+rejected a stale Stop and cancelled the current Whisper run with no change
+to the timeline. A loopback server verified disconnect without a retry.
+This does not guarantee a remote host stops computation. UI tests cover
+late replies, draft suppression and stale Stop after restart.
+
+The same clean 720p seek settled in 41.7 ms (1.9 ms cached), compared to
+39.1 ms in 0.9.45, 50.4 ms in 0.9.44 and about 1565 ms in 0.9.43.
+Single samples vary. No playback changes in this build. The 1440p120
+issue below remains open.
 
 ### Medal playback and model transcription in 0.9.45
 

@@ -20,7 +20,7 @@ shared model plan work at step 2 below.
 ## Studio 0.9.45 transcription
 
 Both Céline clients dispatch a validated transcribe edit before offering
-a draft. Studio uses its shared Whisper job. Classic uses the active Lyrics
+a draft. Studio now uses a separate Whisper job per chat turn. Classic uses the active Lyrics
 tool settings on its worker. Explicit model IDs require an installed match.
 The shared tool resolves timeline, dialogue, music, main song or a selected
 track. A transcription must be the final step of a single draft and cannot
@@ -28,8 +28,7 @@ silently replace individual line edits from that turn. Empty, invalid or
 cancelled results leave the original project alone. Model calls remain
 behind the request and response safety checks. Test with
 [the Studio desktop case](tests/studio-model-speech.mjs) and the Classic
-celine_model_transcribes_through_classic_adapter test. Full Stop for all
-model jobs is still open.
+celine_model_transcribes_through_classic_adapter test. See the [0.9.46 Stop results](PARITY.md#céline-cancellation-in-0946).
 
 ## What the audit established
 
@@ -107,7 +106,7 @@ scratch. Do not treat a successful speech test as proof of singing accuracy.
    tracks with names, starts, gain and mute, beats, ducking, aspect, format,
    active looks and effects, and the last offered and kept changes. Budget
    tokens for the reply. Treat all project and transcript content as data.
-6. **Add Stop inside the composer.** Mirror busy and Stop in both windows.
+6. **Add Stop inside the composer.** Implemented in 0.9.46. Mirror busy and Stop in both windows.
    Scope cancel_celine to one turn. Cancel its Whisper job, kill and reap
    its local inference process, or abort its server request. Do not stop
    unrelated jobs. Ignore late callbacks. Show “Stopped.” and retain only

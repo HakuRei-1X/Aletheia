@@ -17,11 +17,23 @@ and [Céline plan and acceptance checks](../CELINE-GOAL.md). The original 101
 Classic checks passed. The expanded goal is open. The readiness entry
 below is historical. Keep Exact playback and the existing visual design.
 
-Next, connect validated model steps to the shared workers. Check
-model-driven Whisper separately. Cover every user-facing Studio command,
+Next, connect validated model steps to the shared workers. Whisper and Stop
+are verified for Studio. Cover every user-facing Studio command,
 portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
+
+## Studio 0.9.46 · 2026-12-13
+
+[Cancellation and seek results](../PARITY.md#céline-cancellation-in-0946).
+108/117 done (92.3%). Two missing and seven partial. Stop in either chat
+cancels one turn, including local inference, HTTP transport or its private
+Whisper job. Progress carries the turn ID. Reject stale cancellation and
+ignore late replies. The current executor publishes only complete drafts.
+309 default tests passed. Verified temporary install, launch, import with
+and without FFmpeg and uninstall. The 3.72 MiB unsigned setup includes the
+static loader. FFmpeg, AI and Whisper assets remain separate. No playback
+changes. Continue validated worker plans and investigate 1440p120 drops.
 
 ## Studio 0.9.45 · 2026-12-13
 
