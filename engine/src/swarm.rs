@@ -73,7 +73,7 @@ fn color_named(text: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// Times written as 00:08.2, 1:02, 8.2s, 8 seconds, 30-second.
-fn times(text: &str) -> Vec<f64> {
+pub fn times(text: &str) -> Vec<f64> {
     let t = text.to_lowercase().replace(['–', '—'], " - ").replace(" to ", " - ");
     let tokens: Vec<&str> = t.split_whitespace().collect();
     let mut out = Vec::new();
@@ -158,7 +158,7 @@ pub fn quote_score(line: &Lyric) -> f64 {
 // ───────────────────────────── Cut building ─────────────────────────────
 
 
-fn assemble(project: &Project, ranges: &[(f64, f64, String)]) -> (Vec<Clip>, Vec<Seg>) {
+pub fn assemble(project: &Project, ranges: &[(f64, f64, String)]) -> (Vec<Clip>, Vec<Seg>) {
     let mut clips = Vec::new();
     let mut segs = Vec::new();
     let mut at = 0.0;
@@ -193,13 +193,12 @@ fn assemble(project: &Project, ranges: &[(f64, f64, String)]) -> (Vec<Clip>, Vec
 }
 
 /// Maps an original timeline time into the cut, if it is kept.
-#[allow(dead_code)]
-fn map_time(segs: &[Seg], t: f64) -> Option<f64> {
+pub fn map_time(segs: &[Seg], t: f64) -> Option<f64> {
     segs.iter().find(|s| t >= s.a - 1e-6 && t <= s.b + 1e-6).map(|s| s.at + (t - s.a))
 }
 
 /// Moves captions into the cut: keeps the parts inside kept ranges.
-fn remap_lines(lines: &[Lyric], segs: &[Seg]) -> Vec<Lyric> {
+pub fn remap_lines(lines: &[Lyric], segs: &[Seg]) -> Vec<Lyric> {
     let mut out = Vec::new();
     for seg in segs {
         for line in lines {
@@ -217,7 +216,7 @@ fn remap_lines(lines: &[Lyric], segs: &[Seg]) -> Vec<Lyric> {
 }
 
 /// Short-form captions: up to four words a card, timed by characters.
-fn chunk_lines(lines: &[Lyric]) -> Vec<Lyric> {
+pub fn chunk_lines(lines: &[Lyric]) -> Vec<Lyric> {
     let mut out = Vec::new();
     for line in lines {
         let w: Vec<&str> = line.text.split_whitespace().collect();
@@ -270,16 +269,8 @@ pub fn plan(t: &str, project: &Project, playhead: f64) -> Option<(Vec<Step>, f64
     let landscape = has(t, &["landscape", "16:9", "horizontal", "widescreen"]);
     let wants_captions = has(t, &["caption", "subtitle", "transcribe"]);
     let wants_duck = has(t, &["music", "song", "background"]) && has(t, &["under dialogue", "under the dialogue", "under voice", "under the voice", "under speech", "under the speech", "duck", "under talking", "while they talk", "when they talk", "under the interview"]);
-    let has_music = project.song.is_some() || !project.audio_tracks.is_empty();
-    let sung = has(t, &["music", "song", "track", "audio", "soundtrack", "vocals", "singing"]);
-    let lyric_word = has(t, &["lyric", "transcribe", "transcript", "caption", "subtitle", "words", "whisper"]);
-    let writing = has(t, &["write", "original", "about ", "make up", "compose", "invent", "new lyrics", "bigger", "smaller", "bold", "italic", "color", "colour", "font", "style", "volume", "quieter", "louder", "under dialogue", "duck", "lower the", "turn down", "turn up"]);
-    if recorded_lyrics(t) || has_music && lyric_word && !writing
-        && ((sung && has(t, &["lyric", "transcribe", "transcript", "words", "whisper", "caption", "subtitle"]))
-            || (has(t, &["lyric"]) && has(t, &["generate", "get", "create", "extract", "pull", "grab", "add", "make", "from", "for"]))
-            || (has(t, &["whisper"]) && has(t, &["use", "run", "try", "with"]))) {
-        return Some((vec![Step::MusicLyrics], 0.0, "transcribe your music with Whisper".into()));
-    }
+    // A promo can mention captions, an interview source and backing
+    // music in different clauses. Preserve the complete dialogue plan.
     let promo = has(t, &["promo", "highlight", "teaser", "trailer", "reel", "recap", "short version", "sizzle", "best moments", "-second", " second cut", "second edit"])
         && has(t, &["make", "create", "build", "cut", "turn", "edit"]);
     if promo {
@@ -297,6 +288,16 @@ pub fn plan(t: &str, project: &Project, playhead: f64) -> Option<(Vec<Step>, f64
         steps.push(Step::Review);
         let summary = format!("a {}-second{} promo", seconds.round(), if vertical { " vertical" } else { "" });
         return Some((steps, seconds, summary));
+    }
+    let has_music = project.song.is_some() || !project.audio_tracks.is_empty();
+    let sung = has(t, &["music", "song", "track", "audio", "soundtrack", "vocals", "singing"]);
+    let lyric_word = has(t, &["lyric", "transcribe", "transcript", "caption", "subtitle", "words", "whisper"]);
+    let writing = has(t, &["write", "original", "about ", "make up", "compose", "invent", "new lyrics", "bigger", "smaller", "bold", "italic", "color", "colour", "font", "style", "volume", "quieter", "louder", "under dialogue", "duck", "lower the", "turn down", "turn up"]);
+    if !wants_duck && (recorded_lyrics(t) || has_music && lyric_word && !writing
+        && ((sung && has(t, &["lyric", "transcribe", "transcript", "words", "whisper", "caption", "subtitle"]))
+            || (has(t, &["lyric"]) && has(t, &["generate", "get", "create", "extract", "pull", "grab", "add", "make", "from", "for"]))
+            || (has(t, &["whisper"]) && has(t, &["use", "run", "try", "with"])))) {
+        return Some((vec![Step::MusicLyrics], 0.0, "transcribe your music with Whisper".into()));
     }
     let mut summary = Vec::new();
     // Footage search
@@ -704,6 +705,7 @@ pub struct SpokenMatch {
 }
 
 /// The draft the workers build up, and what they found along the way.
+#[derive(Clone)]
 pub struct Run {
     pub draft: Project,
     pub transcript: Vec<Lyric>,
@@ -725,8 +727,12 @@ impl Run {
         }
     }
 
+    pub fn opening_quote(&self) -> Option<&Lyric> {
+        self.quote.and_then(|i| self.transcript.get(i))
+    }
+
     fn review_checks(&self) -> Vec<Check> {
-        let opening = self.quote.and_then(|index| self.transcript.get(index))
+        let opening = self.opening_quote()
             .zip(self.segments.first()).map(|(quote, first)| Opening {
                 quote, first_source_range: [first.a, first.b],
             });
@@ -1087,6 +1093,19 @@ mod tests {
         assert!(!recorded_lyrics("make the lyrics in my song bigger"));
         // Original songwriting still goes to the model.
         assert_eq!(understand("write original lyrics about the sea", &p, 0.0), Intent::Llm);
+    }
+
+    #[test]
+    fn interview_captions_and_music_ducking_do_not_transcribe_the_song() {
+        for p in [Project::default(), with_music()] {
+            let request = "Make a 30-second vertical promo from this interview. Open with the strongest quote, add captions, and lower the music under dialogue.";
+            let Intent::Plan(steps, seconds, _) = understand(request, &p, 0.0) else { panic!() };
+            assert_eq!(seconds, 30.0);
+            assert!(steps.contains(&Step::AssembleCut));
+            assert!(steps.contains(&Step::DuckUnderDialogue));
+            assert!(steps.contains(&Step::CaptionsFromTranscript { vertical: true }));
+            assert!(!steps.contains(&Step::MusicLyrics));
+        }
     }
 
     #[test]

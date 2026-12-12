@@ -324,18 +324,7 @@ pub fn transcribe(source: AudioSource, job: &Job, line_mode: bool) -> Result<Vec
     result
 }
 
-/// Use the same timing as the Lyrics panel, even if a trimmed track uses
-/// the main song's file. Never guess between multiple unrelated tracks.
-fn music_input(project: &Project, selected: Option<usize>) -> Result<AudioSource, String> {
-    let source = match selected {
-        Some(index) => Source::Track { index },
-        None if project.song.is_some() => Source::Music,
-        None if project.audio_tracks.len() == 1 => Source::Track { index: 0 },
-        None if project.audio_tracks.is_empty() => return Err("Add a main song or audio track first.".into()),
-        None => return Err("Select the music track in Audio, then ask me again.".into()),
-    };
-    source.input(project)
-}
+use sl_envy_engine::transcribe::music_input;
 
 pub fn music_lyrics(project: &Project, job: &Job, selected: Option<usize>) -> Result<Vec<Lyric>, String> {
     transcribe(music_input(project, selected)?, job, true)

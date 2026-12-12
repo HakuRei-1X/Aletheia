@@ -116,6 +116,27 @@ pub enum AudioSource {
     Track { clip: AudioTrack, start: f64, end: f64 },
 }
 
+/// Resolve recorded music consistently for both editors. A selected track
+/// keeps its timeline offset and source trim, even if it shares the song file.
+pub fn music_input(project: &Project, selected: Option<usize>) -> Result<AudioSource, String> {
+    let duration = project.full_duration();
+    let index = match selected {
+        Some(index) => index,
+        None if project.song.is_some() => {
+            let path = project.song.clone().unwrap();
+            let end = project.song_duration.unwrap_or(duration).min(duration);
+            if end < 0.01 { return Err("The main song has no playable duration.".into()); }
+            return Ok(AudioSource::Track { clip: AudioTrack { path, ..AudioTrack::default() }, start: 0.0, end });
+        }
+        None if project.audio_tracks.len() == 1 => 0,
+        None if project.audio_tracks.is_empty() => return Err("Add a main song or audio track first.".into()),
+        None => return Err("Select the music track in Audio, then ask me again.".into()),
+    };
+    let clip = project.audio_tracks.get(index).ok_or("That audio track is gone.")?;
+    let (start, end) = clip.range(duration).ok_or("That track has no playable range.")?;
+    Ok(AudioSource::Track { clip: clip.clone(), start, end })
+}
+
 pub fn external_source(path: PathBuf, project: &Project, selected: Option<usize>) -> Result<AudioSource, String> {
     let canonical = path.canonicalize().ok();
     let matches_file = |source: &Path| {
