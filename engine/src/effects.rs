@@ -132,6 +132,15 @@ impl Default for VideoEffects {
 }
 
 impl VideoEffects {
+    pub fn pixel_size(&self) -> u32 {
+        self.pixelate.clamp(0.0, 60.0) as u32
+    }
+
+    pub fn channel_shift(&self, height: u32) -> Option<i32> {
+        let split = self.rgb_split.max(0.0) * (height as f64 / 1080.0);
+        (split > 0.3).then(|| split.round_ties_even() as i32)
+    }
+
     pub fn temperature_tint_gains(&self) -> Option<[f64; 3]> {
         let (t, n) = (self.temperature / 100.0, self.tint / 100.0);
         (t != 0.0 || n != 0.0).then_some([1.0 + 0.25 * t + 0.15 * n, 1.0 - 0.2 * n, 1.0 - 0.25 * t + 0.15 * n])
@@ -297,7 +306,7 @@ impl VideoEffects {
                 format!("{ch}='0/{:.3} 1/{:.3}'", dark[i] as f64/255.0, light[i] as f64/255.0)).collect();
             filters.push(format!("format=gbrp,hue=s=0,format=gbrp,curves={},format=yuv420p", curves.join(":")));
         }
-        let px = self.pixelate.clamp(0.0,60.0) as u32;
+        let px = self.pixel_size();
         if px >= 2 { filters.push(format!("scale=w='max(2,trunc(iw/{px}/2)*2)':h='max(2,trunc(ih/{px}/2)*2)':flags=area,scale={width}:{height}:flags=neighbor")); }
         if self.edge_outline { filters.push(neon_edges(self, height, beats)); }
         if self.flicker > 0.4 { filters.push(format!("eq=brightness='{:.4}*sin(t*37)*sin(t*91+1.3)':eval=frame", (self.flicker/100.0)*0.45*0.5)); }
@@ -307,9 +316,7 @@ impl VideoEffects {
             filters.push(format!("scale={}:{}:flags=bicubic", even(w*(1.0+2.0*shake)), even(h*(1.0+2.0*shake))));
             filters.push(format!("crop={width}:{height}:x='(in_w-out_w)/2+{:.2}*sin(t*{:.3})':y='(in_h-out_h)/2+{:.2}*sin(t*{:.3}+2)'", shake*w,47.0*speed,shake*h,61.0*speed));
         }
-        let split = self.rgb_split.max(0.0)*scale;
-        if split > 0.3 {
-            let px = split.round_ties_even() as i32;
+        if let Some(px) = self.channel_shift(height) {
             filters.push(format!("format=gbrp,rgbashift=rh=-{px}:bh={px},format=yuv420p"));
         }
         if self.sharpen > 0.5 { filters.push(format!("unsharp=lx=5:ly=5:la={:.3}", self.sharpen/50.0)); }

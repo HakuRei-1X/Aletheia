@@ -42,7 +42,7 @@ pub struct Plan { pub duration: f64, pub segments: Vec<Segment>, pub sounds: Vec
 #[derive(Serialize, Default)]
 pub struct Grade { pub brightness: f64, pub contrast: f64, pub saturation: f64, pub hue: f64, pub grayscale: f64, pub sepia: f64,
     pub invert: f64, pub blur: f64, pub vignette: f64, pub zoom: f64, pub rotation: f64, pub flip_h: bool, pub flip_v: bool,
-    pub shake: f64, pub shake_speed: f64, pub color: ColorGrade }
+    pub shake: f64, pub shake_speed: f64, pub pixel_size: u32, pub channel_shift: i32, pub color: ColorGrade }
 
 #[derive(Serialize, Default)]
 pub struct ColorGrade {
@@ -76,9 +76,13 @@ pub fn exact_picture_reason(project: &Project) -> Option<&'static str> {
     let before_posterize = video.temperature_tint_gains().is_some() || video.luminance_gamma().is_some()
         || video.blur > 0.0 || video.brightness != 0.0 || video.contrast != 100.0 || video.saturation != 100.0
         || video.hue.abs() > 0.5 || video.grayscale > 0.5 || video.sepia > 0.5 || video.invert > 0.5;
+    // The spatial pass precedes CSS filters and transforms in the viewer.
+    let spatial = video.pixel_size() >= 2 || video.channel_shift(project.export_height).is_some();
+    let order_matters = before_posterize || grade_after_transform || resamples
+        || video.flip_horizontally || video.flip_vertically || video.shake > 0.05;
     if (grade_after_transform && resamples) || (video.posterize_levels().is_some() && before_posterize)
-        || video.pixelate >= 2.0
-        || video.edge_outline || video.grain > 0.5 || video.rgb_split != 0.0
+        || (spatial && order_matters)
+        || video.edge_outline || video.grain > 0.5
         || video.split_tone != 0.0 || video.isolate || video.sharpen != 0.0
         || video.vibrance != 0.0 || video.flicker != 0.0 || project.motion_blur
     {
@@ -152,6 +156,7 @@ pub fn plan(p: &Project) -> Plan {
         invert: (fx.invert / 100.0).clamp(0.0, 1.0), blur: fx.blur / 1080.0, vignette: (fx.vignette / 100.0).clamp(0.0, 1.0),
         zoom: (fx.zoom / 100.0).clamp(1.0, 4.0), rotation: fx.rotation.clamp(-45.0, 45.0), flip_h: fx.flip_horizontally, flip_v: fx.flip_vertically,
         shake: (fx.shake / 100.0).clamp(0.0, 0.1), shake_speed: fx.shake_speed.clamp(10.0, 100.0) / 50.0,
+        pixel_size: fx.pixel_size(), channel_shift: fx.channel_shift(p.export_height).unwrap_or(0),
         color: ColorGrade { gains: fx.temperature_tint_gains(), gamma: fx.luminance_gamma(),
             posterize: fx.posterize_levels(), duotone: fx.duotone_colors() } };
     let adjustments = if p.show_adjustments { p.adjustments.iter().filter_map(|a| {
@@ -273,8 +278,8 @@ mod tests {
         let mut project = Project::default();
         assert_eq!(exact_picture_reason(&project), None);
         for patch in [
-            json!({ "post": 6, "tRot": 19 }), json!({ "post": 6, "cGamma": 155 }), json!({ "pix": 40 }),
-            json!({ "edge": true }), json!({ "grain": 18 }), json!({ "rgbs": 10 }),
+            json!({ "post": 6, "tRot": 19 }), json!({ "post": 6, "cGamma": 155 }), json!({ "pix": 40, "post": 4 }),
+            json!({ "edge": true }), json!({ "grain": 18 }), json!({ "rgbs": 10, "tRot": 12 }),
         ] {
             project.video_effects = serde_json::from_value(patch).unwrap();
             assert_eq!(exact_picture_reason(&project), Some("Picture effects"));
@@ -286,6 +291,19 @@ mod tests {
         assert_eq!(exact_picture_reason(&project), Some("Caption effects"));
         project.show_lyrics = false;
         assert_eq!(exact_picture_reason(&project), None);
+    }
+
+    #[test]
+    fn spatial_grade_scales_and_rounds_like_the_export_graph() {
+        let mut project = Project::default();
+        project.export_height = 540;
+        project.video_effects.pixelate = 72.0;
+        project.video_effects.rgb_split = 9.0;
+        assert_eq!(exact_picture_reason(&project), None);
+        let grade = plan(&project).grade;
+        assert_eq!((grade.pixel_size, grade.channel_shift), (60, 4));
+        project.export_height = 2160;
+        assert_eq!(plan(&project).grade.channel_shift, 18);
     }
 
     #[test]

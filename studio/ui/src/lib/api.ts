@@ -56,6 +56,7 @@ export interface ProjectView {
   name: string; path: string; duration: number; full_duration: number; fps: number; width: number; height: number;
   media: MediaItem[]; clips: Item[]; lyrics: LyricItem[]; audio: Item[]; images: Item[]; effects: Item[]; beats: number[];
   text_looks?: string[];
+  fast_spatial?: boolean;
   exact_picture_reason?: string | null;
   tracks?: Record<string, boolean>;
   mixer: Mixer;
@@ -749,7 +750,7 @@ export interface NativePlan {
   look: { size: number; bold: boolean; italic: boolean; uppercase: boolean; outline: number; outline_color: string; color: string; margin: number; vertical: 'top' | 'middle' | 'bottom'; height: number };
   grade?: NativeGrade; adjustments?: NativeAdjust[]; images?: NativeImage[]; bars?: NativeBars[];
 }
-export interface NativeGrade { brightness: number; contrast: number; saturation: number; hue: number; grayscale: number; sepia: number; invert: number; blur: number; vignette: number;
+export interface NativeGrade { pixel_size?: number; channel_shift?: number; brightness: number; contrast: number; saturation: number; hue: number; grayscale: number; sepia: number; invert: number; blur: number; vignette: number;
   zoom: number; rotation: number; flip_h: boolean; flip_v: boolean; shake: number; shake_speed: number; color?: NativeColorGrade }
 export interface NativeColorGrade {
   gains: [number, number, number] | null; gamma: number | null; posterize: number | null;

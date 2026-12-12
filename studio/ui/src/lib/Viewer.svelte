@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { spatialRenderer } from './spatial';
   import IdleGoo from './IdleGoo.svelte';
   import CaptionHandles from './CaptionHandles.svelte';
   import FastColorFilter from './FastColorFilter.svelte';
@@ -18,6 +19,7 @@
     lite = false,
     muted = false,
     ambient = true,
+    onspatialerror,
     onend,
     oncaptionedit,
     oncaptioncontext,
@@ -27,6 +29,7 @@
   }: {
     project: ProjectView | null; playhead: number; playing?: boolean; scrubbing?: boolean; fast?: boolean;
     lite?: boolean; muted?: boolean; ambient?: boolean; onend?: () => void; refresh?: number; size?: { w: number; h: number };
+    onspatialerror: () => void;
     oncaptionedit: (item: ItemId, at: number) => void;
     oncaptioncontext: (item: ItemId, at: number, x: number, y: number) => void;
     oncaptionmove: (item: ItemId, point: Point) => void;
@@ -63,6 +66,44 @@
   let alive = true;
   const live = $derived(native || scrub);
   const canNative = $derived(fast && (inTauri || !!(globalThis as { __demoPlan?: unknown }).__demoPlan));
+
+  let surface = $state<HTMLCanvasElement>();
+  let renderer = $state.raw<ReturnType<typeof spatialRenderer>>();
+  const pixel = $derived(plan?.grade?.pixel_size ?? 0);
+  const shift = $derived(plan?.grade?.channel_shift ?? 0);
+  const spatial = $derived(canNative && (pixel >= 2 || shift > 0));
+  $effect(() => {
+    if (!surface || !project || !spatial) return;
+    const target = surface;
+    try {
+      const pass = spatialRenderer(target, project.width, project.height, pixel, shift);
+      renderer = pass;
+      target.addEventListener('webglcontextlost', onspatialerror);
+      return () => {
+        target.removeEventListener('webglcontextlost', onspatialerror);
+        pass.dispose();
+        renderer = undefined;
+      };
+    } catch { onspatialerror(); }
+  });
+  $effect(() => {
+    const video = videos[shown], pass = renderer;
+    if (!live || !video || !pass) return;
+    let id = 0;
+    const draw = () => {
+      if (video.readyState < 2) return;
+      try { pass.draw(video); } catch { onspatialerror(); }
+    };
+    const next = () => { draw(); id = video.requestVideoFrameCallback(next); };
+    video.addEventListener('seeked', draw);
+    video.addEventListener('error', onspatialerror);
+    next();
+    return () => {
+      video.cancelVideoFrameCallback(id);
+      video.removeEventListener('seeked', draw);
+      video.removeEventListener('error', onspatialerror);
+    };
+  });
 
   async function loadPlan(request: number) {
     const p = await nativePlan();
@@ -353,9 +394,12 @@
       {#if colorGrade}<FastColorFilter grade={colorGrade} {sourceHeight} />{/if}
       <div class="layer" style:filter={fx?.filter || null} style:transform={fx?.transform ?? null}>
         <!-- svelte-ignore a11y_media_has_caption -->
-        <video class="native" class:on={live && shown === 0} bind:this={videos[0]} muted playsinline preload="auto"></video>
+        <video crossorigin={inTauri ? "anonymous" : undefined} class="native" class:processed={spatial} class:on={live && shown === 0} bind:this={videos[0]} muted playsinline preload="auto"></video>
         <!-- svelte-ignore a11y_media_has_caption -->
-        <video class="native" class:on={live && shown === 1} bind:this={videos[1]} muted playsinline preload="auto"></video>
+        <video crossorigin={inTauri ? "anonymous" : undefined} class="native" class:processed={spatial} class:on={live && shown === 1} bind:this={videos[1]} muted playsinline preload="auto"></video>
+        {#if spatial}
+          <canvas class="spatial" hidden={!live || shown < 0} bind:this={surface}></canvas>
+        {/if}
       </div>
       {#if fx}
         {#if fx.vignette > 0.005}<div class="wash" style:background="radial-gradient(ellipse at center, transparent {Math.round(70 - 40 * fx.vignette)}%, rgba(0,0,0,{(0.9 * fx.vignette).toFixed(2)}) 100%)"></div>{/if}
@@ -392,6 +436,9 @@
   .bar.bottom { bottom: 0; }
   .overlay { position: absolute; height: auto; pointer-events: none; }
   .native { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; visibility: hidden; }
+  .native.processed { opacity: 0; }
+  .spatial[hidden] { display: none; }
+  .spatial { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   .native.on { visibility: visible; }
   .cap { position: absolute; left: 4%; right: 4%; text-align: center; line-height: 1.15; text-shadow: 0 2px 6px rgba(0, 0, 0, .45); white-space: pre-wrap; pointer-events: none; font-family: 'Inter Variable', 'Segoe UI', sans-serif; }
   .error { position: absolute; inset: auto 8px 8px; margin: 0; padding: 8px 10px; border-radius: 4px; background: rgba(40, 10, 18, .9); color: #f6c9d6; white-space: pre-wrap; max-height: 50%; overflow: auto; user-select: text; }

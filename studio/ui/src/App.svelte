@@ -58,10 +58,12 @@
   // Fast playback (the WebView decodes the clips itself) unless the person
   // asks for the exact rendered picture while playing.
   let exactPlayback = $state(localStorage.getItem('exactPlayback') === '1');
-  const canPlayNative = $derived(!exactPlayback && !project?.exact_picture_reason &&
+  let spatialFailed = $state(false);
+  const pictureReason = $derived(project?.exact_picture_reason || (spatialFailed && project?.fast_spatial ? 'Spatial effects' : null));
+  const canPlayNative = $derived(!exactPlayback && !pictureReason &&
     (inTauri || !!(globalThis as { __demoPlan?: unknown }).__demoPlan));
   $effect(() => {
-    if (playing && nativeRun && project?.exact_picture_reason) {
+    if (playing && nativeRun && pictureReason) {
       untrack(() => void stop().then(play));
     }
   });
@@ -71,7 +73,7 @@
     if (!project || project.duration <= 0 || playing || backendStart || page === 'Media') return;
     nativeRun = canPlayNative;
     if (nativeRun) { playing = true; return; }
-    if (!exactPlayback && project.exact_picture_reason) say(`${project.exact_picture_reason} use Exact rendering.`);
+    if (!exactPlayback && pictureReason) say(`${pictureReason} use Exact rendering.`);
     playing = true;
     backendStart = startPlayback(playhead, viewerSize.w || 960, viewerSize.h || 540, previewMuted)
       .then((started) => {
@@ -722,7 +724,7 @@
           onfocus={(event) => { timeDraft = event.currentTarget.value; event.currentTarget.select(); }}
           oninput={(event) => (timeDraft = event.currentTarget.value)} onblur={() => (timeDraft = null)} onkeydown={submitTimecode} />
       </div>
-      <Viewer {project} bind:playhead {playing} {scrubbing} fast={playing ? nativeRun : canPlayNative}
+      <Viewer {project} onspatialerror={() => spatialFailed = true} bind:playhead {playing} {scrubbing} fast={playing ? nativeRun : canPlayNative}
         lite={prefs?.lite_preview} muted={previewMuted} ambient={animateAmbient}
         oncaptionedit={editCaption} oncaptioncontext={captionMenu} oncaptionmove={placeCaption}
         onend={() => (playing = false)} {refresh} bind:size={viewerSize} />
@@ -732,9 +734,9 @@
         <button class="ib" aria-label="Forward one second" onclick={() => step(1)} disabled={!project}>⏭</button>
         <button class="ib preview-audio" aria-label={previewMuted ? 'Unmute preview' : 'Mute preview'} aria-pressed={previewMuted}
           onclick={() => mutePreview(!previewMuted)}>{previewMuted ? 'Muted' : 'Sound'}</button>
-        <button class="ib mode" class:on={exactPlayback || !!project?.exact_picture_reason} disabled={playing}
-          title={exactPlayback ? 'Exact: use the project renderer' : project?.exact_picture_reason
-            ? `Fast selected · ${project.exact_picture_reason} use Exact rendering`
+        <button class="ib mode" class:on={exactPlayback || !!pictureReason} disabled={playing}
+          title={exactPlayback ? 'Exact: use the project renderer' : pictureReason
+            ? `Fast selected · ${pictureReason} use Exact rendering`
             : 'Fast: use the WebView video decoder'}
           onclick={() => (exactPlayback = !exactPlayback)}>{exactPlayback ? 'Exact' : 'Fast'}</button>
       </div>
