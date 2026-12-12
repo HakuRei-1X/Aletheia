@@ -3,7 +3,7 @@
 Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which includes
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
-[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.34.
+[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.35.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -21,14 +21,14 @@ Studio: [shell](studio/ui/src/App.svelte), [File menu](studio/ui/src/lib/FileMen
 
 | Classic feature | Studio | Evidence or remaining work |
 | --- | --- | --- |
-| File menu and window controls | Partial | File, drag, minimize, maximize and close exist. Project-name editing and File menu Deliver and Quit actions are absent. |
+| File menu and window controls | Done | File includes project rename, Deliver and Quit. Title-bar drag and window controls remain available. Rename uses project undo. |
 | New, open native JSON, save, save as, dirty status | Done | File menu, toolbar and project commands. |
-| Open or drop legacy `.lyricsproj` and show conversion report | Partial | Open/drop and conversion wired. Conversion notices are transient. Provide a report the user can reopen. |
-| Reopen autosaves, rename them and remove them | Partial | File menu and start panel reopen drafts. Recovery manager operations are absent. |
+| Open or drop legacy `.lyricsproj` and show conversion report | Done | Open, drop or launch an archive. File → View import report shows conversion warnings, counts and extracted media for the current import. |
+| Reopen autosaves, rename them and remove them | Done | File → Autosaves shares recovery labels with Classic, supports search and sorting, and protects active drafts from deletion. |
 | Edit menu actions | Done | Toolbar, Tools and action search cover undo, redo, split, preferences and selecting every lyric. Ctrl+A on Edit opens Lyrics with all cues selected. Ctrl+A on Lyrics selects the filtered set. |
 | View menu actions | Done | Inspector, viewer focus and fullscreen are accessible. Preferences exposes media pool visibility, Lite and motion controls. |
 | Playback menu actions | Done | Transport, shortcuts and search offer playback and navigation. |
-| Workspace tabs and guided Back/Next navigation | Partial | Media, Edit, Audio, Lyrics, Look and Deliver exist. Guided/narrow-window navigation is outstanding. |
+| Workspace tabs and guided Back/Next navigation | Done | Back and Next step through the same six tabs. Endpoints and narrow navigation passed on the Windows WebView. |
 | Help menu, keyboard reference and version | Done | Version badge, `?` shortcut reference, and action-search entry. |
 | Ctrl+K action search, keyboard results and selection | Done | Includes Fit timeline and the shortcut reference. The Windows smoke test opened search, filtered to Fit and ran it with Enter. |
 | Startup and app/preview fullscreen | Done | Startup orb and F11 are wired. Ctrl+K → Fullscreen viewer isolates the monitor and transport, then restores focus on exit. |
@@ -45,16 +45,16 @@ Studio: [Library](studio/ui/src/lib/Library.svelte), [Viewer](studio/ui/src/lib/
 | Classic feature | Studio | Evidence or remaining work |
 | --- | --- | --- |
 | Import video, audio and images via picker and drop | Done | Import picker, app and timeline drops, shared media importer. |
-| Media pool filters, selection, drag to timeline and replace-or-add prompt | Partial | Media cards and drag work. Filters, explicit selection and replace choice are absent. |
+| Media pool filters, selection, drag to timeline and replace-or-add prompt | Done | Filter by name and media type. Each clip is individually selectable, including repeated files. File → Open video and external video drops offer a new project or append. Direct timeline drag adds a copy. |
 | Medal detection, folder choice, bookmarks, filename/game filter, preview, multi-import | Done | Library page and commands. |
 | Medal duration filters and cached duration badges | Done | Studio uses Classic's duration buckets and caches probed lengths by path and file fingerprint. Windows verified filtering and badges with 5 s and 35 s clips. |
 | Play/pause, frame stepping, scrub, start/end and one-second jump | Done | Viewer and shell transport. |
-| Type a timecode, set preview volume/mute and preview scale | Partial | Typed timecode, viewer mute and Lite render scaling are wired. Dedicated preview volume and zoom remain. |
+| Type a timecode, set preview volume/mute and preview scale | Done | Timecode, mute, live preview volume and 40–100% monitor scale work independently of the project mix. |
 | Click a caption, context-edit it, drag/reset caption placement | Done | Windows verified click-to-edit, right-click editing, dragging, reset and undo/redo. Placement uses Classic's inherited look scope. |
 | Timeline seek, clip/item move, trim edges and blade | Done | Timeline pointer handlers and shared edit and drag commands. |
 | Clip cut, join, duplicate, copy/paste, delete, layer raise/lower | Done | The timeline menu targets the clicked layer. Ctrl+C copies the selected clip, Ctrl+V pastes at the playhead and Ctrl+D duplicates clips, audio tracks and bars. The clipboard is scoped to the project. |
 | Clip/source properties: speed, source range, timeline position, audio mute | Done | The Inspector edits speed, source in/out, pinning, timeline start, track and mute. Source trims respect known media bounds and clamp fades. |
-| Duration/speed ramps, velocity ramp, local slow motion and frame blending | Partial | Existing timed slow ranges display on the effects lane. Classic creation and detailed editing controls are outstanding. |
+| Duration/speed ramps, velocity ramp, local slow motion and frame blending | Done | Inspector → Timed speed adds and edits local ranges and velocity ramps. Repeat frames, frame blend and optical flow share Classic settings. |
 | Gap hover/seek, double-click and close gaps | Done | Double-click a hatched gap to close it. Shift also moves later audio, unlocked lyrics, images and slow ranges. Close gaps moves video only. |
 | Waveform, video filmstrip and visual fade handles | Done | Classic and Studio share a 12-frame sampler. The Windows test checked a silent trimmed clip at 2×, both video fade handles, an audio fade and undo/redo. |
 | Ruler, overview, zoom/fit and follow | Done | Toggle Overview in the ruler corner to seek at fit or pan when zoomed. Follow can be switched off. The existing monitor stays visible instead of adding another viewer. |
@@ -144,7 +144,7 @@ Classic inventory: [all preference sections](src/prefs.rs) and
 | Default Whisper model, language, mode, lead-in and alignment | Done | Preferences share relevant JSON fields with Classic. |
 | Autosave interval | Done | Studio loads and stores the interval and uses it in the session. |
 | Hardware export and restore defaults | Done | Deliver uses the shared hardware setting. Restore defaults resets the settings this dialog owns. |
-| Built-in / GGUF / own server, model paths / endpoint / key | Done | Céline settings provide the three backend choices. Real-model smoke test is outstanding. |
+| Built-in / GGUF / own server, model paths / endpoint / key | Done | Céline settings provide the three backend choices. The local model ran on Windows in 0.9.23. |
 
 ## Céline
 
@@ -156,7 +156,7 @@ and [safety gate](engine/src/safety.rs).
 | Classic ability | Studio | Evidence or remaining work |
 | --- | --- | --- |
 | Feature discovery covering Classic's `FEATURES` entries | Done | Classic and Studio use the shared feature registry and aliases. |
-| Show me where, open exact sections and highlight controls | Partial | Studio opens pages, sections and menus and highlights available controls. Destinations that require missing controls are tracked under each feature. |
+| Show me where, open exact sections and highlight controls | Partial | Studio opens pages, sections and menus and highlights available controls. Windows checks include Preview settings, Timed speed, local slow motion, velocity ramp and source range. Other destinations still need a complete check. |
 | Project facts and clip-targeted questions | Done | Deterministic answers cover numbered, named, selected and current clips. |
 | Editing actions, beat cuts, dialogue/music Whisper, looks, volume and ducking | Partial | The music shortcut used real Whisper on a voice mixed with music and on a selected track with a different main song. Missing music produced no draft. Keep and Undo passed. Continue comparing the wider parser and worker behavior with Classic. |
 | Interview promo, select quotes, find speech, remove filler/ranges, reframe and captions | Partial | Shared planner/workers cover common montage requests. Audit Classic plan coverage and behavior with real input. |
@@ -190,12 +190,68 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | --- | --- | --- |
 | Exact preview plus smooth Fast playback | Partial | Both handle audio-only timelines and mixer routing. Fast lacks Exact's FFmpeg limiter. Compare picture and audio output against export. |
 | Fast temperature/tint and common spatial/color effects | Partial | Fast uses the shared RGB gains for temperature and tint. Windows SDR tests compared the WebView's output with Exact. Combined spatial effects and source color profiles still need wider coverage. |
-| Fast gamma, posterize, duotone, pixelate, neon edges, grain, RGB split and text effects | Partial | Fast renders luma gamma, standalone posterize and duotone. Studio 0.9.30 also handles pixelation, RGB split and temporal grain, separately or together. Exact handles neon edges, text effects and combinations where filter order differs. See the Windows checks below. |
+| Fast gamma, posterize, duotone, pixelate, neon edges, grain, RGB split and text effects | Partial | Fast renders luma gamma, standalone posterize and duotone. Studio 0.9.30 also handles pixelation, RGB split and temporal grain, separately or together. Studio 0.9.35 adds neon edges with three glow passes. Text effects and combinations with different filter order still need work. See the Windows checks below. |
 | Smooth scrubbing and native decoding | Done | Studio shares Classic's Media Foundation source decoder for eligible Windows scrub drafts. Composited frames and settled previews use the shared render graph. Windows tested pointer scrubbing, portrait letterboxing and independent caches. Warm draft latency was 14 ms versus 1,060 ms for the same stills through Exact on the 720p test clip. |
 | One-file Windows release and install | Done | The x64 MSVC app launches without a loader DLL. The single-file Tauri NSIS installer passed a temporary per-user install and uninstall on Windows. |
-| Every page and shortcut on Windows | Partial | Windows tests navigated all six pages and verified split, undo/redo, save, fullscreen and timeline tool shortcuts. Windows Save As, Save export and saving after undo passed. Remaining shortcuts and other native dialogs still need coverage. |
-| Undo/redo, timing, stutter and memory | Partial | Windows verified caption position undo/redo, typed timecode and keyboard seeking. A 144-seek cache test passed with 81 KiB retained in the WebView JS heap after collection. Long playback and process-wide memory checks remain. |
+| Every page and shortcut on Windows | Done | All six pages and the listed key bindings were exercised in Windows WebView2. See 0.9.35 checks below for methods and scope. |
+| Undo/redo, timing, stutter and memory | Partial | Windows verified caption position undo/redo, typed timecode and keyboard seeking. A 144-seek cache test passed with 81 KiB retained in the WebView JS heap after collection. A one-minute playback test and ten repeated project reopens passed. Longer sessions with multiple high-resolution sources still need coverage. |
 | LRCLIB, Whisper and Céline with real data | Done | Live LRCLIB, local Whisper and the installed Céline model were exercised in Studio on Windows. |
+
+### Windows checks for 0.9.35
+
+[Project tools](tests/studio-project-tools.mjs) exercised rename and undo,
+File → Deliver and Quit, reopening a legacy warning report, renaming a
+recovery draft without changing the project, active-draft protection and
+confirmed removal. The Inspector test created a timed range, changed it to
+0.43×, selected frame blending, removed and restored the range, then created
+a velocity ramp. [Céline](tests/studio-timeline-help.mjs) revealed the
+speed controls as well as the monitor settings.
+
+[Media pool](tests/studio-media-pool.mjs) filtered by type and name, selected
+two instances of the same clip, dragged a copy to the timeline, undid it and
+sent desktop video drops. Cancel and an invalid probe left the open project
+alone. Adding the clip and starting a project from it preserved the previous
+unsaved edit in Recovery. [Preview settings](tests/studio-preview-settings.mjs)
+measured song gain at 0.425 and 0.85, checked mute, scale reset, Exact playback
+and navigation at 800 px. [Neon tests](studio/ui/tests/spatial.test.mjs)
+check blur weights, pulse timing, pass order and resource cleanup. Two sampled
+rows on a 720p palette differed from Exact by 2.70 channel levels on average.
+Eight of 3,846 values differed by more than 24, with a peak error of 87.
+The check does not establish equivalence for motion or stacked effects.
+
+AMD AMF on the RX 7800 XT produced 1280×720 H.264 at 48 fps with AAC.
+FFprobe confirmed h264_amf and a full FFmpeg decode passed. The recorded
+music shortcut used Whisper and returned three timed lines on the mixed
+speech fixture. Sung-vocal accuracy remains unverified.
+
+[Transport and file keys](tests/studio-transport-keys.mjs) covered J/K/L,
+Space, I, Ctrl+comma, Escape, Ctrl+wheel, fit, Ctrl+N/O/I, Backspace and
+Delete. A focused search input kept editing keys. The Windows harness used
+DOM keyboard events, WebView pointer input, real Windows Open, Import and
+Save As dialogs, and a [targeted Alt+F4 system key](tests/studio-window-close.ps1).
+The editor suite navigated all six pages, typed timecodes, stepped frames,
+tested Home/End and arrow keys, and used zoom, focus, help and action search.
+The keyboard suite exercised split, history, save, F11 and A/B/N.
+[Viewer modes](tests/studio-window.mjs), [timeline](tests/studio-timeline.mjs),
+[trim and fade](tests/studio-timeline-media.mjs) and [lyric groups](tests/studio-lyric-groups.mjs)
+covered Alt+P, Escape, copy, paste, duplicate, undo/redo, Alt+drag, Ctrl+A
+and Delete. A repeat run exposed persisted lane heights in the test profile.
+The group test now resets them and passed twice on the same profile.
+
+[Playback and reopening](tests/studio-long-playback.mjs) initially found
+about 118 MiB more private memory across the process tree after ten reopens.
+A 50-reopen diagnostic showed the editor process rise from about 8 to
+97 MiB in the first batch and stay near that level. The viewer now releases
+old sources and avoids requesting draft decoding on a new session. On the
+rebuilt 720p test, 1,463 frames decoded in 60.945 seconds with zero dropped.
+Ten project reopens after warmup reduced private bytes by 8,929,280 overall.
+The WebView heap grew 214,788 bytes after collection. These results cover
+the test clip and hardware only.
+
+The per-user NSIS installer matched the portable executable byte for byte
+and uninstalled cleanly. No adjacent loader DLL was needed. On a PATH
+without FFmpeg, Studio launched and reported the missing tool on MP4 import.
+Restoring FFmpeg made the same import succeed.
 
 ### Windows checks for 0.9.34
 

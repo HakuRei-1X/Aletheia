@@ -1,5 +1,35 @@
 # Sl-Envy Studio handoff
 
+## Studio 0.9.35 · 2026-12-12
+
+File now has project rename, Deliver, Quit, recovery management and a
+reopenable legacy conversion report. File → Open video and desktop video
+drops offer a new project or append. New video projects probe the inputs
+before switching and preserve the old edit in recovery. The media pool
+filters by type and name and selects individual instances of repeated clips.
+The existing transport has a preview volume and scale menu. Back and Next
+follow the six workspace tabs. Inspector → Timed speed shares the Classic
+range and velocity-ramp logic and interpolation choices.
+
+Fast uses WebGL for neon edges with shared glow and beat settings.
+Mixed effect order and text effects still need comparison against Exact.
+Rapid project changes previously started unnecessary draft decoding.
+The viewer releases old sources on a session switch. The rebuilt candidate
+passed one minute of 720p playback without dropped frames and ten reopens
+without process memory growth. See PARITY.md for test limits.
+
+Default tests passed for 130 engine, 76 Classic, 36 Studio and 23 UI cases.
+The Rust suites left 62 opt-in cases ignored. Svelte reported zero errors
+and warnings. Windows checks covered all six pages, the documented keys,
+native dialogs, recovery, timing, help highlights, Céline pop-out, AMD AMF,
+and real Whisper on speech mixed with music. Test sung vocals separately.
+The single-file NSIS installer matched the portable build and uninstalled
+cleanly. FFmpeg and optional local AI runtimes and models remain separate.
+
+94 done, 7 partial, zero missing. Studio remains a preview. Continue with
+Céline help destinations, editing and interview workflows, Fast audio and
+effect fidelity, and longer multi-source stress tests.
+
 ## Studio 0.9.34 · 2026-12-12
 
 Drag from empty space on the lyrics lane to select a group. The timeline and
