@@ -287,6 +287,7 @@ pub fn planned(project:&Project, job:&Job, selected:Option<usize>, options:&sl_e
     if let Some(lead)=options.lead {p.lead_in=lead;}
     if let Some(align)=options.align {p.word_alignment=align;}
     let run=job.begin();
+    sl_envy_engine::assistant::check_turn()?;
     let result=recognize_with_model(input,&run,&p,false,options.model.as_deref());
     run.complete()?;
     result
@@ -336,6 +337,7 @@ fn trim_timeline_end(lines: &mut Vec<Lyric>, duration: f64) {
 /// Shared by the existing Céline speech workers.
 pub fn transcribe(source: AudioSource, job: &Job, line_mode: bool) -> Result<Vec<Lyric>, String> {
     let run = job.begin();
+    sl_envy_engine::assistant::check_turn()?;
     let result = recognize(source, &run, &prefs(), line_mode);
     run.complete()?;
     result

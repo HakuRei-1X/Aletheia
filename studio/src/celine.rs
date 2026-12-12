@@ -44,6 +44,10 @@ pub fn status() -> AiStatus {
 pub const SETUP: &str = "[setup] ";
 
 pub fn step(app: &AppHandle, text: &str) {
+    if sl_envy_engine::assistant::check_turn().is_err() { return; }
+    if let Some(id) = sl_envy_engine::assistant::turn_id() {
+        let _ = app.emit("celine-progress", (id, text));
+    }
     let _ = app.emit("celine-step", text);
 }
 
@@ -170,6 +174,7 @@ fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seco
     let mut lines = Vec::new();
     let mut failure: Option<String> = None;
     for step in &steps {
+        sl_envy_engine::assistant::check_turn()?;
         match swarm::execute(step, &mut run, playhead, &mut hands) {
             Ok(line) => { step_done(app, &line); lines.push(line); }
             Err(why) => { failure = Some(why); break; }

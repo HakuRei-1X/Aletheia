@@ -13,7 +13,7 @@ export async function checkModelSpeech({evaluate,runtime}) {
     return api.invoke('plugin:event|listen',{event:'celine-step',target:{kind:'Any'},handler});
   })()`);
   const baseline=await invoke('native_plan');
-  const ask=request=>invoke('celine',{request:'AI: '+request,history:[],playhead:0,selectedClip:null,selectedAudio:null});
+  const ask=request=>invoke('celine',{turnId:91,request:'AI: '+request,history:[],playhead:0,selectedClip:null,selectedAudio:null});
   const answer=await ask('Transcribe my main song in English with Whisper tiny, word by word, lead 0.12, disable alignment');
   const steps=await evaluate('window.speechSteps');
   assert.ok(steps.some(s=>/asking my local model/i.test(s)),JSON.stringify(steps));
@@ -40,7 +40,8 @@ export async function checkModelSpeech({evaluate,runtime}) {
     await new Promise(r=>setTimeout(r,50));
   }
   await new Promise(r=>setTimeout(r,50));
-  await invoke('cancel_captions');
+  assert.equal(await invoke('cancel_celine',{turnId:90}),false);
+  assert.equal(await invoke('cancel_celine',{turnId:91}),true);
   assert.match(await pending,/cancel/i);
   assert.deepEqual(await invoke('native_plan'),baseline);
   console.log({steps,count:lyrics.length,first:lyrics[0].start,last:lyrics.at(-1).end});

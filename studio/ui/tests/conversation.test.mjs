@@ -19,7 +19,7 @@ function setup(ask, lookup) {
   };
   const calls = [];
   const editor = createEditorConversation(transport, {
-    ask, lookup, preview: async (id) => calls.push(['preview', id]), keep: async (id) => {
+    ask, lookup, cancel: async id => { calls.push(['stop',id]); return true; }, preview: async (id) => calls.push(['preview', id]), keep: async (id) => {
       calls.push(['keep', id]);
       return { session_id: 1, revision: 1 };
     }, step: () => () => {}, say: () => () => {}, setupPrefix: '[setup] ',
@@ -154,4 +154,36 @@ test('one request from the pop-out ignores late results for another project', as
   assert.equal(get(mirror).busy,false);
   close();
   disconnect();
+});
+
+test('either chat can stop a turn, reject late effects and immediately restart', async () => {
+  let finish;
+  const { editor, transport, calls, disconnect } = setup(() => new Promise(resolve => { finish = resolve; }));
+  const popped = createPoppedConversation(transport, 'stop');
+  const close = popped.connect();
+  try {
+    await settle();
+    const pending = editor.dispatch({ type:'send', text:'draft' });
+    await settle();
+    const turnId = get(popped).turnId;
+    assert.ok(turnId);
+    popped.dispatch({ type:'stop', turnId });
+    await settle();
+    finish({reply:'late', drafts:[{id:4}], seek:7});
+    await pending;
+    assert.equal(get(editor).messages.at(-1).text, 'Stopped.');
+    assert.deepEqual(calls, [['stop',turnId]]);
+    popped.dispatch({type:'send', text:'again'});
+    await settle();
+    const next = get(editor).turnId;
+    assert.ok(next && next !== turnId);
+    await editor.dispatch({type:'stop', turnId});
+    assert.equal(get(editor).turnId, next);
+    await editor.dispatch({type:'stop', turnId:next});
+    finish({reply:'late too', drafts:[]});
+    await settle();
+    assert.equal(get(popped).busy, false);
+    assert.deepEqual(calls, [['stop',turnId],['stop',next]]);
+    assert.deepEqual(get(popped).messages.map(m=>m.text), ['draft','Stopped.','again','Stopped.']);
+  } finally { close(); disconnect(); }
 });

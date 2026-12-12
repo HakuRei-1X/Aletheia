@@ -24,12 +24,14 @@ export interface ConversationState {
   composer: string;
   previewing: number | null;
   undoable: number | null;
+  turnId: number | null;
   thinking: boolean;
   busy: boolean;
   ready: boolean;
 }
 
 export type Intent =
+  | { type: 'stop'; turnId: number }
   | { type: 'reference'; lookup: Lookup; clear: boolean }
   | { type: 'compose'; text: string }
   | { type: 'send'; text: string }
@@ -59,10 +61,11 @@ export interface ChatTransport {
 
 export interface ChatBackend {
   lookup: (lookup: Lookup) => Promise<Reference[]>;
-  ask: (request: string, history: string[], time: number, selected: ItemId | null) => Promise<CelineAnswer>;
+  ask: (request: string, history: string[], time: number, selected: ItemId | null, turnId: number) => Promise<CelineAnswer>;
+  cancel: (turnId: number) => Promise<boolean>;
   preview: (id: number | null) => Promise<void>;
   keep: (id: number) => Promise<Update>;
-  step: (listener: (text: string) => void) => Stop;
+  step: (listener: (text: string, turnId: number) => void) => Stop;
   say: (listener: (text: string) => void) => Stop;
   setupPrefix: string;
 }
@@ -77,7 +80,7 @@ type Snapshot = Client & { sequence: number; serial: number; state: Conversation
 
 const initialState = (): ConversationState => ({
   sessionId: null, revision: 0, messages: [], steps: [], composer: '',
-  previewing: null, undoable: null, thinking: false, busy: false, ready: false,
+  previewing: null, undoable: null, turnId: null, thinking: false, busy: false, ready: false,
 });
 
 const expireDrafts = (messages: Message[]) => messages.map((message) =>
@@ -90,7 +93,8 @@ export function createEditorConversation(transport: ChatTransport, backend: Chat
   let mirror: Client & { sequence: number } | null = null;
   let serial = 0;
   let nextMessage = 0;
-  let job: { sessionId: number | null; type: Intent['type'] } | null = null;
+  let nextTurn = Date.now();
+  let job: { stopped: boolean; sessionId: number | null; type: Intent['type'] } | null = null;
 
   function publish() {
     if (mirror) void transport.emit(STATE, { ...mirror, serial, state } satisfies Snapshot).catch(() => {});
@@ -131,6 +135,21 @@ export function createEditorConversation(transport: ChatTransport, backend: Chat
       if (intent.text !== state.composer) update({ composer: intent.text });
       return;
     }
+    if (intent.type === 'stop') {
+      const running = job;
+      if (!running || running.stopped || running.type !== 'send' || state.turnId !== intent.turnId) return;
+      running.stopped = true;
+      update({ turnId: null, steps: ['Stopping…'] });
+      // A click can arrive before the asynchronous command registers in Rust.
+      try {
+        while (job === running && !await backend.cancel(intent.turnId)) {
+          await new Promise(resolve => setTimeout(resolve, 40));
+        }
+      } catch (error) {
+        if (job === running && state.sessionId === running.sessionId) report(error);
+      }
+      return;
+    }
     const actions = editor;
     if (!actions || job) return;
     if (intent.type === 'jump') {
@@ -165,8 +184,8 @@ export function createEditorConversation(transport: ChatTransport, backend: Chat
       }
       return;
     }
-    const active = { sessionId: state.sessionId, type: intent.type };
-    const isCurrent = () => active.sessionId === state.sessionId;
+    const active = { stopped: false, sessionId: state.sessionId, type: intent.type };
+    const isCurrent = () => !active.stopped && active.sessionId === state.sessionId;
     let startingRevision = state.revision;
     const stillCurrent = () => isCurrent() && startingRevision === state.revision;
 
@@ -212,12 +231,14 @@ export function createEditorConversation(transport: ChatTransport, backend: Chat
           }
           const selection = actions.selected();
           startingRevision = state.revision;
+          const turnId = ++nextTurn;
           update({
-            steps: [], thinking: true, previewing: null,
+            steps: [], thinking: true, turnId, previewing: null,
             messages: [...expireDrafts(state.messages), { from: 'you', text: request, id: ++nextMessage }],
           });
-          const answer = await backend.ask(request, past, actions.playhead(), selection);
+          const answer = await backend.ask(request, past, actions.playhead(), selection, turnId);
           if (!isCurrent()) return;
+          update({ turnId: null });
           const drafts = answer.drafts.length ? answer.drafts : undefined;
           append({
             from: 'celine',
@@ -269,18 +290,22 @@ export function createEditorConversation(transport: ChatTransport, backend: Chat
       if (isCurrent()) report(error);
     } finally {
       job = null;
-      update({ busy: false, thinking: false });
+      if (active.stopped && active.sessionId === state.sessionId) {
+        append({ from: 'celine', text: 'Stopped.' });
+      }
+      update({ busy: false, thinking: false, turnId: null, steps: [] });
     }
   }
 
   function connect(actions: EditorActions) {
     editor = actions;
     update({ ready: true });
-    const step = backend.step((text) => {
-      if (job?.type === 'send' && state.thinking && job.sessionId === state.sessionId) update({ steps: [...state.steps, text] });
+    const step = backend.step((text, turnId) => {
+      if (turnId !== state.turnId) return;
+      if (job?.type === 'send' && !job.stopped && state.thinking && job.sessionId === state.sessionId) update({ steps: [...state.steps, text] });
     });
     const say = backend.say((text) => {
-      if (job?.type === 'send' && state.thinking && job.sessionId === state.sessionId) append({ from: 'celine', text });
+      if (job?.type === 'send' && !job.stopped && state.thinking && job.sessionId === state.sessionId) append({ from: 'celine', text });
     });
     const hello = transport.listen<Client>(HELLO, ({ client }) => {
       mirror = { client, sequence: 0 };
@@ -336,7 +361,7 @@ export function createPoppedConversation(transport: ChatTransport, client: strin
   }
 
   function dispatch(intent: Intent) {
-    if (!state.ready || (state.busy && intent.type !== 'compose')) return;
+    if (!state.ready || (state.busy && intent.type !== 'compose' && intent.type !== 'stop')) return;
     const command = { client, sequence: ++sequence, sessionId: state.sessionId, intent };
     if (intent.type === 'compose') {
       composer = { sequence, text: intent.text };

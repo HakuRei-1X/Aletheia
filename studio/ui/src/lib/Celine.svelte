@@ -173,7 +173,14 @@
         <label for="ask" class="sr">Ask Céline</label>
         <input id="ask" aria-label="Ask Céline" placeholder="Ask Céline to edit…" title="Start with AI: to ask your configured model directly." value={$conversation.composer} autocomplete="off" disabled={!$conversation.ready}
           oninput={(event) => conversation.dispatch({ type: 'compose', text: event.currentTarget.value })} />
-        <button type="submit" aria-label="Send" disabled={!$conversation.composer.trim() || busy}>↑</button>
+        {#if $conversation.turnId !== null}
+          <button type="button" aria-label="Stop Céline" title="Stop" onclick={() => {
+            const turnId = $conversation.turnId;
+            if (turnId !== null) void conversation.dispatch({ type: 'stop', turnId });
+          }}>■</button>
+        {:else}
+          <button type="submit" aria-label="Send" disabled={!$conversation.composer.trim() || busy}>↑</button>
+        {/if}
       </form>
     </div>
     {/if}

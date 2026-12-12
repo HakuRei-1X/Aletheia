@@ -187,25 +187,26 @@ export interface CelineAnswer { seek?: number; matches?: SpokenMatch[]; reply: s
 let demoDraftId = 0;
 
 /** One chat turn with Céline; `history` holds "You · …" / "Envy · …" lines. */
-export async function askCeline(request: string, history: string[], playhead: number, selectedClip: number | null = null, selectedAudio: number | null = null): Promise<CelineAnswer> {
+export async function askCeline(request: string, history: string[], playhead: number, selectedClip: number | null = null, selectedAudio: number | null = null, turnId = 0): Promise<CelineAnswer> {
   if (!inTauri) {
     if (/lyrics? from (my |the )?(music|audio|song|track)/i.test(request)) {
       return { reply: 'Open the project in Studio on your desktop to transcribe the recording with Whisper.', drafts: [] };
     }
-    demoSteps.forEach((text, i) => setTimeout(() => celineListeners.forEach((f) => f(text)), 300 + i * 500));
+    demoSteps.forEach((text, i) => setTimeout(() => celineListeners.forEach((f) => f(text, turnId)), 300 + i * 500));
     await new Promise((r) => setTimeout(r, 1800));
     if (/caption|lyric|bold|bigger/i.test(request)) return { reply: 'Here are two looks for the captions.', drafts: [
       { id: ++demoDraftId, title: 'Bold and bigger', lines: ['Caption size 72 px', 'Bold on'] },
       { id: ++demoDraftId, title: 'Clean uppercase', lines: ['Uppercase on'] }] };
     return { reply: "Hi! I can trim, retime and style your edit. Tell me what you'd like and I'll show a draft first.", drafts: [] };
   }
-  return invoke<CelineAnswer>('celine', { request, history, playhead, selectedClip, selectedAudio });
+  return invoke<CelineAnswer>('celine', { request, history, playhead, selectedClip, selectedAudio, turnId });
 }
 const demoSteps = ['Reading your project', 'Asking my local model', 'Checking the drafts against your project'];
-const celineListeners: ((text: string) => void)[] = [];
-export function onCelineStep(f: (text: string) => void) {
+export const cancelCeline = (turnId: number) => inTauri ? invoke<boolean>('cancel_celine', { turnId }) : Promise.resolve(true);
+const celineListeners: ((text: string, turnId: number) => void)[] = [];
+export function onCelineStep(f: (text: string, turnId: number) => void) {
   if (!inTauri) { celineListeners.push(f); return () => celineListeners.splice(celineListeners.indexOf(f), 1); }
-  const stop = listen<string>('celine-step', (e) => f(e.payload));
+  const stop = listen<[number, string]>('celine-progress', ({ payload: [id, text] }) => f(text, id));
   return () => { stop.then((u) => u()); };
 }
 /** Céline speaks before she works ("On it: …"); it arrives while the request is still running. */

@@ -38,6 +38,7 @@ struct App {
     deliver: deliver::Deliver,
     stream: stream::Stream,
     captions: speech::Job,
+    chat: Mutex<Option<ActiveTurn>>,
     gameplay_mask: gameplay::Job,
     lyrics_draft: Mutex<Option<speech::Draft>>,
 }
@@ -468,16 +469,52 @@ async fn waveform(app: State<'_, App>, path: String) -> Result<Option<serde_json
     Ok(wave.map(|w| serde_json::json!({ "peaks": w.peaks, "pps": w.pps })))
 }
 
+#[derive(Clone, Default)]
+struct ActiveTurn {
+    id: u64,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    speech: speech::Job,
+}
+
+struct TurnGuard<'a>(&'a Mutex<Option<ActiveTurn>>);
+
+impl Drop for TurnGuard<'_> {
+    fn drop(&mut self) { self.0.lock().unwrap().take(); }
+}
+
+#[tauri::command]
+fn cancel_celine(app: State<'_, App>, turn_id: u64) -> bool {
+    let active = app.chat.lock().unwrap();
+    if let Some(turn) = active.as_ref().filter(|t| t.id == turn_id) {
+        turn.stop.store(true, std::sync::atomic::Ordering::Release);
+        turn.speech.cancel();
+        return true;
+    }
+    false
+}
+
 /// One chat turn with Céline. Drafts stay here until kept or dropped.
 #[tauri::command]
 async fn celine(handle: tauri::AppHandle, app: State<'_, App>, request: String, history: Vec<String>, playhead: f64,
-    selected_clip: Option<usize>, selected_audio: Option<usize>) -> Result<celine::Answer, String> {
+    selected_clip: Option<usize>, selected_audio: Option<usize>, turn_id: Option<u64>) -> Result<celine::Answer, String> {
+    let active = ActiveTurn { id: turn_id.unwrap_or_default(), ..Default::default() };
+    {
+        let mut slot = app.chat.lock().unwrap();
+        if slot.is_some() { return Err("Céline is already working.".into()); }
+        *slot = Some(active.clone());
+    }
+    let _guard = TurnGuard(&app.chat);
     let (base, project) = with_session(&app, |s| Ok((drafts::Base::from(&*s), s.project.clone())))?;
-    celine::step(&handle, "Reading your project");
-    let worker = handle.clone();
-    let job = app.captions.clone();
-    let mut turn = tauri::async_runtime::spawn_blocking(move || celine::ask(&worker, &job, &request, &history, &project, playhead, selected_clip, selected_audio))
-        .await.map_err(|e| e.to_string())??;
+    let stop = active.stop.clone();
+    let mut turn = tauri::async_runtime::spawn_blocking(move ||
+        sl_envy_engine::assistant::with_turn(active.id, active.stop, || {
+            sl_envy_engine::assistant::check_turn()?;
+            celine::step(&handle, "Reading your project");
+            celine::ask(&handle, &active.speech, &request, &history, &project, playhead, selected_clip, selected_audio)
+        })
+    ).await.map_err(|e| e.to_string())??;
+    let _publish = app.chat.lock().unwrap();
+    if stop.load(std::sync::atomic::Ordering::Acquire) { return Err("Request cancelled.".into()); }
     with_session(&app, |s| {
         if drafts::Base::from(&*s) != base { return Err("The project changed while Céline was working. Ask again.".into()); }
         let mut held = app.drafts.lock().unwrap();
@@ -829,6 +866,7 @@ fn main() {
                 drafts: Mutex::new(drafts::Drafts::default()),
                 deliver: deliver::Deliver::default(),
                 captions: speech::Job::default(),
+                chat: Mutex::default(),
                 gameplay_mask: gameplay::Job::default(),
                 lyrics_draft: Mutex::default(),
             });
@@ -865,7 +903,7 @@ fn main() {
                 _ => responder.respond(missing()),
             }
         })
-        .invoke_handler(tauri::generate_handler![exact::prepare_exact, exact::discard_exact, exact::exact_source, references::lookup_reference, references::has_web_search, safety_report::report_host, safety_report::send_safety_report, tracks::apply_tracks, preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, pick_videos, import_paths, recent_projects, autosaves, rename_autosave, remove_autosave, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, copy_clip, inspect, waveform, filmstrip, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted, set_preview_volume])
+        .invoke_handler(tauri::generate_handler![exact::prepare_exact, exact::discard_exact, exact::exact_source, references::lookup_reference, references::has_web_search, safety_report::report_host, safety_report::send_safety_report, tracks::apply_tracks, preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, cancel_celine, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, pick_videos, import_paths, recent_projects, autosaves, rename_autosave, remove_autosave, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, copy_clip, inspect, waveform, filmstrip, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted, set_preview_volume])
         .run(tauri::generate_context!())
         .expect("Sl-Envy Studio could not start");
 }
