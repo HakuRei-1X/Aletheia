@@ -291,7 +291,7 @@
 </script>
 
 {#if !inTauri}
-  <p class="hint">Open Studio to edit overlays and foreground masks.</p>
+  <p class="hint">Open Aletheia to edit overlays and foreground masks.</p>
 {:else if loading}
   <p class="hint" role="status">Loading overlays and clip settings…</p>
 {:else if loadError}

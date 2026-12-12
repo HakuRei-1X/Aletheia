@@ -190,7 +190,7 @@ let demoDraftId = 0;
 export async function askCeline(request: string, history: string[], playhead: number, selectedClip: number | null = null, selectedAudio: number | null = null, turnId = 0): Promise<CelineAnswer> {
   if (!inTauri) {
     if (/lyrics? from (my |the )?(music|audio|song|track)/i.test(request)) {
-      return { reply: 'Open the project in Studio on your desktop to transcribe the recording with Whisper.', drafts: [] };
+      return { reply: 'Open the project in Aletheia on your desktop to transcribe the recording with Whisper.', drafts: [] };
     }
     demoSteps.forEach((text, i) => setTimeout(() => celineListeners.forEach((f) => f(text, turnId)), 300 + i * 500));
     await new Promise((r) => setTimeout(r, 1800));
@@ -671,7 +671,7 @@ export async function setAiSettings(prefs: AiPrefs): Promise<AiStatus> {
   return invoke<AiStatus>('set_ai_settings', { prefs });
 }
 export async function pickAiPath(kind: 'folder' | 'model'): Promise<string | null> {
-  if (!inTauri) return kind === 'folder' ? 'C:\\Sl-Envy\\assistant' : 'C:\\Models\\my-model.gguf';
+  if (!inTauri) return kind === 'folder' ? 'C:\\Aletheia\\assistant' : 'C:\\Models\\my-model.gguf';
   return invoke<string | null>('pick_ai_path', { kind });
 }
 /** Errors Studio marks with this prefix get a "Set up Céline" button. */

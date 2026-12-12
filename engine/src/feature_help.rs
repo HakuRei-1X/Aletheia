@@ -52,7 +52,7 @@ use Panel as I;
 pub const FEATURES: &[Feature] = &[
     // File
     f("New project", "File", "start over blank fresh", "Clears the timeline and starts an empty project. Your autosaves stay available.", Run(C::NewProject)),
-    f("Open project", "File", "load native json open file", "Opens a native Sl-Envy project (.json).", Run(C::OpenProject)),
+    f("Open project", "File", "load native json open file", "Opens a native project (.json).", Run(C::OpenProject)),
     f("Import original .lyricsproj", "File", "legacy lyricsproj old project", "Converts a project from the original app. The original file is not modified.", Run(C::ImportLegacy)),
     f("Save project", "File", "save ctrl s", "Saves the project (Ctrl+S).", Run(C::Save)),
     f("Save as", "File", "save copy native json", "Saves the project under a new name.", Run(C::SaveAs)),
@@ -410,7 +410,7 @@ impl Feature {
             "Autosaves" => "Choose Autosaves in File to reopen, rename or remove a recovery draft.",
             "Add main song" => "In Audio, choose Add main song or Replace main song if one is already set.",
             "Track volume" => "Select a track in Audio to adjust its volume. The main song has its own Song volume control.",
-            "Preview audio" => "The Preview audio setting applies when Studio starts. Use the speaker button to change it during the current session.",
+            "Preview audio" => "The Preview audio setting applies when Aletheia starts. Use the speaker button to change it during the current session.",
             "Keyboard shortcuts" => "Press ? to open the keyboard reference.",
             "Generate captions" => "Open Generate with Whisper on the Lyrics page. Select your audio source, transcribe, then review and apply the result.",
             "Close video gaps" => "Choose Close gaps in Tools to close empty gaps between video clips.",

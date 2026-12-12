@@ -191,7 +191,7 @@ fn fetch(url: &Url, key: Option<&str>) -> Result<(String, String), String> {
         &format!("{host}:443:{}", addresses[0]),
         "--user-agent",
         concat!(
-            "SlEnvyStudio/",
+            "Aletheia/",
             env!("CARGO_PKG_VERSION"),
             " (https://github.com/HakuRei-1X/sl-envy)"
         ),

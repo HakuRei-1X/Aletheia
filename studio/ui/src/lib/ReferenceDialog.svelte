@@ -48,7 +48,7 @@
       placeholder={source === 'link' ? 'https://…' : 'Film editing, color grading…'}></textarea>
   </label>
   {#if !inTauri}
-    <p>Open Studio on your desktop to check references.</p>
+    <p>Open Aletheia on your desktop to check references.</p>
   {:else if address}
     <p>Allow one request to <b>{address}</b> using only the {source === 'link' ? 'URL' : 'search terms'} above? The site sees your IP address. Leave out private details and access tokens.</p>
     <p>Chat history and project files stay here. Results are text excerpts. No edits will run.</p>

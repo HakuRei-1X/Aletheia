@@ -145,7 +145,7 @@
       </label>
 
       <h4>Captions (Whisper)</h4>
-      <div class="found" class:ok={view.speech}>{view.speech ? `Whisper found · ${view.models.join(', ') || 'no models'}` : 'Whisper not found. Put the speech folder from SL Envy beside Studio, or run SL-Envy-Offline.exe once.'}</div>
+      <div class="found" class:ok={view.speech}>{view.speech ? `Whisper found · ${view.models.join(', ') || 'no models'}` : 'Whisper not found. Place the speech folder beside Aletheia.exe.'}</div>
       <label>Model
         <select value={view.prefs.whisper_model} onchange={(event) => save('whisper_model', event.currentTarget.value)}>
           {#each models as [id, name]}<option value={id} disabled={!!id && !view.models.includes(name) && !(['medium', 'large-v3'].includes(id) && view.models.includes('Large v3 Turbo'))}>{name}</option>{/each}

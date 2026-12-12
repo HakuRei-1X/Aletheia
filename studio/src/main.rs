@@ -1,5 +1,5 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-//! Sl-Envy Studio: the Tauri front end. The page asks for things through
+//! Aletheia: the Tauri front end. The page asks for things through
 //! commands; pictures come back over the `slenvy://` protocol.
 mod celine;
 mod safety_report;
@@ -103,7 +103,7 @@ fn pick_ai_path(kind: String) -> Option<String> {
 fn open_project(app: State<'_, App>, path: Option<String>) -> Result<Option<Update>, String> {
     let path = match path {
         Some(path) => PathBuf::from(path),
-        None => match rfd::FileDialog::new().add_filter("Sl-Envy project", &["json", "lyricsproj"]).pick_file() {
+        None => match rfd::FileDialog::new().add_filter("Aletheia project", &["json", "lyricsproj"]).pick_file() {
             Some(path) => path,
             None => return Ok(None),
         },
@@ -596,7 +596,7 @@ async fn export_video(
         project.song_duration = Some(seconds);
     }
     if project.duration() <= 0.0 { return Err("There's nothing on the timeline to export.".into()); }
-    let name = if project.name.trim().is_empty() { "Sl-Envy export".to_owned() } else { project.name.clone() };
+    let name = if project.name.trim().is_empty() { "Aletheia export".to_owned() } else { project.name.clone() };
     let Some(file) = rfd::AsyncFileDialog::new().set_title("Save export").add_filter("MP4", &["mp4"])
         .set_file_name(format!("{name}.mp4")).save_file().await else { return Ok(None) };
     let path = file.path().to_path_buf();
@@ -838,8 +838,8 @@ fn pause(app: State<'_, App>) -> Option<f64> {
 fn save(app: State<'_, App>, save_as: bool) -> Result<Option<Update>, String> {
     let current = app.session.lock().unwrap().as_ref().and_then(|s| s.path.clone());
     let target = if save_as || current.is_none() {
-        match rfd::FileDialog::new().add_filter("Sl-Envy project", &["json"])
-            .set_file_name("Sl-Envy Project.json").save_file() {
+        match rfd::FileDialog::new().add_filter("Aletheia project", &["json"])
+            .set_file_name("Aletheia Project.json").save_file() {
             Some(path) => Some(path),
             None => return Ok(None),
         }
@@ -905,7 +905,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![exact::prepare_exact, exact::discard_exact, exact::exact_source, references::lookup_reference, references::has_web_search, safety_report::report_host, safety_report::send_safety_report, tracks::apply_tracks, preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, cancel_celine, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, pick_videos, import_paths, recent_projects, autosaves, rename_autosave, remove_autosave, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, copy_clip, inspect, waveform, filmstrip, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted, set_preview_volume])
         .run(tauri::generate_context!())
-        .expect("Sl-Envy Studio could not start");
+        .expect("Aletheia could not start");
 }
 
 #[cfg(test)]

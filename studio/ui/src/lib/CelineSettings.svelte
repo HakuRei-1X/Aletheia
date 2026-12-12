@@ -40,7 +40,7 @@
     {#if prefs.ai_provider !== 2}
       <div class="found" class:ok={found}>
         {#if found}<span>Local runtime found</span><code>{found}</code>
-        {:else}<span>Local runtime not found</span><small>Pick the folder that holds llama-completion.exe and model.gguf, or run SL-Envy-Offline.exe once so it unpacks.</small>{/if}
+        {:else}<span>Local runtime not found</span><small>Pick the folder that holds llama-completion.exe and model.gguf.</small>{/if}
       </div>
       <label>Runtime folder
         <div class="row">

@@ -13,6 +13,6 @@ export function makeReport(version: string, category: Reason, message: Message, 
 }
 
 export function reportText(report: ReturnType<typeof makeReport>) {
-  return ['Sl-Envy Studio ' + report.version + ' · Céline safety report',
+  return ['Aletheia ' + report.version + ' · Céline safety report',
     report.category + ' · ' + report.context, report.note].filter(Boolean).join('\n');
 }

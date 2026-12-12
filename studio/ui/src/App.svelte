@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { productName, version } from '../../tauri.conf.json';
   import { remapLines } from './lib/lyricSelection';
   import Tracks from './lib/Tracks.svelte';
   import { applyTracks, type TrackSettings } from './lib/api';
@@ -351,7 +352,7 @@
   }
   function saveArrangement() {
     try { localStorage.setItem(storageKey, JSON.stringify(layout)); }
-    catch { say('Page placement will apply until Studio closes.'); }
+    catch { say('Page placement will apply until Aletheia closes.'); }
   }
   function dock(name: Page, destination: Dock) {
     layout.placement[name] = destination;
@@ -1061,7 +1062,7 @@
       .map(([key, what]) => ({ name: `Toggle ${what}`, detail: project?.tracks?.[key] ? 'Currently on' : 'Currently off', enabled: !!project, run: () => change({ op: 'tool', name: key }) })),
     { name: 'Track settings', detail: 'Show, mute, lock and size timeline tracks', enabled: !!project, run: openTracks },
     { name: 'Preferences', detail: 'Interface, playback, timeline, captions and export', keys: 'Ctrl+,', run: () => (prefsOpen = true) },
-    { name: 'Keyboard shortcuts', detail: 'See Studio key commands', keys: '?', run: () => (shortcutHelp = true) },
+    { name: 'Keyboard shortcuts', detail: 'See Aletheia key commands', keys: '?', run: () => (shortcutHelp = true) },
     { name: focusView ? 'Leave focus viewer' : 'Focus viewer', detail: 'Give the viewer the whole window', keys: 'Alt+P', run: toggleFocusViewer },
     { name: previewFull ? 'Exit fullscreen viewer' : 'Fullscreen viewer', detail: 'Show just the preview and transport', run: () => fullscreen(true) },
     { name: 'Fullscreen', detail: 'Toggle fullscreen', keys: 'F11', run: fullscreen },
@@ -1087,8 +1088,8 @@
     <button class="ib" aria-label="Undo" title="Undo (Ctrl+Z)" onclick={() => change({ op: 'undo' })} disabled={!current?.can_undo}>↶</button>
     <button class="ib" aria-label="Redo" title="Redo (Ctrl+Y)" onclick={() => change({ op: 'redo' })} disabled={!current?.can_redo}>↷</button>
     <span class="status" data-tauri-drag-region>{current?.status ?? ''}</span>
-    <div class="title" data-tauri-drag-region>{project?.name ?? 'Sl-Envy Studio'}</div>
-    <span class="badge" title="Sl-Envy Studio">Studio 0.9.48</span>
+    <div class="title" data-tauri-drag-region>{project?.name ?? productName}</div>
+    <span class="badge" title={productName}>{productName} {version}</span>
     <button class="ib" title="Search actions (Ctrl+K)" onclick={() => (searching = true)}>Search</button>
     <button class="ib" class:on={side === 'inspector'} aria-pressed={side === 'inspector'} title="Inspector (I)" onclick={() => showSide('inspector')}>Inspector</button>
     <button class="celine-toggle" class:on={side === 'celine'} onclick={() => showSide('celine')} aria-pressed={side === 'celine'}>
@@ -1162,7 +1163,7 @@
         </div>
       {:else}
         <div class="welcome">
-          <p>Start a new project, or open one you saved. Studio and Classic use the same project files.</p>
+          <p>Start a new project, or open one you saved. Aletheia and Classic use the same project files.</p>
           <div class="starts">
             <button class="primary" onclick={fresh}>New project</button>
             <button class="secondary" onclick={() => open()}>Open project…</button>

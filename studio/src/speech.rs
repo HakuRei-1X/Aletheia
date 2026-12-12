@@ -172,11 +172,11 @@ fn apply_changes(
         None => owned_fields(&Prefs::default())?,
     };
     for (key, value) in &changes {
-        let field = merged.get_mut(key).ok_or_else(|| format!("Unknown Studio setting: {key}"))?;
+        let field = merged.get_mut(key).ok_or_else(|| format!("Unknown Aletheia setting: {key}"))?;
         *field = value.clone();
     }
     let prefs = serde_json::from_value::<Prefs>(Value::Object(merged))
-        .map_err(|error| format!("Invalid Studio preference: {error}"))?
+        .map_err(|error| format!("Invalid Aletheia preference: {error}"))?
         .normalized();
     let mut validated = owned_fields(&prefs)?;
     for (key, _) in changes {
@@ -300,7 +300,7 @@ fn recognize_with_model(source:AudioSource,run:&Run,p:&Prefs,line_mode:bool,expl
     if !matches!(run.cancel.try_recv(), Err(mpsc::TryRecvError::Empty)) {
         return Err(CANCELLED.into());
     }
-    let dir = transcribe::speech_dir().ok_or("Whisper isn't installed. Put the speech folder from SL Envy next to Studio, or run SL-Envy-Offline.exe once so it unpacks.")?;
+    let dir = transcribe::speech_dir().ok_or("Whisper isn't installed. Place the speech folder beside Aletheia.exe and try again.")?;
     let cli = dir.join(if cfg!(windows) { "whisper-cli.exe" } else { "whisper-cli" });
     let installed = transcribe::installed_models(&dir);
     let wanted = sl_envy_engine::speech::WHISPER_MODELS.iter().find(|(_, id)| *id == p.whisper_model).map(|(l, _)| *l);

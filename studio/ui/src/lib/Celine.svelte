@@ -72,7 +72,7 @@
       </button>
       <button class="ib gear" class:on={settings} onclick={() => (settings = !settings)} aria-pressed={settings} aria-label="Céline settings" title="Céline settings">⚙</button>
       {#if popped}
-        <button class="ib gear" onclick={onclose} aria-label="Close Céline's window" title="Close (Céline goes back into Studio)">✕</button>
+        <button class="ib gear" onclick={onclose} aria-label="Close Céline's window" title="Close (Céline goes back into Aletheia)">✕</button>
       {:else if onpopout}
         <button class="ib gear" onclick={onpopout} aria-label="Open Céline in her own window" title="Pop out into her own window"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M7 1.5h3.5V5M10.5 1.5 6 6M5 2H2v8h8V7" /></svg></button>
       {/if}
@@ -121,7 +121,7 @@
                         <div>{check.detail}</div>
                         {#if check.target && (message.kept === undefined || $conversation.undoable === d.id)}
                           <button class="ib" disabled={busy} onclick={() => conversation.dispatch({ type: 'review', id: d.id, check: index })}>
-                            Show in Studio
+                            Show in Aletheia
                           </button>
                         {/if}
                       </li>
