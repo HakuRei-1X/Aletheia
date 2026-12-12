@@ -17,6 +17,9 @@ pub struct ProjectView {
     pub media: Vec<MediaItem>,
     pub clips: Vec<Item>,
     pub clip_order: Vec<usize>,
+    pub clip_sources: Vec<WaveRef>,
+    pub clip_fades: Vec<[f64; 2]>,
+    pub audio_fades: Vec<[f64; 2]>,
     pub clip_mutes: Vec<bool>,
     pub audio_mutes: Vec<bool>,
     pub video_gaps: Vec<(f64, f64)>,
@@ -248,6 +251,11 @@ impl ProjectView {
             height: project.export_height,
             media,
             clips,
+            clip_sources: project.clips.iter().map(|clip| WaveRef {
+                path: clip.path.display().to_string(), from: clip.source_start, rate: clip.effective_speed(),
+            }).collect(),
+            clip_fades: project.clips.iter().map(|c| [c.fade_in, c.fade_out]).collect(),
+            audio_fades: project.audio_tracks.iter().map(|t| [t.fade_in, t.fade_out]).collect(),
             clip_order: project.paint_order().into_iter().map(|(index, _)| index).collect(),
             clip_mutes: project.clips.iter().map(|clip| clip.muted).collect(),
             audio_mutes: project.audio_tracks.iter().map(|track| track.muted).collect(),
@@ -284,6 +292,23 @@ impl ProjectView {
 mod tests {
     use super::*;
     use sl_envy_engine::model::AudioTrack;
+
+    #[test]
+    fn silent_filmstrip_and_track_fades_follow_source_indices() {
+        let project: Project = serde_json::from_value(serde_json::json!({
+            "clips":[{"name":"Silent","path":"test.mp4","source_start":2,"source_end":8,
+                "fps":24,"height":72,"width":128,"has_audio":false,"speed":1.5,"fade_in":0.75}],
+            "audio_tracks":[{"path":"a.wav","length":2,"fade_out":0.5}],
+            "song":"music.wav","song_duration":5
+        })).unwrap();
+        let view = ProjectView::new(&project, None);
+        assert!(view.clips[0].wave.is_none());
+        let source = &view.clip_sources[0];
+        assert_eq!((source.path.as_str(), source.from, source.rate), ("test.mp4", 2.0, 1.5));
+        assert_eq!(view.clip_fades, [[0.75, 0.0]]);
+        assert_eq!(view.audio_fades, [[0.0, 0.5]]);
+        assert_eq!(view.audio.len(), 2);
+    }
 
     #[test]
     fn selected_track_beats_follow_source_trim_and_speed() {

@@ -93,6 +93,8 @@ pub fn inspect(p: &Project, item: Item) -> Option<Inspection> {
         }
         Item::Audio(i) => {
             let t = &p.audio_tracks[i];
+            let (start, end) = item.times(p);
+            let fade_max = (end - start).max(5.0).max(t.fade_in).max(t.fade_out);
             Inspection { title: if t.name.trim().is_empty() { file_name(&t.path) } else { t.name.clone() }, kind: "Audio", properties: vec![
                 text("name", "Name", "Track", &t.name, false),
                 number("start", "Timeline start", "Track", t.start, 0.0, 36000.0, 0.02, "s"),
@@ -100,8 +102,8 @@ pub fn inspect(p: &Project, item: Item) -> Option<Inspection> {
                 number("length", "Length (0 plays to the end)", "Track", t.length, 0.0, 36000.0, 0.05, "s"),
                 number("volume", "Volume", "Level", f64::from(t.volume), 0.0, 2.0, 0.01, "×"),
                 toggle("muted", "Mute track", "Level", t.muted),
-                number("fade_in", "Fade in", "Fade", t.fade_in, 0.0, 5.0, 0.05, "s"),
-                number("fade_out", "Fade out", "Fade", t.fade_out, 0.0, 5.0, 0.05, "s"),
+                number("fade_in", "Fade in", "Fade", t.fade_in, 0.0, fade_max, 0.05, "s"),
+                number("fade_out", "Fade out", "Fade", t.fade_out, 0.0, fade_max, 0.05, "s"),
             ] }
         }
         Item::Image(i) => {

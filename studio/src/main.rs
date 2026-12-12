@@ -338,6 +338,29 @@ fn inspect(app: State<'_, App>, item: sl_envy_engine::items::Item) -> Result<Opt
     with_session(&app, |session| Ok(sl_envy_engine::inspect::inspect(&session.project, item)))
 }
 
+/// Return little-endian duration, frame count, tile width and height, then RGB24 pixels.
+/// Only project video paths are sampled. A project switch cancels outstanding seeks.
+#[tauri::command]
+async fn filmstrip(app: tauri::AppHandle, path: String) -> Result<tauri::ipc::Response, String> {
+    use sl_envy_engine::filmstrip::{self, FRAMES, WIDTH, HEIGHT};
+    let path = PathBuf::from(path);
+    let session_id = with_session(&app.state::<App>(), |s| {
+        if !s.project.clips.iter().any(|clip| clip.path == path) {
+            return Err("That video is no longer in this project.".into());
+        }
+        Ok(s.id())
+    })?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let current = || with_session(&app.state::<App>(), |s| Ok(s.id() == session_id)).unwrap_or(false);
+        let (rgb, duration) = filmstrip::sample(&path, current).ok_or("No video samples available.")?;
+        let mut data = Vec::with_capacity(20 + rgb.len());
+        data.extend(duration.to_le_bytes());
+        for n in [FRAMES, WIDTH, HEIGHT] { data.extend((n as u32).to_le_bytes()); }
+        data.extend(rgb);
+        Ok(tauri::ipc::Response::new(data))
+    }).await.map_err(|error| error.to_string())?
+}
+
 /// The waveform of one of the project's sound sources, decoded once.
 #[tauri::command]
 async fn waveform(app: State<'_, App>, path: String) -> Result<Option<serde_json::Value>, String> {
@@ -746,7 +769,7 @@ fn main() {
                 _ => responder.respond(missing()),
             }
         })
-        .invoke_handler(tauri::generate_handler![preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, import_paths, recent_projects, autosaves, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, copy_clip, inspect, waveform, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted])
+        .invoke_handler(tauri::generate_handler![preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, import_paths, recent_projects, autosaves, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, copy_clip, inspect, waveform, filmstrip, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted])
         .run(tauri::generate_context!())
         .expect("Sl-Envy Studio could not start");
 }

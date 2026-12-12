@@ -29,6 +29,7 @@ pub enum Edit {
     Delete { item: Item },
     Timeline { item: Item, action: TimelineAction },
     Paste { at: f64 },
+    Fade { item: Item, incoming: bool, seconds: f64 },
     CloseGap { at: f64, include_layers: bool },
     /// One inspector change: see `inspect::set`.
     Set { item: Item, key: String, value: serde_json::Value },
@@ -269,6 +270,29 @@ impl Session {
                 if let Item::Clip(i) = item {
                     if track_delta != 0 { p.clips[i].track = (p.clips[i].track.min(7) as i32 + track_delta).clamp(0, 7) as u32; }
                 }
+            }
+            Edit::Fade { item, incoming, seconds } => {
+                if !item.exists(p) || !seconds.is_finite() { return Err("Invalid fade.".into()); }
+                let (start, end) = item.times(p);
+                let length = end - start;
+                if length <= 0.0 { return Err("No playable range for this fade.".into()); }
+                let (left, right) = match item {
+                    Item::Clip(i) => {
+                        let c = &mut p.clips[i];
+                        (&mut c.fade_in, &mut c.fade_out)
+                    }
+                    Item::Audio(i) => {
+                        let a = &mut p.audio_tracks[i];
+                        (&mut a.fade_in, &mut a.fade_out)
+                    }
+                    _ => return Err("Only video clips and audio tracks have fade handles.".into()),
+                };
+                let (edited, other) = if incoming { (left, right) } else { (right, left) };
+                let opposite = other.clamp(0.0, length);
+                let value = seconds.clamp(0.0, length - opposite);
+                if *edited == value && *other == opposite { return Ok(false); }
+                *edited = value;
+                *other = opposite;
             }
             Edit::Split { at, snap_beats, beat_track } => {
                 let beat = if snap_beats {
@@ -583,6 +607,27 @@ mod tests {
 
     fn timeline(item: Item, action: TimelineAction) -> Edit {
         Edit::Timeline { item, action }
+    }
+
+    #[test]
+    fn timeline_fades_respect_speed_opposite_handle_and_audio_tail() {
+        let mut p = session().project;
+        p.clips[0].speed = 2.0;
+        p.clips[0].fade_out = 0.75;
+        p.audio_tracks.push(AudioTrack { start: 0.25, ..Default::default() });
+        let mut s = Session::from_project(p, None);
+        let fade = |item, incoming, seconds| Edit::Fade { item, incoming, seconds };
+        assert!(s.apply(fade(Item::Clip(0), true, 9.0)).unwrap());
+        assert_eq!(s.project.clips[0].fade_in, 1.25);
+        assert!(!s.apply(fade(Item::Clip(0), true, 10.0)).unwrap());
+        s.apply(fade(Item::Audio(0), false, 6.0)).unwrap();
+        assert_eq!(s.project.audio_tracks[0].fade_out, 5.75);
+        s.apply(Edit::Undo).unwrap();
+        assert_eq!(s.project.audio_tracks[0].fade_out, 0.0);
+        s.apply(Edit::Redo).unwrap();
+        assert_eq!(s.project.audio_tracks[0].fade_out, 5.75);
+        assert!(s.apply(fade(Item::Lyric(0), true, 1.0)).is_err());
+        assert!(s.apply(fade(Item::Audio(0), false, f64::NAN)).is_err());
     }
 
     #[test]

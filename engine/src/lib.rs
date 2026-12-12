@@ -11,6 +11,7 @@ pub mod effects;
 pub mod encoding;
 pub mod export;
 pub mod feature_help;
+pub mod filmstrip;
 pub mod fonts;
 pub mod gameplay_matte;
 pub mod import;

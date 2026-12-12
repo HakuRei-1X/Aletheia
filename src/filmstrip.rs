@@ -1,11 +1,11 @@
 //! Small source thumbnails, sampled off the UI thread and shared by split clips.
-use crate::{media,model::Clip};
+use crate::model::Clip;
+#[cfg(test)]
+use crate::media;
 use eframe::egui::{self, Color32, ColorImage, TextureHandle};
-use std::{collections::HashMap, path::{Path,PathBuf}, process::Stdio, sync::mpsc};
+use std::{collections::HashMap, path::{Path,PathBuf}, sync::mpsc};
 
-const FRAMES: usize=12;
-const WIDTH: usize=128;
-const HEIGHT: usize=72;
+use sl_envy_engine::filmstrip::{FRAMES, WIDTH, HEIGHT};
 
 struct Strip { texture:TextureHandle, duration:f64, colors:[Color32; FRAMES] }
 
@@ -33,26 +33,9 @@ pub struct Filmstrips {
     pending:Option<mpsc::Receiver<Sample>>,
 }
 
-fn sample(path:&Path)->Option<(ColorImage,f64)> {
-    let duration=media::probe(path).ok()?.source_end;
-    let mut atlas=vec![0;WIDTH*FRAMES*HEIGHT*3];
-    let mut last=None;
-    for i in 0..FRAMES {
-        let at=(duration*(i as f64+0.5)/FRAMES as f64).min((duration-0.1).max(0.0));
-        let result=media::background_ffmpeg().args(["-v","error","-nostdin","-threads","1","-ss"])
-            .arg(format!("{at:.6}")).arg("-i").arg(path)
-            .args(["-map","0:v:0","-an","-sn","-dn","-frames:v","1","-filter_threads","1","-vf",
-                "scale=128:72:force_original_aspect_ratio=decrease,pad=128:72:(ow-iw)/2:(oh-ih)/2",
-                "-pix_fmt","rgb24","-threads","1","-f","rawvideo","-"]).stderr(Stdio::null()).output().ok()?;
-        if result.status.success() && result.stdout.len()==WIDTH*HEIGHT*3 {last=Some(result.stdout);}
-        if let Some(pixels)=&last {
-            for (y,row) in pixels.chunks_exact(WIDTH*3).enumerate(){
-                let offset=(y*FRAMES+i)*WIDTH*3;
-                atlas[offset..offset+row.len()].copy_from_slice(row);
-            }
-        }
-    }
-    last.map(|_|(ColorImage::from_rgb([WIDTH*FRAMES,HEIGHT],&atlas),duration))
+fn sample(path: &Path) -> Option<(ColorImage, f64)> {
+    let (atlas, duration) = sl_envy_engine::filmstrip::sample(path, || true)?;
+    Some((ColorImage::from_rgb([WIDTH * FRAMES, HEIGHT], &atlas), duration))
 }
 
 impl Filmstrips {
