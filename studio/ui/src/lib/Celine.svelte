@@ -28,12 +28,23 @@
   }
   function submit(text: string) {
     if (busy) return;
+    suggestions = false;
     const request = referenceIntent(text);
     if (request) checkReference(request, true);
     else void conversation.dispatch({ type:'send', text });
   }
   let reportId = $state<number | null>(null);
   const reported = $derived($conversation.messages.find(m => m.id === reportId && m.from === 'celine'));
+  let suggestions = $state(false);
+  let toggleSuggestions = $state<HTMLButtonElement>();
+  let composer = $state<HTMLDivElement>();
+  function dismissSuggestions(event: KeyboardEvent) {
+    if (!suggestions || event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    suggestions = false;
+    toggleSuggestions?.focus();
+  }
   let settings = $state(false);
   const messages = $derived($conversation.messages);
   const thinking = $derived($conversation.thinking);
@@ -46,9 +57,11 @@
   $effect(() => { void messages.length; void steps.length; body?.scrollTo({ top: body.scrollHeight, behavior: ambient ? 'smooth' : 'instant' }); });
 </script>
 
+<svelte:window onkeydowncapture={dismissSuggestions}
+  onpointerdown={event => { if (suggestions && !composer?.contains(event.target as Node)) suggestions = false; }} />
 <aside class="celine glass enter" class:busy={thinking} aria-label="Céline">
   {#if ambient}<LavaLamp busy={thinking} />{/if}
-  <div class="frost" use:liquid={{ radius: 14, strength: 64, blur: 9 }}>
+  <div class="frost" use:liquid={{ radius: 11, strength: 42, blur: 9 }}>
     <header data-tauri-drag-region={popped ? true : undefined}>
       <div class="orb" class:breathe={thinking} aria-hidden="true"><span></span></div>
       <strong>Céline</strong>
@@ -147,10 +160,16 @@
       {:else if messages.length === 0}
         <p class="hint">Chat with Céline or ask for an edit in plain words. She shows a draft first, and nothing changes until you keep it.</p>
       {/if}
-      <div class="chips">
-        {#each chips as chip}<button disabled={busy} onclick={() => conversation.dispatch({ type: 'send', text: chip })}>{chip}</button>{/each}
+    </div>
+    <div class="composer" bind:this={composer}>
+      <div class="chips" id="suggestions" hidden={!suggestions}>
+        {#each chips as chip}<button disabled={busy} onclick={() => submit(chip)}>{chip}</button>{/each}
       </div>
       <form class="ask" onsubmit={(e) => { e.preventDefault(); submit($conversation.composer); }}>
+        <button class="ideas" type="button" aria-label="Prompt suggestions" aria-controls="suggestions" aria-expanded={suggestions}
+          title="Prompt suggestions" bind:this={toggleSuggestions} onclick={() => suggestions = !suggestions}>
+          <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M7 3Q7 9 1 10Q7 11 7 17Q8 11 14 10Q8 9 7 3Z M14 1v5M11.5 3.5h5" /></svg>
+        </button>
         <label for="ask" class="sr">Ask Céline</label>
         <input id="ask" aria-label="Ask Céline" placeholder="Ask Céline to edit…" value={$conversation.composer} autocomplete="off" disabled={!$conversation.ready}
           oninput={(event) => conversation.dispatch({ type: 'compose', text: event.currentTarget.value })} />
@@ -173,11 +192,11 @@
 {/if}
 
 <style>
-  .celine { width: 380px; flex: none; position: relative; overflow: hidden; background: #121115; border-radius: var(--radius); border: 1px solid rgba(255, 255, 255, .08); box-shadow: 0 8px 22px rgba(0, 0, 0, .55), 0 0 0 1px rgba(0, 0, 0, .6); display: flex; flex-direction: column; }
+  aside.celine { width: 380px; flex: none; position: relative; overflow: hidden; background: #121115; border-radius: var(--radius); border: 1px solid rgba(255, 255, 255, .08); box-shadow: 0 2px 7px rgba(0,0,0,.23); display: flex; flex-direction: column; }
   /* White frosted glass: a milky tint, heavy blur, a bright rim and a sheen
      across the top edge like light catching a pane. */
   .frost {
-    position: relative; margin: 10px; flex: 1; min-height: 0; border-radius: 14px; display: flex; flex-direction: column; overflow: hidden;
+    position: relative; margin: 6px; flex: 1; min-height: 0; border-radius: 11px; display: flex; flex-direction: column; overflow: hidden;
     background: rgba(255, 255, 255, .1);
     /* Specular rim: bright where light hits the top-left bevel, dim below. */
     box-shadow: inset 1px 1px 0 -0.5px rgba(255, 255, 255, .55), inset -1px -1px 0 -0.5px rgba(255, 255, 255, .2),
@@ -240,11 +259,17 @@
   .step i { width: 6px; height: 6px; border-radius: 50%; background: var(--rose); }
   .step.live i { animation: breathe 1.2s ease-in-out infinite; }
   .hint { margin: 0; padding: 10px 12px; border-radius: 10px; background: rgba(18, 16, 22, .62); border: 1px solid rgba(255, 255, 255, .12); color: #ece8ee; line-height: 1.5; }
-  .chips { margin-top: auto; display: flex; flex-wrap: wrap; gap: 6px; }
+  .composer { flex: none; margin: 0 12px 12px; }
+  .chips[hidden] { display: none; }
+  .chips:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; position: absolute; bottom: calc(100% + 6px); width: 100%; max-height: 150px; overflow-y: auto; padding: 9px; background: rgba(29,29,33,.96); border-radius: 9px; border: 1px solid var(--glass-edge); box-shadow: 0 6px 24px #0004; animation: enter .18s ease-out; }
+  .ask:focus-within { box-shadow: inset 0 0 0 1px var(--rose); }
+  .ask .ideas { display: grid; place-items: center; flex: none; width: 26px; background: transparent; color: var(--soft); }
+  .ask .ideas:hover, .ask .ideas[aria-expanded="true"] { background: var(--hair); color: var(--rose); }
+  .ideas svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
   .chips button { height: 28px; padding: 0 10px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, .24); background: rgba(18, 16, 22, .62); font-size: 11px; color: #f2eef4; }
   .chips button:hover { background: rgba(40, 34, 46, .8); }
-  .ask { display: flex; align-items: center; gap: 8px; height: 42px; flex: none; padding: 0 6px 0 12px; border-radius: 8px; background: rgba(14, 12, 18, .7); border: 1px solid rgba(255, 255, 255, .14); }
-  .ask input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); font: inherit; outline: none; }
+  .ask { display: flex; align-items: center; gap: 8px; height: 42px; flex: none; padding: 0 6px; border-radius: 8px; background: rgba(14, 12, 18, .7); border: 1px solid rgba(255, 255, 255, .14); }
+  .ask input { flex: 1; min-width: 0; min-width: 0; border: 0; background: transparent; color: var(--text); font: inherit; outline: none; }
   .ask button { width: 32px; height: 32px; border: 0; border-radius: 4px; background: var(--wine); color: #fff; }
   .sr { position: absolute; left: -9999px; }
 </style>

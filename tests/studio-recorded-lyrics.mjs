@@ -20,11 +20,15 @@ export async function checkRecordedLyrics(expected = 'blue bird') {
   const callback = api.transformCallback(({payload}) => steps.push(payload));
   const id = await api.invoke('plugin:event|listen', { event:'celine-step', target:{kind:'Any'}, handler:callback });
   try {
+    if (!query('.chips')?.hidden) throw Error('Suggestions must start closed');
+    query('button[aria-label="Prompt suggestions"]').click();
+    await wait('suggestions opened', () => !query('.chips').hidden);
     const chip = [...document.querySelectorAll('.celine .chips button')].find(
       b => b.textContent.trim() === 'Write the lyrics from my music');
     if (!chip) throw Error('Missing music shortcut');
     chip.click();
     await wait('recorded draft', () => query('.celine .draft .keep'));
+    if (!query('.chips').hidden) throw Error('Suggestions stayed open');
     const draft = query('.celine .draft').textContent.toLowerCase();
     if (!steps.some(s => /whisper/i.test(s)) || steps.some(s => /asking .*model|asking .*server/i.test(s)) ||
         !draft.includes(expected) || draft.includes('original lyrics') || !/\d+\.\d+s/.test(draft)) {
