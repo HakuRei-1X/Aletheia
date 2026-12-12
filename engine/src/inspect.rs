@@ -68,11 +68,16 @@ pub fn inspect(p: &Project, item: Item) -> Option<Inspection> {
             let length = c.duration();
             Inspection { title: if c.name.trim().is_empty() { file_name(&c.path) } else { c.name.clone() }, kind: "Clip", properties: vec![
                 text("name", "Name", "Clip", &c.name, false),
+                toggle("pinned", "Pin timeline position", "Position", c.timeline_start.is_some()),
+                number("timeline_start", "Timeline start", "Position", item.times(p).0, 0.0, 36000.0, 0.01, "s"),
+                number("track", "Video track", "Position", f64::from(c.track) + 1.0, 1.0, 8.0, 1.0, ""),
                 number("speed", "Speed", "Speed", c.speed, 0.25, 2.0, 0.05, "×"),
                 toggle("muted", "Mute this clip's audio", "Speed", c.muted),
                 number("fade_in", "Fade in", "Fade", c.fade_in, 0.0, length, 0.05, "s"),
                 number("fade_out", "Fade out", "Fade", c.fade_out, 0.0, length, 0.05, "s"),
-                info("source", "Source in / out", "Source", format!("{:.2}s – {:.2}s", c.source_start, c.source_end)),
+                number("source_start", "Source in", "Source", c.source_start, 0.0, (c.source_end - 0.01).max(0.0), 0.01, "s"),
+                number("source_end", "Source out", "Source", c.source_end, c.source_start + 0.01,
+                    c.media_duration.unwrap_or(36000.0).max(c.source_end), 0.01, "s"),
                 info("format", "Format", "Source", format!("{}×{} · {:.3} fps", c.width, c.height, c.fps)),
                 info("file", "File", "Source", file_name(&c.path)),
             ] }
@@ -139,10 +144,29 @@ pub fn set(p: &mut Project, change: &SetProperty) -> Result<bool, String> {
     };
     match (change.item, change.key.as_str()) {
         (_, _) if property.control == Control::Info => return Err("That value can't be edited.".into()),
-        (Item::Clip(i), "speed") => {
+        (Item::Clip(i), "pinned" | "timeline_start" | "track") => {
+            let start = change.item.times(p).0;
+            let c = &mut p.clips[i];
+            match change.key.as_str() {
+                "pinned" => {
+                    c.timeline_start = flag()?.then_some(start);
+                    if c.timeline_start.is_none() { c.track = 0; }
+                }
+                "timeline_start" => c.timeline_start = Some(num()?),
+                _ => {
+                    c.track = num()?.round() as u32 - 1;
+                    c.timeline_start = Some(start);
+                }
+            }
+        }
+        (Item::Clip(i), "source_start" | "source_end" | "speed") => {
             // Like the egui slider: later clips ripple with the new length.
             let c = &mut p.clips[i];
-            c.speed = num()?;
+            match change.key.as_str() {
+                "source_start" => c.source_start = num()?,
+                "source_end" => c.source_end = num()?,
+                _ => c.speed = num()?,
+            }
             let length = c.duration();
             c.fade_in = c.fade_in.min(length);
             c.fade_out = c.fade_out.min(length);
@@ -293,6 +317,23 @@ mod tests {
         assert!(set_look(&mut p, "style.text_color", &json!("red")).is_err());
         assert!(set_look(&mut p, "fx.saturation", &json!(999)).unwrap());
         assert_eq!(p.video_effects.saturation, 300.0);
+    }
+
+    #[test]
+    fn clip_source_and_placement_keep_valid_ranges() {
+        let mut p = project();
+        p.clips[0].media_duration = Some(5.0);
+        p.clips[0].fade_out = 3.0;
+        set(&mut p, &change(Item::Clip(1), "track", json!(9))).unwrap();
+        assert_eq!((p.clips[1].track, p.clips[1].timeline_start), (7, Some(4.0)));
+        set(&mut p, &change(Item::Clip(0), "source_end", json!(20))).unwrap();
+        set(&mut p, &change(Item::Clip(0), "source_start", json!(4))).unwrap();
+        assert_eq!((p.clips[0].source_end, p.clips[0].fade_out), (5.0, 1.0));
+        assert_eq!(p.clip_starts().nth(1), Some(4.0));
+        set(&mut p, &change(Item::Clip(1), "timeline_start", json!(1.25))).unwrap();
+        assert_eq!(p.clip_starts().nth(1), Some(1.25));
+        set(&mut p, &change(Item::Clip(1), "pinned", json!(false))).unwrap();
+        assert_eq!((p.clips[1].track, p.clip_starts().nth(1)), (0, Some(1.0)));
     }
 
     #[test]

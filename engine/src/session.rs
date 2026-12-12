@@ -3,7 +3,7 @@
 use crate::{
     beats::{self, Source},
     items::{self, Handle, Item},
-    model::Project,
+    model::{AudioTrack, Clip, Project},
     storage::{self, History},
 };
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ pub struct Session {
     pub project: Project,
     pub path: Option<PathBuf>,
     pub history: History,
+    copied_clip: Option<Clip>,
 }
 
 #[derive(Deserialize)]
@@ -26,6 +27,9 @@ pub enum Edit {
     Times { item: Item, start: f64, end: f64, #[serde(default)] track_delta: i32 },
     Split { at: f64, snap_beats: bool, beat_track: Option<usize> },
     Delete { item: Item },
+    Timeline { item: Item, action: TimelineAction },
+    Paste { at: f64 },
+    CloseGap { at: f64, include_layers: bool },
     /// One inspector change: see `inspect::set`.
     Set { item: Item, key: String, value: serde_json::Value },
     /// A Look page change: see `inspect::set_look`.
@@ -47,6 +51,96 @@ pub enum Edit {
     Tool { name: String, #[serde(default)] at: f64, #[serde(default)] value: serde_json::Value },
     Undo,
     Redo,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TimelineAction {
+    Duplicate, Raise, Lower, Mute, Detach, Join, Cut { at: f64 },
+}
+
+fn append_clip(project: &mut Project, mut clip: Clip, at: f64) -> Result<(), String> {
+    if !at.is_finite() || at < 0.0 { return Err("Invalid paste position.".into()); }
+    clip.uid = project.clips.iter().map(|c| c.uid).max().unwrap_or(0)
+        .checked_add(1).ok_or("No free clip identifier.")?;
+    clip.timeline_start = Some(at);
+    clip.timeline_color = None;
+    let starts: Vec<_> = project.clip_starts().collect();
+    for (c, start) in project.clips.iter_mut().zip(starts) { c.timeline_start = Some(start); }
+    project.clips.push(clip);
+    Ok(())
+}
+
+fn timeline_action(p: &mut Project, item: Item, action: TimelineAction) -> Result<(), String> {
+    use TimelineAction::*;
+    if !item.exists(p) { return Err("That item is gone.".into()); }
+    let (start, end) = item.times(p);
+    if let Cut { at } = &action {
+        let margin = match item { Item::Clip(i) => 0.08 / p.clips[i].effective_speed(), _ => 0.08 };
+        if !at.is_finite() || *at <= start + margin || *at >= end - margin {
+            return Err("Cut farther from the edge of the item.".into());
+        }
+    }
+    match (item, action) {
+        (Item::Clip(i), Duplicate) => {
+            let mut clip = p.clips[i].clone();
+            clip.track = clip.track.saturating_add(1).min(7);
+            append_clip(p, clip, start)?;
+        }
+        (Item::Clip(i), Raise) if p.clips[i].track > 0 => p.clips[i].track -= 1,
+        (Item::Clip(i), Lower) if p.clips[i].track < 7 => p.clips[i].track += 1,
+        (Item::Clip(i), Mute) => p.clips[i].muted = !p.clips[i].muted,
+        (Item::Clip(i), Detach) => {
+            let clip = &mut p.clips[i];
+            if !clip.has_audio || clip.muted { return Err("This clip has no active audio.".into()); }
+            p.audio_tracks.push(AudioTrack {
+                path: clip.path.clone(), name: clip.name.clone(), start,
+                source_start: clip.source_start, length: clip.duration(), speed: clip.effective_speed(),
+                media_duration: clip.media_duration, volume: 1.0, fade_in: clip.fade_in,
+                fade_out: clip.fade_out, ..Default::default()
+            });
+            clip.muted = true;
+            p.mix_game_audio = true;
+        }
+        (Item::Clip(i), Join) => {
+            if !p.join_next_clip(i) { return Err("Choose the first half of a matching split pair.".into()); }
+        }
+        (Item::Clip(i), Cut { at }) => {
+            if !p.split_clip_at(i, at) { return Err("Cannot cut at this position.".into()); }
+        }
+        (Item::Audio(i), Mute) => p.audio_tracks[i].muted = !p.audio_tracks[i].muted,
+        (Item::Audio(i), Duplicate) => {
+            let mut track = p.audio_tracks[i].clone();
+            track.timeline_color = None;
+            p.audio_tracks.push(track);
+        }
+        (Item::Audio(i), Cut { at }) => {
+            let left = &mut p.audio_tracks[i];
+            let mut right = left.clone();
+            left.length = at - start;
+            left.fade_out = 0.0;
+            left.fade_in = left.fade_in.min(left.length);
+            right.start = at;
+            right.source_start += (at - start) * right.effective_speed();
+            right.length = end - at;
+            right.fade_in = 0.0;
+            right.fade_out = right.fade_out.min(right.length);
+            right.timeline_color = None;
+            p.audio_tracks.push(right);
+        }
+        (Item::Cinema(i), action @ (Duplicate | Cut { .. })) => {
+            let bars = p.cinema_mut(i).ok_or("That range is gone.")?;
+            let mut copy = bars.clone();
+            if let Cut { at } = action {
+                bars.end = at;
+                copy.start = at;
+                copy.end = end;
+            }
+            p.cinematic_bars.push(copy);
+        }
+        _ => return Err("This action isn't available for that item.".into()),
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -118,7 +212,7 @@ impl Session {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let history = History::new(&project);
-        Self { id, revision: 0, project, path, history }
+        Self { id, revision: 0, project, path, history, copied_clip: None }
     }
 
     /// Stable across edits and saves so an asynchronous tool can check that
@@ -149,6 +243,12 @@ impl Session {
         let drag = items::drag(&self.project, request.item, request.handle, request.delta, request.scale.max(1e-6),
             request.snap, request.playhead, media_end, beats, request.bypass);
         Ok(DragResult { start: drag.start, end: drag.end, snapped: drag.snapped })
+    }
+
+    /// A copy is a snapshot, independent of subsequent edits and history.
+    pub fn copy_clip(&mut self, index: usize) -> Result<(), String> {
+        self.copied_clip = Some(self.project.clips.get(index).ok_or("That clip is gone.")?.clone());
+        Ok(())
     }
 
     /// Applies an edit. Returns false when nothing changed.
@@ -268,7 +368,7 @@ impl Session {
                     "close_gaps" => {
                         let gaps = p.video_gaps();
                         if gaps.is_empty() { return Err("There are no gaps between video clips.".into()); }
-                        p.close_gaps(&gaps, true);
+                        p.close_gaps(&gaps, false);
                         true
                     }
                     "bars" => {
@@ -309,6 +409,13 @@ impl Session {
             Edit::Lyrics { action } => {
                 if !edit_lyrics(p, action)? { return Ok(false); }
             }
+            Edit::Timeline { item, action } => timeline_action(p, item, action)?,
+            Edit::Paste { at } => append_clip(p, self.copied_clip.clone().ok_or("Copy a clip first.")?, at)?,
+            Edit::CloseGap { at, include_layers } => {
+                let gap = p.video_gaps().into_iter().find(|&(start, end)| at >= start && at < end)
+                    .ok_or("There is no video gap here.")?;
+                p.close_gaps(&[gap], include_layers);
+            }
             Edit::Delete { item } => {
                 if !item.exists(p) { return Err("That item is gone.".into()); }
                 if matches!(item, Item::Lyric(_)) && p.lock_lyrics { return Err("The lyrics are locked.".into()); }
@@ -324,7 +431,10 @@ impl Session {
                     Item::Image(i) => { p.images.remove(i); }
                     Item::Slow(i) => { p.slows.remove(i); }
                     Item::Adjustment(i) => { p.adjustments.remove(i); }
-                    Item::Cinema(_) => return Ok(false),
+                    Item::Cinema(0) => {
+                        p.bars = if p.cinematic_bars.is_empty() { Default::default() } else { p.cinematic_bars.remove(0) };
+                    }
+                    Item::Cinema(i) => { p.cinematic_bars.remove(i - 1); }
                 }
             }
         }
@@ -469,6 +579,112 @@ mod tests {
             "lyrics": [{"start":1,"end":2,"text":"Line"}]
         })).unwrap();
         Session::from_project(project, None)
+    }
+
+    fn timeline(item: Item, action: TimelineAction) -> Edit {
+        Edit::Timeline { item, action }
+    }
+
+    #[test]
+    fn copied_clip_is_a_snapshot_and_paste_and_layer_changes_are_undoable() {
+        use TimelineAction::*;
+        let mut s = session();
+        assert!(s.apply(Edit::Paste { at: 1.0 }).is_err());
+        s.copy_clip(1).unwrap();
+        assert_eq!(s.revision(), 0);
+        s.apply(Edit::Delete { item: Item::Clip(1) }).unwrap();
+        s.apply(Edit::Paste { at: 1.5 }).unwrap();
+        assert_eq!(s.project.clips[1].name, "B");
+        assert_eq!(s.project.clips[1].timeline_start, Some(1.5));
+        s.apply(timeline(Item::Clip(1), Duplicate)).unwrap();
+        assert_ne!(s.project.clips[2].uid, s.project.clips[1].uid);
+        assert_eq!(s.project.clips[2].track, 1);
+        s.apply(timeline(Item::Clip(2), Raise)).unwrap();
+        assert!(s.apply(timeline(Item::Clip(2), Raise)).is_err());
+        s.apply(timeline(Item::Clip(2), Lower)).unwrap();
+        s.apply(Edit::Undo).unwrap();
+        assert_eq!(s.project.clips[2].track, 0);
+        s.apply(Edit::Redo).unwrap();
+        assert_eq!(s.project.clips[2].track, 1);
+    }
+
+    #[test]
+    fn cut_and_join_use_clicked_layer() {
+        use TimelineAction::*;
+        let mut s = session();
+        s.apply(timeline(Item::Clip(0), Duplicate)).unwrap();
+        let lower = Item::Clip(2);
+        assert!(s.apply(timeline(lower, Cut { at: 0.01 })).is_err());
+        s.apply(timeline(lower, Cut { at: 1.5 })).unwrap();
+        assert_eq!(s.project.clips[0].duration(), 4.0);
+        assert_eq!(s.project.clips[2].duration(), 1.5);
+        assert_eq!(s.project.clips[3].timeline_start, Some(1.5));
+        s.apply(timeline(lower, Join)).unwrap();
+        assert_eq!(s.project.clips.len(), 3);
+        assert_eq!(s.project.clips[2].duration(), 4.0);
+    }
+
+    #[test]
+    fn detached_audio_preserves_trim_speed_and_fades() {
+        use TimelineAction::*;
+        let mut p = session().project;
+        let c = &mut p.clips[1];
+        c.has_audio = true;
+        c.source_start = 1.0;
+        c.speed = 0.5;
+        c.fade_in = 0.25;
+        c.fade_out = 0.5;
+        let mut s = Session::from_project(p, None);
+        s.apply(timeline(Item::Clip(1), Detach)).unwrap();
+        assert!(s.project.clips[1].muted && s.project.mix_game_audio);
+        assert!(s.apply(timeline(Item::Clip(1), Detach)).is_err());
+        s.apply(Edit::Undo).unwrap();
+        assert!(!s.project.clips[1].muted && s.project.audio_tracks.is_empty());
+        s.apply(Edit::Redo).unwrap();
+        s.apply(timeline(Item::Audio(0), Cut { at: 6.0 })).unwrap();
+        let a = &s.project.audio_tracks;
+        assert_eq!((a[0].start, a[0].length, a[0].fade_in, a[0].fade_out), (4.0, 2.0, 0.25, 0.0));
+        assert_eq!((a[1].source_start, a[1].length, a[1].fade_in, a[1].fade_out), (2.0, 4.0, 0.0, 0.5));
+        s.apply(timeline(Item::Audio(1), Duplicate)).unwrap();
+        s.apply(timeline(Item::Audio(2), Mute)).unwrap();
+        assert!(s.project.audio_tracks[2].muted && !s.project.audio_tracks[1].muted);
+    }
+
+    #[test]
+    fn cinema_split_and_delete_promote_next_range() {
+        let mut s = session();
+        s.apply(tool("bars", serde_json::Value::Null)).unwrap();
+        s.apply(timeline(Item::Cinema(0), TimelineAction::Cut { at: 1.0 })).unwrap();
+        assert_eq!(s.project.bars.end, 1.0);
+        s.apply(Edit::Delete { item: Item::Cinema(0) }).unwrap();
+        assert_eq!(s.project.bars.start, 1.0);
+        s.apply(Edit::Delete { item: Item::Cinema(0) }).unwrap();
+        assert_eq!(s.project.bars.height_pct, 0.0);
+    }
+
+    #[test]
+    fn closing_gaps_only_moves_other_layers_on_request_and_respects_locks() {
+        let mut p = session().project;
+        p.clips[0].timeline_start = Some(1.0);
+        p.clips[1].timeline_start = Some(7.0);
+        p.audio_tracks.push(AudioTrack { start: 8.0, length: 2.0, ..Default::default() });
+        p.lyrics[0].start = 8.0;
+        p.lyrics[0].end = 9.0;
+        p.lock_lyrics = false;
+        let mut s = Session::from_project(p, None);
+        s.apply(tool("close_gaps", serde_json::Value::Null)).unwrap();
+        assert!(s.project.video_gaps().is_empty());
+        assert_eq!((s.project.audio_tracks[0].start, s.project.lyrics[0].start), (8.0, 8.0));
+        s.apply(Edit::Undo).unwrap();
+        let close = || Edit::CloseGap { at: 6.0, include_layers: true };
+        s.apply(close()).unwrap();
+        assert_eq!(s.project.video_gaps(), [(0.0, 1.0)]);
+        assert_eq!((s.project.audio_tracks[0].start, s.project.lyrics[0].start), (6.0, 6.0));
+        assert!(s.apply(close()).is_err());
+        s.apply(Edit::Undo).unwrap();
+        s.project.lock_lyrics = true;
+        s.apply(close()).unwrap();
+        assert_eq!(s.project.lyrics[0].start, 8.0);
     }
 
     fn tool(name: &str, value: serde_json::Value) -> Edit {
