@@ -3,7 +3,7 @@
 Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which includes
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
-[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.33.
+[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.34.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -25,7 +25,7 @@ Studio: [shell](studio/ui/src/App.svelte), [File menu](studio/ui/src/lib/FileMen
 | New, open native JSON, save, save as, dirty status | Done | File menu, toolbar and project commands. |
 | Open or drop legacy `.lyricsproj` and show conversion report | Partial | Open/drop and conversion wired. Conversion notices are transient. Provide a report the user can reopen. |
 | Reopen autosaves, rename them and remove them | Partial | File menu and start panel reopen drafts. Recovery manager operations are absent. |
-| Edit menu actions | Partial | Toolbar, Tools and search cover undo/redo, split and preferences. Select all lyrics is absent. |
+| Edit menu actions | Done | Toolbar, Tools and action search cover undo, redo, split, preferences and selecting every lyric. Ctrl+A on Edit opens Lyrics with all cues selected. Ctrl+A on Lyrics selects the filtered set. |
 | View menu actions | Done | Inspector, viewer focus and fullscreen are accessible. Preferences exposes media pool visibility, Lite and motion controls. |
 | Playback menu actions | Done | Transport, shortcuts and search offer playback and navigation. |
 | Workspace tabs and guided Back/Next navigation | Partial | Media, Edit, Audio, Lyrics, Look and Deliver exist. Guided/narrow-window navigation is outstanding. |
@@ -61,7 +61,7 @@ Studio: [Library](studio/ui/src/lib/Library.svelte), [Viewer](studio/ui/src/lib/
 | Snap edges/playhead, bypass, beats | Done | Timeline snap, Alt bypass, beat markers and snap-to-beat. |
 | Detect beats, cut on 1/2/4 beats and snap existing cuts | Done | Tools and shared project edits. Windows worker smoke test is outstanding. |
 | Show tracks, mute video/audio, lock lyrics, mix game audio | Done | Tools checkboxes and shared project flags. |
-| Track settings and adjustable lane heights | Partial | Preferences has separate video and audio height sliders. Dedicated staged track settings remain outstanding. |
+| Track settings and adjustable lane heights | Done | Tools → Track settings stages visibility, mute, lyric locking and both lane heights. Apply checks for stale settings. Project flags undo together. Heights remain preferences. |
 | Text, audio, image and timed effects as selectable timeline items | Done | The 0.9.18 view adds derived items for more effects. Editing capabilities are tracked separately below. |
 
 ## Audio
@@ -95,9 +95,9 @@ Studio: [Lyrics](studio/ui/src/lib/Lyrics.svelte), [Look](studio/ui/src/lib/Look
 | SRT import and save, cue lock | Done | File and Tools menus use the shared engine. |
 | Whisper source, model, language, mode, lead-in, alignment, cancel and apply | Done | Lyrics offers Timeline mix, Main song and individual tracks, with shared Whisper settings, preview and undoable apply. |
 | Add/edit/delete captions and edit in/out | Done | Lyrics page and the shared Inspector edit text and timing. |
-| Multi-select, marquee, select all, merge and batch delete | Partial | Ctrl/Shift selection, Ctrl+A, merge and batch deletion are wired. Timeline marquee remains. |
+| Multi-select, marquee, select all, merge and batch delete | Done | Drag in empty lyric lane space to select a region. The panel and timeline share Ctrl/Shift selection. Dragging a group moves all selected cues. Selection follows the same words after cues cross. |
 | Confidence/review filters, line audition and mark reviewed | Done | Lyrics exposes review and confidence filters, audition and per-line or selected review state. |
-| Correct lyric timing, shift selected/all, stretch and retime | Partial | Timing fields and shifting selected/all cues are present. Stretch and retime controls remain. |
+| Correct lyric timing, shift selected/all, stretch and retime | Done | Timing & looks shifts selected/all, aligns the active start to the playhead and stretches selected cues, spacing and animation keys around the earliest start. The line editor adjusts individual boundaries. |
 | Published-lyrics lookup, alignment, review and one-undo corrections | Done | Studio adds LRCLIB lookup and per-correction selection. The Windows command returned a matching result from the live service. |
 | Text font/weight/case, fill, spacing, line layout and positioning | Done | Text panel exposes caption typography, fill, layout and position fields. |
 | Outline, shadow, neon glow, panel/background, shading and foreground depth | Done | Text sections edit the shared style and foreground settings. |
@@ -179,7 +179,7 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | Left/Right and Shift+Left/Right | Done | Unmodified arrows use the shared seek step. Shift uses one second. |
 | S | Done | Split at playhead. |
 | Alt+P, F11, Esc | Done | Windows verified focus from Media, F11 and Esc, viewer fullscreen restoring focus and Esc exiting fullscreen before clearing lyric selection. See tests/studio-window.mjs. |
-| Ctrl+A and Delete in Lyrics | Done | Select visible cues and delete selected cues, including keyboard routes. |
+| Ctrl+A and Delete in Lyrics | Done | Select visible cues and delete selected cues, including keyboard routes. Ctrl+A on Edit selects all cues. |
 | +, -, 0 and ? | Done | Windows verified zoom in/out, fit and the shortcut reference. |
 | Alt+F4 | Done | Windows window close. |
 | Studio additions | Done | Ctrl+N/O/I/Shift+S, Ctrl+B, A/B/N/I, Delete/Backspace. Test alongside the Classic bindings and while typing. |
@@ -196,6 +196,19 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | Every page and shortcut on Windows | Partial | Windows tests navigated all six pages and verified split, undo/redo, save, fullscreen and timeline tool shortcuts. Windows Save As, Save export and saving after undo passed. Remaining shortcuts and other native dialogs still need coverage. |
 | Undo/redo, timing, stutter and memory | Partial | Windows verified caption position undo/redo, typed timecode and keyboard seeking. A 144-seek cache test passed with 81 KiB retained in the WebView JS heap after collection. Long playback and process-wide memory checks remain. |
 | LRCLIB, Whisper and Céline with real data | Done | Live LRCLIB, local Whisper and the installed Céline model were exercised in Studio on Windows. |
+
+### Windows checks for 0.9.34
+
+The [lyric group test](tests/studio-lyric-groups.mjs) dragged a selection
+over two cues and moved them past an unselected third cue. Batch delete
+kept the third cue intact. Stretch to 150%, alignment, selection, undo,
+redo and lyric locking passed. Cancel left both lane heights unchanged.
+Apply set them to 220 and 64. Undo restored the project flags together.
+The [Céline test](tests/studio-timeline-help.mjs) located the actual lyric
+timing, Select visible, Follow, Track settings and Source in controls.
+Whisper, the recorded-music shortcut, review, clip queries, pop-out, both
+timeline scripts, six-page smoke and temporary installation passed. The
+Whisper fixture used speech over music. Accuracy on sung vocals is unverified.
 
 ### Windows checks for 0.9.33
 

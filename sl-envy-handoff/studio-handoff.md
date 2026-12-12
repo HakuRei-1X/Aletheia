@@ -1,5 +1,33 @@
 # Sl-Envy Studio handoff
 
+## Studio 0.9.34 · 2026-12-12
+
+Drag from empty space on the lyrics lane to select a group. The timeline and
+Lyrics panel now share selection, including Ctrl/Shift changes, dragging past
+other cues and group deletion. Ctrl+A on Edit selects every line and opens
+Lyrics. Ctrl+A there selects visible lines. Timing & looks can align the
+active cue with the playhead or stretch the selected timing around the first
+start. Keyframe offsets scale with their lines. Select all first to stretch
+the full song.
+
+Tools → Track settings stages visibility, mute, lyric lock and both lane
+heights. Cancel discards changes. Apply checks for conflicts. Undo restores
+the project flags together. Heights are preferences. Céline now targets the
+actual timing controls, track menu, Follow, source range and selection.
+
+Default suites passed 204 Classic/engine, 33 Studio and 22 UI tests. Svelte
+check reported no warnings or errors. Windows tests covered group crossing,
+timing, undo/redo, staged tracks, help highlights, six pages, both timeline
+suites, real Whisper, merge, Céline review, clip questions and pop-out. The
+recorded-music shortcut transcribed three timed cues using speech over tones.
+Sung vocals still need their own validation. The installer matched the
+portable build. MP4 import required FFmpeg and passed when it was on PATH.
+The test harness now waits for normal app exit before uninstalling.
+
+86 done, 15 partial, zero missing. Studio remains a preview. Continue with
+Fast effects and audio parity, the remaining Céline workflows, project
+recovery, clip speed tools, other partial rows and long-session checks.
+
 ## Studio 0.9.33 · 2026-12-12
 
 Studio and Classic use the same filmstrip sampler. Short clips use one decode

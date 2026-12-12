@@ -358,7 +358,7 @@
 </section>
 
 <style>
-  .lyrics { width: 460px; flex: none; display: flex; flex-direction: column; min-height: 0; }
+  .lyrics { overflow-y: auto; width: 460px; flex: none; display: flex; flex-direction: column; min-height: 0; }
   .bar { height: 34px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; border-bottom: 1px solid var(--hair); color: var(--muted); }
   .checker { padding: 12px; display: flex; flex-direction: column; gap: 10px; border-bottom: 1px solid var(--hair); max-height: 60%; overflow-y: auto; }
   .transcribe { flex: none; margin: 6px 12px; padding-bottom: 4px; border-bottom: 1px solid var(--hair); }
@@ -394,7 +394,7 @@
   .at { border: 0; padding: 0; background: none; color: var(--rose); font: inherit; font-size: 11px; font-variant-numeric: tabular-nums; }
   .apply { align-self: flex-start; }
   .credit { margin: 0; font-size: 11px; color: var(--muted); }
-  .lines { list-style: none; margin: 0; padding: 6px; overflow-y: auto; flex: 1; }
+  .lines { min-height: 64px; list-style: none; margin: 0; padding: 6px; overflow-y: auto; flex: 1; }
   .lines button { width: 100%; display: flex; gap: 10px; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--soft); text-align: left; }
   .lines button:hover { background: #26262b; }
   .lines li.on button { background: rgba(110, 38, 61, .45); color: #fff; }
