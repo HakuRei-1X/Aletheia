@@ -150,14 +150,14 @@ scratch. Do not treat a successful speech test as proof of singing accuracy.
    its local inference process, or abort its server request. Do not stop
    unrelated jobs. Ignore late callbacks. Show “Stopped.” and retain only
    validated partial drafts for review. Test immediate restart.
-7. **Preserve compatible drafts.** [Studio](studio/src/drafts.rs) currently
-   binds entire projects to an exact revision. [Conversation state](studio/ui/src/lib/conversation.ts)
-   expires offers on revision changes and subsequent sends. Share Classic's
-   part comparisons for clips, lyrics, style, format, effects, ducking and
-   audio. Track dependencies as well as writes. Recheck at turn completion,
-   Preview and Keep. Merge only compatible changes into the same session.
-   Identify conflicts and preserve unrelated manual edits through Undo.
-8. **Handle follow-ups.** Replace empty previous_drafts with bounded,
+7. **Preserve compatible drafts.** Implemented in 0.9.52. Classic and Studio
+   share project_parts. Studio compares changed sections and dependencies
+   on completion, Preview and Keep. Conflicts name the affected section.
+   Test with tests/studio-worker-plan.mjs, including a manual rename during
+   inference, an FPS edit after Preview and conflicting clip splits. The
+   16-entry queue is session-scoped. Unrelated changes in the same section
+   can still require a new draft. Old timeline review targets expire.
+8. **Handle follow-ups.** Extend previous_drafts summaries with bounded,
    structured proposals and stable IDs for edits, steps, status and targets.
    Resolve “make it bigger”, “try another” and “undo the second one” in
    both windows. Never undo an intervening manual change by mistake.

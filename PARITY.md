@@ -213,13 +213,46 @@ pass. Run the implementation from that file in order.
 | Flexible editing language | Done | Studio routes unfamiliar requests to the guarded model, clarifies unclear targets and preserves direct shortcuts. See 0.9.48 tests and limits below. |
 | Project and selection context | Done | Bounded snapshots prioritize the selected item across all seven kinds. Includes recent draft summaries, effects, levels, ducking, beats and format as space allows. See 0.9.51 and CELINE-GOAL.md. |
 | Stop an active Céline turn | Done | Both windows share one turn ID. Stop ends local inference, disconnects the HTTP client or cancels the turn’s private Whisper job. |
-| Drafts across unrelated edits | Partial | Reconcile changes by part and explain real conflicts without losing other edits. |
+| Drafts across unrelated edits | Done | Merges compatible sections at Preview and Keep. Rejects conflicts during or after inference. See 0.9.52. |
 | Draft-aware follow-ups | Partial | Retain structured choices and resolve revisions and targeted undo. |
 | Every user-facing Studio command and feature | Partial | Audit and test execution of each action, including controls outside the planner and help table. |
 | Portable AI for low-spec Windows PCs | Partial | Package and test offline CPU operation, resource limits and model discovery on a clean PC. |
 | Editing quality against Sol and Sonnet | Missing | Compare equivalent editing tasks and actual results against identified references. |
 | Reference searches and public links with consent | Done | Live Wikipedia and public page checks, one approval per lookup, no automatic edits. Optional Brave integration tested with fixtures only. |
 | Report potentially harmful Céline behavior | Partial | Report review and copy work. Private receiver tested locally. No live inbox is configured for automatic delivery after approval. |
+
+### Aletheia 0.9.52 · 2026-12-13
+
+112/117 done (95.7%). Four partial and one missing. 328 default tests passed.
+Céline rechecks affected sections when the answer arrives and again at
+Preview and Keep. Windows tests preserved a manual rename and FPS change
+through Keep and Undo and rejected conflicts with clip splits. Review
+targets expire when the timeline changes. Conflicts are section-level.
+
+The user requested at least 20% less scrub latency. The first encoder-only
+trial measured 20.7% across 24 seeks per build, then 14.8% across 48.
+Added a single adjacent frame on the existing native draft thread after
+a short forward move, within the existing cache limit. No FFmpeg speculation.
+The final comparison alternated four versions for eight runs each, 48 forward
+seeks and 48 uncached jumps per version. Source 1280×720 at 24 fps, requests
+640×360. Timed request to WebView2 frame event. See tests/studio-scrub-latency.mjs
+and tests/scrub-0.9.52.csv for the order and raw milliseconds.
+
+| Version | Forward median | Forward p90 | Uncached jumps median | Settled median |
+| --- | ---: | ---: | ---: | ---: |
+| 0.9.49 | 9.35 | 11.2 | 16.00 | 50.35 |
+| 0.9.50 | 9.45 | 16.4 | 17.50 | 45.40 |
+| 0.9.51 | 9.65 | 20.4 | 17.90 | 46.65 |
+| 0.9.52 | 1.35 | 8.2 | 15.05 | 41.65 |
+
+40/48 forward cache hits on .52, zero on earlier builds. Forward median
+fell 86.0% versus .51. Jumps fell 15.9%. General seek and playback gains
+cannot be inferred from forward cache hits. In tests/studio-prefetch.mjs
+a predicted JPEG matched the uncached frame byte for byte and differed
+from its neighbor. Four native frames differed from Exact by 0.53–0.55
+RGB levels on average. One separate four-sample speed check tied at 8 ms
+and failed its strict faster-than test, then passed at 6 vs 9 ms. No claim
+of a ceiling or sustained 1440p120 performance.
 
 ### Aletheia 0.9.51 · 2026-12-13
 
