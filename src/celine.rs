@@ -1546,19 +1546,15 @@ impl NativeEditor {
             }
             Step::Review => self.celine_review(run, entry),
             Step::Search(q) => {
-                let terms: Vec<String> = words(&q).into_iter().filter(|w| w.len() > 2 && !["the", "and", "they", "them", "that", "this", "where", "about"].contains(&w.as_str())).collect();
-                let mut hits: Vec<(usize, usize)> = run.transcript.iter().enumerate()
-                    .map(|(i, l)| (i, terms.iter().filter(|t| l.text.to_lowercase().contains(t.as_str())).count()))
-                    .filter(|(_, n)| *n > 0).collect();
-                hits.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                let hits = sl_envy_engine::swarm::spoken_matches(&run.transcript, &q);
                 if hits.is_empty() {
                     self.finish(entry, State::Done, format!("no spoken match for “{q}”"), Target::None);
                     self.celine_say(format!("I didn't find “{q}” in what's said. Try other words."), vec![]);
                 } else {
-                    let first = &run.transcript[hits[0].0];
+                    let first = &run.transcript[hits[0]];
                     let (fa, fb) = (first.start, first.end);
                     self.finish(entry, State::Done, format!("found {} match{} for “{q}”", hits.len(), if hits.len() == 1 { "" } else { "es" }), Target::Range(fa, fb));
-                    for &(i, _) in hits.iter().take(6) {
+                    for &i in hits.iter().take(6) {
                         let l = &run.transcript[i];
                         let (a, b, text) = (l.start, l.end, l.text.trim().to_owned());
                         self.celine_log(run.id, Worker::Footage, format!("“{text}” at {}–{}", tc(a), tc(b)), State::Done, Target::Range(a, b));

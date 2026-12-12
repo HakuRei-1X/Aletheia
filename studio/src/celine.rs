@@ -23,6 +23,10 @@ pub struct Answer {
     pub action: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spotlight: Option<Spotlight>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seek: Option<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub matches: Vec<swarm::SpokenMatch>,
 }
 
 /// What Studio knows about Céline's AI: the saved settings and the bundled
@@ -70,10 +74,12 @@ pub struct Turn {
     pub action: Option<String>,
     pub spotlight: Option<Spotlight>,
     pub review: Vec<Check>,
+    pub seek: Option<f64>,
+    pub matches: Vec<swarm::SpokenMatch>,
 }
 
 fn plain(reply: impl Into<String>) -> Turn {
-    Turn { reply: reply.into(), drafts: Vec::new(), action: None, spotlight: None, review: Vec::new() }
+    Turn { reply: reply.into(), drafts: Vec::new(), action: None, spotlight: None, review: Vec::new(), seek: None, matches: Vec::new() }
 }
 
 fn guidance(request: &str) -> Option<Turn> {
@@ -94,8 +100,12 @@ pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[
     if let swarm::Intent::Project(ref question) = intent {
         return Ok(plain(swarm::answer_project(question, project, playhead, selected_clip)));
     }
-    if let Some(turn) = guidance(request) { return Ok(turn); }
-    if let Some((action, reply)) = ui_command(&request.to_lowercase()) {
+    let searching_speech = swarm::asks_for_speech(request) &&
+        matches!(&intent, swarm::Intent::Plan(steps, _, _) if matches!(steps.last(), Some(swarm::Step::Search(_))));
+    if !searching_speech {
+        if let Some(turn) = guidance(request) { return Ok(turn); }
+    }
+    if let Some((action, reply)) = ui_command(&request.to_lowercase()).filter(|_| !searching_speech) {
         return Ok(Turn { action: Some(action.into()), ..plain(reply) });
     }
     if feature_help::general_help(request) {
@@ -160,6 +170,10 @@ fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seco
             Ok(line) => { step_done(app, &line); lines.push(line); }
             Err(why) => { failure = Some(why); break; }
         }
+    }
+    if failure.is_none() && matches!(steps.last(), Some(swarm::Step::Search(_) | swarm::Step::Seek(_))) {
+        let reply = lines.pop().unwrap_or_default();
+        return Ok(Turn { seek: run.seek, matches: run.matches, ..plain(reply) });
     }
     let changed = serde_json::to_vec(&run.draft).ok() != serde_json::to_vec(project).ok();
     let music = matches!(steps.as_slice(), [swarm::Step::MusicLyrics]);

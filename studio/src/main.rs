@@ -480,7 +480,8 @@ async fn celine(handle: tauri::AppHandle, app: State<'_, App>, request: String, 
             let id = held.store(base, draft.project);
             celine::DraftView { id, title: draft.title, lines: draft.lines, review: std::mem::take(&mut turn.review) }
         }).collect();
-        Ok(celine::Answer { reply: turn.reply, drafts: views, action: turn.action, spotlight: turn.spotlight })
+        Ok(celine::Answer { reply: turn.reply, drafts: views, action: turn.action, spotlight: turn.spotlight,
+            seek: turn.seek, matches: turn.matches })
     })
 }
 

@@ -631,6 +631,14 @@ fn project_question(t: &str) -> bool {
         "playhead", "how long", "frame rate", "fps", "selected"])
 }
 
+/// Explicit dialogue searches can be phrased as questions. Avoid treating
+/// requests to locate interface controls as transcript searches.
+pub fn asks_for_speech(text: &str) -> bool {
+    let t = text.to_lowercase();
+    has(&t, &["where ", "find ", "locate ", "search "]) &&
+        has(&t, &[" says ", " say ", " said ", " mentions ", " mention ", " talk about ", " talks about ", " talking about "])
+}
+
 /// Turns one request into an intent. Pure, so it is unit tested.
 pub fn understand(text: &str, project: &Project, playhead: f64) -> Intent {
     let t = text.trim().to_lowercase();
@@ -646,6 +654,11 @@ pub fn understand(text: &str, project: &Project, playhead: f64) -> Intent {
     let question = t.ends_with('?') || has(&t, &["how do i", "how to", "how can i", "what does", "where is", "where do i", "where can i", "what is the", "explain", "help me with", "what can you do", "can you"]);
     if project_question(&t) && !has(&t, &["how do i", "how to", "how can i"]) { return Intent::Project(t); }
     // "can you transcribe the music?" is a request, not a question about abilities.
+    if asks_for_speech(&t) {
+        if let Some((steps, seconds, summary)) = plan(&t, project, playhead) {
+            if matches!(steps.last(), Some(Step::Search(_))) { return Intent::Plan(steps, seconds, summary); }
+        }
+    }
     if !question || has(&t, &["can you", "could you", "would you", "will you"]) && !has(&t, &["what can you", "how can you"]) {
         if let Some((steps, seconds, summary)) = plan(&t, project, playhead) { return Intent::Plan(steps, seconds, summary); }
     }
@@ -667,6 +680,29 @@ pub trait Tools {
     fn working(&mut self, _what: &str) {}
 }
 
+/// The result order is shared with Classic. Match more distinct query words
+/// first, keeping the original transcript order for ties.
+pub fn spoken_matches(transcript: &[Lyric], query: &str) -> Vec<usize> {
+    let mut terms = words(query);
+    terms.retain(|word| word.len() > 2 && !["the", "and", "they", "them", "that", "this", "where", "about"].contains(&word.as_str()));
+    terms.sort();
+    terms.dedup();
+    let mut hits: Vec<_> = transcript.iter().enumerate().filter_map(|(index, line)| {
+        let text = line.text.to_lowercase();
+        let count = terms.iter().filter(|term| text.contains(term.as_str())).count();
+        (count > 0).then_some((index, count))
+    }).collect();
+    hits.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+    hits.into_iter().map(|(index, _)| index).collect()
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct SpokenMatch {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+}
+
 /// The draft the workers build up, and what they found along the way.
 pub struct Run {
     pub draft: Project,
@@ -674,6 +710,8 @@ pub struct Run {
     pub segments: Vec<Seg>,
     pub seconds: f64,
     pub review: Vec<Check>,
+    pub seek: Option<f64>,
+    pub matches: Vec<SpokenMatch>,
     quote: Option<usize>,
     picks: Vec<usize>,
     vertical_requested: bool,
@@ -683,7 +721,7 @@ impl Run {
     pub fn new(project: &Project, seconds: f64) -> Self {
         Self {
             draft: project.clone(), transcript: Vec::new(), segments: Vec::new(), seconds,
-            review: Vec::new(), quote: None, picks: Vec::new(), vertical_requested: false,
+            review: Vec::new(), seek: None, matches: Vec::new(), quote: None, picks: Vec::new(), vertical_requested: false,
         }
     }
 
@@ -868,13 +906,16 @@ pub fn execute(step: &Step, run: &mut Run, playhead: f64, tools: &mut dyn Tools)
             Ok(celine_review::summary(&run.review))
         }
         Step::Search(q) => {
-            let terms: Vec<String> = words(q).into_iter().filter(|w| w.len() > 2 && !["the", "and", "they", "them", "that", "this", "where", "about"].contains(&w.as_str())).collect();
-            let mut hits: Vec<(usize, usize)> = run.transcript.iter().enumerate()
-                .map(|(i, l)| (i, terms.iter().filter(|t| l.text.to_lowercase().contains(t.as_str())).count())).filter(|(_, n)| *n > 0).collect();
-            hits.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-            if hits.is_empty() { return Ok(format!("no spoken match for “{q}”")); }
-            let list: Vec<String> = hits.iter().take(5).map(|&(i, _)| { let l = &run.transcript[i]; format!("{} “{}”", tc(l.start), l.text.trim()) }).collect();
-            Ok(format!("found {} match{}: {}", hits.len(), if hits.len() == 1 { "" } else { "es" }, list.join("; ")))
+            let hits = spoken_matches(&run.transcript, q);
+            run.matches = hits.iter().take(6).map(|&i| {
+                let line = &run.transcript[i];
+                SpokenMatch {
+                    start: line.start, end: line.end, text: line.text.trim().to_owned(),
+                }
+            }).collect();
+            run.seek = run.matches.first().map(|hit| hit.start);
+            if hits.is_empty() { return Ok(format!("No spoken match for “{q}”. Try other words.")); }
+            Ok(format!("Found {} match{} for “{q}”.", hits.len(), if hits.len() == 1 { "" } else { "es" }))
         }
         Step::RemoveRange(a, b) => {
             if run.draft.clips.iter().any(|c| c.timeline_start.is_some()) { return Err("can't ripple-cut a layered timeline. Use Cut on the timeline instead".into()); }
@@ -949,7 +990,12 @@ pub fn execute(step: &Step, run: &mut Run, playhead: f64, tools: &mut dyn Tools)
             run.draft.close_gaps(&gaps, false);
             Ok(format!("closed {} gap{}", gaps.len(), if gaps.len() == 1 { "" } else { "s" }))
         }
-        Step::Seek(t) => Ok(format!("the playhead goes to {}", tc(*t))),
+        Step::Seek(t) => {
+            if !t.is_finite() { return Err("Enter a valid time.".into()); }
+            let at = t.clamp(0.0, run.draft.full_duration());
+            run.seek = Some(at);
+            Ok(format!("Moved the playhead to {}.", tc(at)))
+        }
         Step::NeedBeats => {
             let have = crate::beats::timeline_beats(&run.draft).len();
             if have > 0 { return Ok(format!("found {have} beats on the timeline")); }
@@ -1059,6 +1105,38 @@ mod tests {
             Ok(vec![line(1.0, 2.0, "hello world"), line(2.5, 4.0, "second line")])
         }
         fn beats(&mut self, _: &Project) -> Result<Vec<f64>, String> { Ok((1..20).map(|i| i as f64 * 0.5).collect()) }
+    }
+
+    #[test]
+    fn speech_search_ranks_six_jump_targets_and_never_edits() {
+        let mut p = with_music();
+        p.lyrics = (0..8).map(|n| line(n as f64, n as f64 + 0.8,
+            if n == 4 { "Deep blue ocean" } else { "Ocean" })).collect();
+        for prompt in ["Find where they talk about blue ocean", "Show me where they mention blue ocean?",
+            "Where do they say blue ocean?"] {
+            let Intent::Plan(steps, seconds, _) = understand(prompt, &p, 0.0) else { panic!("{prompt}"); };
+            let mut run = Run::new(&p, seconds);
+            for step in &steps { execute(step, &mut run, 0.0, &mut Fake).unwrap(); }
+            assert_eq!(run.seek, Some(4.0));
+            assert_eq!(run.matches.len(), 6);
+            assert_eq!(run.matches[1].start, 0.0);
+            assert_eq!(run.matches[2].start, 1.0);
+            assert_eq!(serde_json::to_value(&run.draft).unwrap(), serde_json::to_value(&p).unwrap());
+            execute(&Step::Search("rainfall".into()), &mut run, 0.0, &mut Fake).unwrap();
+            assert_eq!(run.seek, None);
+            assert!(run.matches.is_empty());
+        }
+        assert!(!asks_for_speech("Show me where Find a spoken moment is"));
+    }
+
+    #[test]
+    fn seek_returns_a_clamped_time_even_at_zero() {
+        let mut run = Run::new(&with_music(), 0.0);
+        for (request, expected) in [(15.0, 10.0), (2.3, 2.3), (-1.0, 0.0)] {
+            execute(&Step::Seek(request), &mut run, 0.0, &mut Fake).unwrap();
+            assert_eq!(run.seek, Some(expected));
+        }
+        assert!(execute(&Step::Seek(f64::NAN), &mut run, 0.0, &mut Fake).is_err());
     }
 
     #[test]

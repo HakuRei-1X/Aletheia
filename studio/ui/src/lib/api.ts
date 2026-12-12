@@ -172,7 +172,7 @@ function demoWave(path: string): Wave {
 }
 
 export interface CelineSpotlight {
-  area: 'workspace' | 'timeline' | 'viewer' | 'inspector' | 'preferences' | 'ai_settings' | 'file' | 'tools' | 'media' | 'action_search' | 'help';
+  area: 'workspace' | 'header' | 'composer' | 'pages' | 'timeline' | 'viewer' | 'inspector' | 'preferences' | 'ai_settings' | 'file' | 'tools' | 'media' | 'action_search' | 'help';
   page?: 'Media' | 'Edit' | 'Audio' | 'Lyrics' | 'Look' | 'Deliver';
   section?: string;
   group?: string;
@@ -184,7 +184,8 @@ export type CelineReviewTarget =
   | { kind: 'control'; page: 'Audio' | 'Deliver'; control: string };
 export interface CelineCheck { name: string; outcome: 'passed' | 'failed'; detail: string; target: CelineReviewTarget | null }
 export interface CelineDraft { id: number; title: string; lines: string[]; review?: CelineCheck[] }
-export interface CelineAnswer { reply: string; drafts: CelineDraft[]; action?: string; spotlight?: CelineSpotlight }
+export interface SpokenMatch { start: number; end: number; text: string }
+export interface CelineAnswer { seek?: number; matches?: SpokenMatch[]; reply: string; drafts: CelineDraft[]; action?: string; spotlight?: CelineSpotlight }
 let demoDraftId = 0;
 
 /** One chat turn with Céline; `history` holds "You · …" / "Envy · …" lines. */

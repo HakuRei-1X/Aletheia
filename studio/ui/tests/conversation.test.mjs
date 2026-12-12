@@ -86,3 +86,28 @@ test('review jumps preview an unkept draft by stable ID and drop stale draft con
     assert.equal(get(editor).messages.length, 2);
   } finally { disconnect(); }
 });
+
+test('speech matches jump by editor-owned id across pop-out and expire on edits', async () => {
+  const {editor,transport,calls,disconnect} = setup(async () => ({
+    reply:'Two matches', drafts:[], seek:0, matches:[
+      {start:0,end:1,text:'First'}, {start:2,end:3,text:'Second'}
+    ]
+  }));
+  const popped = createPoppedConversation(transport,'search');
+  const close = popped.connect();
+  try {
+    await settle();
+    await editor.dispatch({type:'send',text:'Find where they say second'});
+    await settle();
+    assert.deepEqual(calls, [['target',{kind:'time',time:0}]]);
+    const message = get(popped).messages.at(-1);
+    assert.equal(message.matches[1].text,'Second');
+    popped.dispatch({type:'jump',message:message.id,index:1});
+    await settle();
+    assert.deepEqual(calls.at(-1), ['target',{kind:'time',time:2}]);
+    editor.setProject(1,1);
+    await editor.dispatch({type:'jump',message:message.id,index:0});
+    await editor.dispatch({type:'jump',message:message.id,index:99});
+    assert.equal(calls.length,2);
+  } finally {close();disconnect();}
+});

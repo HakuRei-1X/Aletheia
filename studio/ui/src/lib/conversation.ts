@@ -6,6 +6,8 @@ export interface Message {
   from: 'you' | 'celine';
   text: string;
   drafts?: CelineDraft[];
+  matches?: CelineAnswer['matches'];
+  matchRevision?: number;
   kept?: number | null;
   error?: boolean;
   setup?: boolean;
@@ -30,6 +32,7 @@ export type Intent =
   | { type: 'preview'; id: number }
   | { type: 'keep'; id: number }
   | { type: 'undo'; id: number }
+  | { type: 'jump'; message: number; index: number }
   | { type: 'review'; id: number; check: number };
 
 export interface EditorActions {
@@ -125,6 +128,15 @@ export function createEditorConversation(transport: ChatTransport, backend: Chat
     }
     const actions = editor;
     if (!actions || job) return;
+    if (intent.type === 'jump') {
+      const message = state.messages.find(m => m.id === intent.message);
+      const match = message?.matches?.[intent.index];
+      if (!match || message?.matchRevision !== state.revision || state.previewing !== null) return;
+      const sessionId = state.sessionId;
+      try { await actions.onreviewtarget({ kind: 'time', time: match.start }); }
+      catch (error) { if (state.sessionId === sessionId) report(error); }
+      return;
+    }
     if (intent.type === 'review') {
       const message = draftMessage(intent.id, false) ?? (state.undoable === intent.id && draftMessage(intent.id, true));
       const check = message && message.drafts?.find((draft) => draft.id === intent.id)?.review?.[intent.check];
@@ -187,10 +199,14 @@ export function createEditorConversation(transport: ChatTransport, backend: Chat
           append({
             from: 'celine',
             text: answer.reply || (drafts ? 'Here are some drafts.' : 'I can help with editing and tools in this app.'),
+            matches: answer.matches, matchRevision: answer.matches ? startingRevision : undefined,
             drafts, kept: stillCurrent() ? undefined : null,
           });
           if (!stillCurrent()) break;
-          if (answer.spotlight) await actions.onspotlight(answer.spotlight);
+          if (answer.seek !== undefined && Number.isFinite(answer.seek)) {
+            await actions.onreviewtarget({ kind: 'time', time: answer.seek });
+          }
+          else if (answer.spotlight) await actions.onspotlight(answer.spotlight);
           else if (answer.action === 'undo') await actions.onundo();
           else if (answer.action === 'redo') await actions.onredo();
           else if (answer.action) await actions.onaction(answer.action);

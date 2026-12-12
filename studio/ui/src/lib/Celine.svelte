@@ -46,7 +46,15 @@
     {:else}
     <div class="body" bind:this={body}>
       {#each messages as message (message.id)}
-        <div class="msg {message.from}" class:error={message.error}>{message.text}{#if message.setup}<button class="setup" onclick={() => (settings = true)}>Set up Céline</button>{/if}</div>
+        <div class="msg {message.from}" class:error={message.error}>{message.text}
+          {#each message.matches ?? [] as match, index}
+            <button class="spoken" disabled={busy || message.matchRevision !== $conversation.revision || $conversation.previewing !== null}
+              title={message.matchRevision === $conversation.revision ? 'Jump to this line' : 'Search again after editing the timeline'}
+              onclick={() => conversation.dispatch({ type:'jump', message:message.id, index })}>
+              <span class="mono">{match.start.toFixed(2)}–{match.end.toFixed(2)} s</span> {match.text}
+            </button>
+          {/each}
+          {#if message.setup}<button class="setup" onclick={() => (settings = true)}>Set up Céline</button>{/if}</div>
         {#if message.drafts}
           {#each message.drafts as d (d.id)}
             <div class="draft" class:on={$conversation.previewing === d.id && message.kept === undefined}>
@@ -107,7 +115,7 @@
       </div>
       <form class="ask" onsubmit={(e) => { e.preventDefault(); if (!busy) void conversation.dispatch({ type: 'send', text: $conversation.composer }); }}>
         <label for="ask" class="sr">Ask Céline</label>
-        <input id="ask" placeholder="Ask Céline to edit…" value={$conversation.composer} autocomplete="off" disabled={!$conversation.ready}
+        <input id="ask" aria-label="Ask Céline" placeholder="Ask Céline to edit…" value={$conversation.composer} autocomplete="off" disabled={!$conversation.ready}
           oninput={(event) => conversation.dispatch({ type: 'compose', text: event.currentTarget.value })} />
         <button type="submit" aria-label="Send" disabled={!$conversation.composer.trim() || busy}>↑</button>
       </form>
@@ -143,6 +151,9 @@
   @keyframes breathe { 0%, 100% { transform: scale(1) } 50% { transform: scale(1.12) } }
   .body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 14px; overflow-y: auto; }
   .msg { max-width: 82%; padding: 9px 12px; border-radius: 10px; line-height: 1.45; user-select: text; }
+  .spoken { display: block; width: 100%; text-align: left; font: inherit; padding: 6px 0; margin-top: 4px; color: inherit; background: none; border: 0; border-top: 1px solid var(--hair); overflow-wrap: anywhere; }
+  .spoken .mono, .spoken:hover:enabled { color: var(--rose); }
+  .spoken:disabled { opacity: .6; }
   .msg.you { align-self: flex-end; background: rgba(110, 38, 61, .85); border: 1px solid rgba(255, 255, 255, .12); }
   .msg.celine { align-self: flex-start; background: rgba(18, 16, 22, .62); border: 1px solid rgba(255, 255, 255, .16); }
   .card { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 10px; background: rgba(18, 16, 22, .62); border: 1px solid rgba(255, 255, 255, .12); }
