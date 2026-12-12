@@ -17,6 +17,20 @@ verify live delivery. Do not assume any reporting relationship with Microsoft.
 Test wider web search with a configured key when available. Continue the
 shared model plan work at step 2 below.
 
+## Studio 0.9.45 transcription
+
+Both Céline clients dispatch a validated transcribe edit before offering
+a draft. Studio uses its shared Whisper job. Classic uses the active Lyrics
+tool settings on its worker. Explicit model IDs require an installed match.
+The shared tool resolves timeline, dialogue, music, main song or a selected
+track. A transcription must be the final step of a single draft and cannot
+silently replace individual line edits from that turn. Empty, invalid or
+cancelled results leave the original project alone. Model calls remain
+behind the request and response safety checks. Test with
+[the Studio desktop case](tests/studio-model-speech.mjs) and the Classic
+celine_model_transcribes_through_classic_adapter test. Full Stop for all
+model jobs is still open.
+
 ## What the audit established
 
 On the saved five-second project with video, music and a separate track,
@@ -74,7 +88,7 @@ scratch. Do not treat a successful speech test as proof of singing accuracy.
    Reject unknown commands and invalid targets. Bound work per turn.
    Run accepted plans through the same [worker path](studio/src/celine.rs)
    with progress, review checks, one previewable draft and one Undo.
-3. **Run requested transcriptions.** A direct transcribe-only preview
+3. **Run requested transcriptions.** Implemented in 0.9.45. The following describes the original bug and acceptance checks. A direct transcribe-only preview
    returned a true job flag and an unchanged project. The shared chat
    conversion discards the flag. Classic Céline uses that same conversion
    through draft_projects. Its separate legacy chat already reads options.

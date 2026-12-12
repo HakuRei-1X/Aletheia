@@ -3,7 +3,7 @@
 Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which includes
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
-[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.44.
+[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.45.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -209,7 +209,7 @@ pass. Run the implementation from that file in order.
 | --- | --- | --- |
 | Shared Classic and Studio planner | Done | Both clients use swarm::understand and swarm::execute. Checked interview promos, dialogue ducking and recorded music on both sources. |
 | Model access to the editor workers | Missing | Add validated step plans with progress, review and a single undoable draft. |
-| Model-requested transcription | Missing | Dispatch the pending Whisper job with options in both Céline clients. |
+| Model-requested transcription | Done | Classic and Studio ran real Whisper jobs through the shared model path. Verified recorded words, options and draft isolation. Studio also tested Keep, Undo, missing selection and cancellation. |
 | Flexible editing language | Partial | Keep direct routes and send unmatched safe editing requests to the model. |
 | Project and selection context | Partial | Supply relevant audio, effects, beats, format, selection and recent changes within a token budget. |
 | Stop an active Céline turn | Missing | Stop local, server and Whisper jobs from either chat window without late updates. |
@@ -220,6 +220,45 @@ pass. Run the implementation from that file in order.
 | Editing quality against Sol and Sonnet | Missing | Compare equivalent editing tasks and actual results against identified references. |
 | Reference searches and public links with consent | Done | Live Wikipedia and public page checks, one approval per lookup, no automatic edits. Optional Brave integration tested with fixtures only. |
 | Report potentially harmful Céline behavior | Partial | Report review and copy work. Private receiver tested locally. No live inbox is configured for automatic delivery after approval. |
+
+### Medal playback and model transcription in 0.9.45
+
+107/117 done (91.5%), seven partial and three missing. Keep the expanded
+goal open. All 306 default tests passed (141 engine, 80 Classic, 52 Studio,
+33 UI). The [Studio speech check](tests/studio-model-speech.mjs) invoked the
+local model via AI: and then Whisper Tiny on a known recording. It returned
+17 cues with the expected words. Checked grouping, language, lead, alignment,
+Preview, Keep, Undo, missing selection and cancellation through cancel_captions.
+Classic's real-model adapter and prior songwriting context checks also passed.
+
+[Playback samples](tests/studio-motion-045.json) use the same local 1080p
+HEVC Medal recording (~141 fps average) with a 60 fps timeline in a
+656 × 368 viewer. No user media is stored in the repo. Each run sampled
+15 seconds after startup. Original source playback uses the recording's own
+cadence, leaving output settings unchanged. The viewer scales to fit.
+Video callbacks and canvas submissions represent different pipeline stages.
+
+| Version | Picture | Updates per second | Time to sampling |
+| --- | --- | ---: | ---: |
+| 0.9.42 | 656 × 368 canvas | 30.00 | 1033 ms |
+| 0.9.43 | 656 × 368 canvas | 60.06 | 172 ms |
+| 0.9.44 | 656 × 368 canvas | 59.99 | 171 ms |
+| 0.9.45 | 1920 × 1080 video | 105.00 | 312 ms |
+| 0.9.45 plus rendered mix | 1920 × 1080 video | 125.34 | 293 ms |
+
+The new video path reported 6/2121 drops without music and 5/2122 with
+a mix. Three pause/resume cycles passed in each release run. An earlier
+debug resume timed out once. Muted clock samples for the prepared WAV
+differed by up to 1.84 ms. No listening test. The video measurement starts
+after 0.1 s of progress, the canvas measurement after two draws.
+Multiple clips, compositing and unsupported codecs still require the graph.
+Mixed playback uses the graph when no rendered soundtrack is ready.
+
+A separate synthetic 1440p120 repeat showed a substantial limitation.
+Interleaved 0.9.44 and .45 runs dropped 110–112 frames out of 419–421 over
+3.5 s, unlike the earlier zero-drop .44 measurements. No cause established.
+Do not claim universal 120 fps or 100× performance. The 720p settled seek
+took 39.1 ms in one run. Recheck frame pacing and caption response.
 
 ### Preview latency in 0.9.44
 

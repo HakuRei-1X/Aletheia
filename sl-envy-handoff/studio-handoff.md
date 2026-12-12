@@ -23,6 +23,22 @@ portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
 
+## Studio 0.9.45 · 2026-12-13
+
+[Measurements and limitations](../PARITY.md#medal-playback-and-model-transcription-in-0945).
+107/117 done. Three missing and seven partial. Both Céline clients now
+run model-requested transcriptions with explicit source and options. Studio
+verified 17 recorded cues, cancellation and Undo. Continue step 2 for
+general model plans. 306 default tests passed.
+
+High-rate HEVC Medal footage exceeded the old direct playback threshold.
+Clean clips now retain source cadence, including with a prepared audio
+mix. A 1080p recording went from 60 canvas draws/s at 656 × 368 in .44
+to 105 video callbacks/s at 1920 × 1080 in .45. Keep testing the separate
+1440p120 stutter seen on .44 and .45 and the slower composited path.
+The 100× request remains open. Unsigned portable and NSIS outputs verified
+and replaced .44. FFmpeg and AI runtimes are separate.
+
 ## Studio 0.9.44 · 2026-12-13
 
 [Preview measurements](../PARITY.md#preview-latency-in-0944). Native settled
