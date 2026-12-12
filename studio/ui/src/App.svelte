@@ -5,6 +5,8 @@
   import PreviewSettings from './lib/PreviewSettings.svelte';
   import Splash from './lib/Splash.svelte';
   import Library from './lib/Library.svelte';
+  import PageTabs from './lib/PageTabs.svelte';
+  import { arrangement, pages, place, restoreSide, storageKey, type Dock, type Page, type Panels } from './lib/workspace';
   import FileMenu from './lib/FileMenu.svelte';
   import ProjectDetails from './lib/ProjectDetails.svelte';
   import OpenVideo from './lib/OpenVideo.svelte';
@@ -104,7 +106,7 @@
   });
   async function play() {
     if (backendPause) await backendPause;
-    if (!current || !project || project.duration <= 0 || playing || backendStart || page === 'Media') return;
+    if (!current || !project || project.duration <= 0 || playing || backendStart || fullLibrary) return;
     if (playhead >= project.duration - 0.05) playhead = 0;
     playingRevision = { session:current.session_id, revision:current.revision };
     playing = true;
@@ -189,15 +191,41 @@
     void stop().then(() => { if (!playing) playhead = end; });
   });
   let notice = $state<string | null>(null);
-  // The right-hand panel: the inspector or Céline, like tabs.
-  let side = $state<'inspector' | 'celine' | null>('celine');
+  let upper = $state<HTMLElement>();
+  let layout = $state(arrangement(localStorage.getItem(storageKey)));
+  let panels = $state<Panels>({left:'Edit',right:null,active:'Edit'});
+  const page = $derived(panels.active);
+  const visiblePages = $derived([panels.left,panels.right].filter((p): p is Page => p !== null));
+  const fullLibrary = $derived(panels.left === 'Media' && !panels.right && !layout.placement.Media);
+  type Auxiliary = 'inspector' | 'celine' | null;
+  let auxiliary = $state<Auxiliary>('celine');
+  const side = $derived(panels.right ? null : auxiliary);
+  function openSide(panel: Auxiliary) {
+    panels = restoreSide(panels);
+    auxiliary = panel;
+  }
+  function saveArrangement() {
+    try { localStorage.setItem(storageKey, JSON.stringify(layout)); }
+    catch { say('Page placement will apply until Studio closes.'); }
+  }
+  function dock(name: Page, destination: Dock) {
+    layout.placement[name] = destination;
+    saveArrangement();
+    pick(name, destination);
+  }
+  function resetLayout() {
+    layout = arrangement(null);
+    panels = {left:page, right:null, active:page};
+    auxiliary = celineOut ? null : 'celine';
+    saveArrangement();
+  }
   let celineOut = $state(false);
   const showSide = (panel: 'inspector' | 'celine') => {
     if (panel === 'celine' && celineOut) { void popOutCeline(() => (celineOut = false)); return; }
-    side = side === panel ? null : panel;
+    openSide(side === panel ? null : panel);
   };
   async function popOut() {
-    if (await popOutCeline(() => { celineOut = false; side = 'celine'; })) { celineOut = true; if (side === 'celine') side = null; }
+    if (await popOutCeline(() => { celineOut = false; openSide('celine'); })) { celineOut = true; if (side === 'celine') openSide(null); }
   }
   let searching = $state(false);
   let shortcutHelp = $state(false);
@@ -348,7 +376,7 @@
       const enabled = await toggleFullscreen(preview ? !previewFull : undefined);
       windowFull = enabled;
       previewFull = enabled && preview;
-      if (previewFull && page === 'Media') pick('Edit');
+      if (previewFull && fullLibrary) pick('Edit');
     } catch (e) { say(String(e)); }
     finally { changingFullscreen = false; }
   }
@@ -358,9 +386,6 @@
     if (!windowFull) previewFull = false;
   }
   let refresh = $state(0);
-  const pages = ['Media', 'Edit', 'Audio', 'Lyrics', 'Look', 'Deliver'] as const;
-  type Page = typeof pages[number];
-  let page = $state<Page>('Edit');
   let lyricsPanel = $state<{ revealSelection: () => void; generateTrack: (index: number) => Promise<void>; handleKey: (event: KeyboardEvent) => boolean }>();
   let lookPanel = $state<{ openText: () => void }>();
   let timeline = $state<{ zoomBy: (direction: -1 | 0 | 1) => void }>();
@@ -393,7 +418,7 @@
     playhead = Math.min(at, project.full_duration);
     selected = item;
     focusView = false;
-    if (place === 'Inspector') { side = 'inspector'; return; }
+    if (place === 'Inspector') { openSide('inspector'); return; }
     pick(place);
     if (place === 'Look') { await tick(); lookPanel?.openText(); }
   }
@@ -434,7 +459,7 @@
     selected = mediaId(item);
     if (item.kind === 'audio') pick('Audio');
     else if (item.kind === 'image') pick('Look');
-    else side = 'inspector';
+    else openSide('inspector');
   }
 
   let videoChoice = $state<{paths: string[]; session?: number; revision?: number} | null>(null);
@@ -617,14 +642,10 @@
     }
   }
 
-  function pick(name: Page) {
-    if (name === 'Media') { if (previewFull) void fullscreen(); focusView = false; timeDraft = null; void stop(); }
-    page = name;
-  }
-
-  function changePageBy(offset: -1 | 1) {
-    const target = pages[pages.indexOf(page) + offset];
-    if (target) pick(target);
+  function pick(name: Page, destination?: Dock) {
+    const slot = destination ?? layout.placement[name] ?? 'left';
+    panels = place(panels, name, slot);
+    if (fullLibrary) { if (previewFull) void fullscreen(); focusView = false; timeDraft = null; void stop(); }
   }
 
   // Manual timeline changes take precedence over frames and pause replies
@@ -642,7 +663,7 @@
   }
 
   function key(event: KeyboardEvent) {
-    if (trackSettings || projectDialog || videoChoice) return;
+    if (trackSettings || projectDialog || videoChoice || (event.target as HTMLElement).closest('.pages .options')) return;
     const tag = (event.target as HTMLElement).tagName;
     if ((event.target as HTMLElement).isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || searching) return;
     if (shortcutHelp) {
@@ -741,7 +762,7 @@
       const [saved, opened] = await Promise.allSettled([preferences(), startupProject()]);
       if (saved.status === 'fulfilled') {
         changedPreferences(saved.value.prefs);
-        page = pages[saved.value.prefs.start_page] ?? 'Edit';
+        pick(pages[saved.value.prefs.start_page] ?? 'Edit');
         splash = saved.value.prefs.startup_orb && !saved.value.prefs.reduce_motion;
       } else { splash = true; say(String(saved.reason)); }
       if (opened.status === 'fulfilled') {
@@ -781,20 +802,20 @@
     }
     if (target.area === 'composer') {
       if (celineOut) { await emitAll('celine-show-composer'); return; }
-      side = 'celine';
+      openSide('celine');
     }
-    if (target.area === 'header' && controlName === 'Inspector') side = 'inspector';
+    if (target.area === 'header' && controlName === 'Inspector') openSide('inspector');
     if (target.area === 'preferences') prefsOpen = true;
     else if (target.area === 'help') shortcutHelp = true;
     else if (target.area === 'action_search') searching = true;
     else if (target.area === 'ai_settings') {
       if (celineOut) { await emitAll('celine-show-ai-settings'); return; }
-      side = 'celine';
+      openSide('celine');
       await tick();
       const button = document.querySelector<HTMLButtonElement>('aside[aria-label="Céline"] button[aria-label="Céline settings"]');
       if (button?.getAttribute('aria-pressed') !== 'true') button?.click();
     } else if (target.area === 'inspector') {
-      side = 'inspector';
+      openSide('inspector');
       if (project?.clips[0]?.id && (!selected || (selected.kind !== 'clip' &&
           ['Timeline start', 'Source in', 'Speed', 'Fade in'].includes(target.control)))) selected = project.clips[0].id;
     }
@@ -843,7 +864,7 @@
       return;
     }
     await stop();
-    if (page === 'Media') pick('Edit');
+    if (fullLibrary) pick('Edit');
     if (target.kind === 'item') selected = target.item;
     if (project) playhead = Math.min(target.time, project.full_duration);
   }
@@ -855,7 +876,7 @@
   }
 
   function toggleFocusViewer() {
-    if (!focusView && page === 'Media') pick('Edit');
+    if (!focusView && fullLibrary) pick('Edit');
     focusView = !focusView;
   }
 
@@ -881,7 +902,7 @@
     { name: 'Blade tool', detail: 'Click a clip to cut it', keys: 'B', run: () => (tool = 'blade') },
     { name: snap ? 'Turn snapping off' : 'Turn snapping on', detail: 'Snap to edges and the playhead', keys: 'N', run: () => (snap = !snap) },
     { name: snapBeats ? 'Stop snapping to beats' : 'Snap to beats', detail: 'Use the detected beats', enabled: !!grid?.length, run: () => (snapBeats = !snapBeats) },
-    { name: 'Inspector', detail: 'Settings for the selected item', keys: 'I', run: () => (side = 'inspector') },
+    { name: 'Inspector', detail: 'Settings for the selected item', keys: 'I', run: () => (openSide('inspector')) },
     { name: 'Generate captions', detail: 'Transcribe the song with Whisper', enabled: !!project && !busy, run: makeCaptions },
     ...(busy === 'Generating captions' ? [{ name: 'Stop generating captions', detail: 'Cancel Whisper', run: () => cancelCaptions() }] : []),
     ...(gameplayMask ? [{ name: 'Cancel foreground analysis', detail: 'Stop generating the gameplay mask', run: stopGameplay }] : []),
@@ -899,7 +920,7 @@
     { name: focusView ? 'Leave focus viewer' : 'Focus viewer', detail: 'Give the viewer the whole window', keys: 'Alt+P', run: toggleFocusViewer },
     { name: previewFull ? 'Exit fullscreen viewer' : 'Fullscreen viewer', detail: 'Show just the preview and transport', run: () => fullscreen(true) },
     { name: 'Fullscreen', detail: 'Toggle fullscreen', keys: 'F11', run: fullscreen },
-    { name: 'Céline', detail: 'Ask the editing assistant', run: () => (side = 'celine') },
+    { name: 'Céline', detail: 'Ask the editing assistant', run: () => (openSide('celine')) },
     ...pages.filter((name) => name !== page).map((name) => ({ name: `${name} page`, detail: 'Switch page', run: () => pick(name) })),
   ]);
 
@@ -922,7 +943,7 @@
     <button class="ib" aria-label="Redo" title="Redo (Ctrl+Y)" onclick={() => change({ op: 'redo' })} disabled={!current?.can_redo}>↷</button>
     <span class="status" data-tauri-drag-region>{current?.status ?? ''}</span>
     <div class="title" data-tauri-drag-region>{project?.name ?? 'Sl-Envy Studio'}</div>
-    <span class="badge" title="Sl-Envy Studio">Studio 0.9.40</span>
+    <span class="badge" title="Sl-Envy Studio">Studio 0.9.41</span>
     <button class="ib" title="Search actions (Ctrl+K)" onclick={() => (searching = true)}>Search</button>
     <button class="ib" class:on={side === 'inspector'} aria-pressed={side === 'inspector'} title="Inspector (I)" onclick={() => showSide('inspector')}>Inspector</button>
     <button class="celine-toggle" class:on={side === 'celine'} onclick={() => showSide('celine')} aria-pressed={side === 'celine'}>
@@ -935,13 +956,15 @@
     </div>
   </header>
 
-  <div class="upper">
-    {#if page === 'Audio'}
+  <div class="upper" bind:this={upper} class:paired={!!panels.right && !!panels.left}>
+    {#each visiblePages as pane (pane)}
+    <div class="dock" class:right={panels.right === pane} data-page={pane}>
+    {#if pane === 'Audio' || (!project && pane !== 'Edit' && pane !== 'Media')}
     {#if project}
     <Audio {project} bind:selected {busy} onedit={change} onimport={() => addMedia(true)} onsong={addSong} onbeats={findBeats} onlyrics={generateTrackLyrics} />
     {:else}
-    <section class="pool glass enter" aria-label="Audio">
-      <div class="bar"><span>Audio</span></div>
+    <section class="pool glass enter" aria-label={pane}>
+      <div class="bar"><span>{pane}</span></div>
       <div class="welcome">
         <div class="starts">
           <button class="primary" onclick={fresh}>New project</button>
@@ -950,19 +973,19 @@
       </div>
     </section>
     {/if}
-    {:else if page === 'Lyrics' && project}
+    {:else if pane === 'Lyrics' && project}
     <Lyrics bind:this={lyricsPanel} {project} bind:playhead={() => playhead, seekTo} bind:selected bind:chosenLines bind:anchor={lyricAnchor} onedit={change} onaudition={audition}
       onprefs={() => (prefsOpen = true)} onapply={applyTranscript} />
-    {:else if page === 'Look' && project}
+    {:else if pane === 'Look' && project}
     <Look bind:this={lookPanel} {project} {selected} {playhead} onedit={change} onselect={(item) => (selected = item)} onimport={() => addMedia()}
       {gameplayMask} ongameplay={analyzeGameplay} oncancelgameplay={stopGameplay} />
-    {:else if page === 'Deliver' && project}
+    {:else if pane === 'Deliver' && project}
     <Deliver {project} onedit={async (edit) => { await change(edit); }} onsrt={() => srt(true)}
       hardware={prefs?.hardware_export ?? true} onhardware={setHardwareExport} />
     {:else}
-    {#if page === 'Media'}
-    <Library onimport={addPaths} />
-    {:else if page !== 'Edit' || !project || prefs?.show_media_pool !== false}
+    {#if pane === 'Media'}
+    <Library compact={!fullLibrary} onimport={addPaths} />
+    {:else if layout.placement.Edit || !project || prefs?.show_media_pool !== false}
     <section class="pool glass enter" aria-label="Media pool">
       <div class="bar"><span>Media</span><span class="poolbar">{project ? `${visibleMedia.length} items` : ''}{#if project}
         <button class="ib" aria-label="Filter media" class:on={mediaFilter !== 'all' || !!mediaQuery} popovertarget="media-filter">Filter</button>
@@ -1013,7 +1036,10 @@
     {/if}
     {/if}
 
-    {#if page !== 'Media'}
+    </div>
+    {/each}
+
+    {#if !fullLibrary}
     <section class="monitor glass" aria-label="Viewer">
       <div class="bar"><strong>{project ? `Timeline · ${project.name}` : 'Viewer'}</strong>
         <input class="mono tc" aria-label="Playhead timecode" title="Type a timecode and press Enter" spellcheck="false"
@@ -1059,19 +1085,8 @@
       bind:chosenLines bind:lyricAnchor onselectlyrics={(open) => { if (open) pick('Lyrics'); lyricsPanel?.revealSelection(); }} oncontext={timelineMenu} {tool} {snap} {snapBeats}
       videoHeight={prefs?.video_lane_height} audioHeight={prefs?.audio_lane_height}
       onedit={change} ondropfiles={(paths, at) => addPaths(paths, at)} />
-    <nav class="pages" aria-label="Pages">
-      <button class="ib workflow back" disabled={page === pages[0]} onclick={() => changePageBy(-1)}
-        title={pages[pages.indexOf(page) - 1]}><span aria-hidden="true">‹</span> Back</button>
-      <div class="seg" style:--i={pages.indexOf(page)} style:--n={pages.length}>
-      <span class="thumb-slide" aria-hidden="true"></span>
-      {#each pages as name}
-        <button class:on={page === name} aria-current={page === name ? 'step' : undefined}
-          onclick={() => pick(name)}>{name}</button>
-      {/each}
-      </div>
-      <button class="ib workflow next" disabled={page === pages.at(-1)} onclick={() => changePageBy(1)}
-        title={pages[pages.indexOf(page) + 1]}>Next <span aria-hidden="true">›</span></button>
-    </nav>
+    <PageTabs {page} {upper} {pick} order={layout.order} ondock={dock} onreset={resetLayout}
+      onorder={order => { layout.order = order; saveArrangement(); }} />
   </section>
 
   {#if videoChoice}<OpenVideo count={videoChoice.paths.length} hasProject={!!project} onchoose={chooseVideos} onclose={() => videoChoice = null} />{/if}
@@ -1104,7 +1119,8 @@
   .win .close { border-radius: 0 var(--radius) var(--radius) 0; }
   .win .close:hover { background: #c42b3c; }
   .win svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; }
-  .app { height: 100%; display: flex; flex-direction: column; gap: 8px; padding: 8px; }
+  .app { height: 100%; display: flex; flex-direction: column; gap: 5px; padding: 4px; }
+  .app.previewFull { padding: 0; }
   .top.light { background: #ededf0; color: #1d1d1f; border-color: rgba(0, 0, 0, .12); box-shadow: 0 1px 0 rgba(255, 255, 255, .9) inset, 0 8px 22px rgba(0, 0, 0, .55); }
   .top.light :global(.ib) { color: #3a3a3c; }
   .top.light :global(.ib:hover:not(:disabled)), .top.light :global(.ib.on) { background: rgba(0, 0, 0, .07); color: #000; box-shadow: none; }
@@ -1124,11 +1140,22 @@
   .badge { margin-right: 6px; padding: 2px 8px; border-radius: 6px; background: #26262b; color: var(--muted); font-size: 11px; }
   .celine-toggle { height: 28px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--wine); background: transparent; color: #f2d6e0; font-weight: 600; display: flex; align-items: center; gap: 6px; }
   .celine-toggle.on { background: var(--wine-deep); }
-  .celine-toggle span { animation: orbPulse 2.6s ease-in-out infinite; }
+  .celine-toggle.on span { animation: orbPulse .5s ease-out; }
   @keyframes orbPulse { 50% { box-shadow: 0 0 0 4px rgba(233, 162, 187, .18); } }
   .celine-toggle span { width: 8px; height: 8px; border-radius: 50%; background: var(--rose); }
 
-  .upper { height: 60%; min-height: 300px; display: flex; gap: 8px; }
+  .upper { height: 60%; min-height: 300px; display: flex; gap: 5px; }
+  .dock { display: contents; }
+  .dock.right > :global(*) { order: 2; }
+  .upper.paired .dock > :global(.glass) { max-width: min(460px, 37%); }
+  .dock > :global(.library) { min-width: 0; }
+  .dock > :global(.library.compact) { flex: none; width: 420px; }
+  .upper.paired .monitor { min-width: 0; }
+  .dock > :global(.library.compact) { max-width: 37%; }
+  .upper:not(.paired) > :global(aside.glass) { max-width: 37%; }
+  .upper > .dock > :global(.glass:not(.library)) { max-width: 37%; }
+  .monitor { container-type: inline-size; }
+  @container (max-width: 345px) { .transport .mode { display: none; } .transport { justify-content: flex-end; padding-right: 6px; gap: 0; } }
   .app.focus .top, .app.focus .lower, .app.focus .upper > :global(:not(.monitor)) { display: none; }
   .app.focus .upper { height: 100%; }
   .app.previewFull .monitor > .bar { display: none; }
@@ -1164,9 +1191,9 @@
 
   .monitor { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .transport { position: relative; height: 52px; flex: none; display: flex; align-items: center; justify-content: center; gap: 6px; border-top: 1px solid var(--hair); }
-  .transport .ib { width: 36px; height: 32px; padding: 0; font-size: 14px; color: var(--soft); }
+  .transport button.ib { width: 36px; height: 32px; padding: 0; font-size: 14px; color: var(--soft); }
   .transport .preview-audio { position: absolute; left: 12px; display: flex; align-items: center; gap: 2px; }
-  .transport .preview-mute { width: auto; padding: 0 6px; font-size: 12px; }
+  .transport button.preview-mute { width: auto; padding: 0 6px; font-size: 12px; }
   .play { width: 48px; height: 34px; border: 0; border-radius: 6px; background: var(--wine); color: #fff; font-size: 14px; }
   .play:hover:not(:disabled) { background: #82304a; }
   .play.live { background: #8a3450; }
@@ -1176,23 +1203,5 @@
   .tools { height: 38px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 10px; border-bottom: 1px solid var(--hair); }
   .tools .ib { color: var(--soft); }
   .beats { margin-left: auto; color: var(--muted); }
-  /* A segmented control with a thumb that springs between pages. */
-  .pages { --page-width: 96px; position: relative; height: 48px; flex: none; display: flex; align-items: center; justify-content: center; background: var(--panel-2); border-top: 1px solid var(--line); }
-  .seg { position: relative; display: grid; grid-template-columns: repeat(var(--n), var(--page-width)); padding: 2px; border-radius: 8px; background: rgba(118, 118, 128, .24); }
-  .thumb-slide { position: absolute; top: 2px; bottom: 2px; left: 2px; width: var(--page-width); border-radius: 6px; background: #636366;
-    box-shadow: 0 3px 8px rgba(0, 0, 0, .25), 0 0 0 .5px rgba(0, 0, 0, .1); transform: translateX(calc(var(--i) * var(--page-width))); transition: transform .42s cubic-bezier(.34, 1.36, .64, 1); }
-  .seg button { position: relative; height: 28px; border: 0; border-radius: 6px; background: transparent; color: #c7c7cc; font-weight: 500; }
-  .seg button.on { color: #fff; font-weight: 600; }
-  .seg button:active:not(:disabled) { transform: none; }
-  .seg button:hover { color: #fff; }
-  .workflow { position: absolute; }
-  .workflow.back { left: 12px; }
-  .workflow.next { right: 12px; }
-  .workflow span { font-size: 15px; }
-  @media (max-width: 900px) {
-    .pages { position: static; --page-width: clamp(56px, 9vw, 96px); gap: 8px; }
-    .workflow { position: static; padding-inline: 6px; }
-  }
-
   .notice { animation: enter .3s ease both; position: fixed; left: 50%; bottom: 60px; transform: translateX(-50%); max-width: 520px; padding: 10px 14px; border-radius: 6px; background: #232227; border: 1px solid rgba(255, 255, 255, .12); box-shadow: 0 8px 30px rgba(0, 0, 0, .4); }
 </style>

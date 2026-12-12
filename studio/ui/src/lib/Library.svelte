@@ -7,7 +7,7 @@
   import { lengthFilters, matchesLength, type LengthFilter } from './clipLength';
   import { shortTime } from './time';
 
-  let { onimport }: { onimport: (paths: string[]) => Promise<void> } = $props();
+  let { onimport, compact = false }: { compact?: boolean; onimport: (paths: string[]) => Promise<void> } = $props();
   let where = $state<Places | null>(null);
   let folder = $state<string | null>(null);
   let clips = $state<LibraryClip[]>([]);
@@ -99,7 +99,7 @@
   }
 </script>
 
-<section class="library glass enter" aria-label="Clip library">
+<section class="library glass enter" class:compact aria-label="Clip library">
   <nav class="side" aria-label="Places">
     <p class="head">Library</p>
     {#if where?.medal}
@@ -224,4 +224,11 @@
   .duration { position: absolute; right: 5px; bottom: 4px; padding: 1px 4px; border-radius: 3px; background: rgba(0, 0, 0, .72); color: var(--text); font-size: 10px; }
   .name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .meta { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .library.compact { flex-direction: column; }
+  .compact .side { width: 100%; max-height: 28%; border-right: 0; border-bottom: 1px solid var(--hair); }
+  .compact .main { min-height: 0; overflow-y: auto; }
+  .compact .search { width: 100%; }
+  .compact .preview { gap: 8px; padding: 8px; }
+  .compact .screen { height: 100px; max-width: 48%; }
+  .compact .grid { min-height: 130px; grid-template-columns: repeat(auto-fill, minmax(135px, 1fr)); }
 </style>

@@ -208,7 +208,7 @@
 </script>
 
 <section class="lyrics glass enter" aria-label="Lyrics">
-  <div class="bar"><span>Lyrics</span><span>{project.lyrics.length} lines</span></div>
+  <div class="bar"><span>Lyrics</span><span>{project.lyrics.length} {project.lyrics.length === 1 ? 'line' : 'lines'}</span></div>
   <details class="transcribe" bind:this={whisperPanel}>
     <summary>Generate with Whisper</summary>
     <div class="actions">
@@ -365,6 +365,8 @@
   .transcribe summary { cursor: pointer; color: var(--soft); padding: 4px 0; }
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .actions label { display: inline-flex; align-items: center; gap: 4px; color: var(--soft); }
+  .editor-actions { column-gap: 3px; }
+  .editor-actions button { padding-inline: 5px; }
   .actions select { max-width: 190px; }
   .editor-actions { padding: 6px 12px; }
   .draft { margin: 4px 0; padding: 4px 8px; list-style: none; max-height: 86px; overflow: auto; }
