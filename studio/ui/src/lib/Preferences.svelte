@@ -153,7 +153,7 @@
       </label>
       <label>Language <input value={view.prefs.language}
         onchange={(event) => save('language', event.currentTarget.value)} placeholder="auto, en, ja…" /></label>
-      <div class="field">Caption style
+      <div class="field" role="group" aria-label="Caption style">Caption style
         <div class="seg">
           {#each modes as [id, name, hint] (id)}
             <button class:on={view.prefs.caption_mode === id} aria-pressed={view.prefs.caption_mode === id}

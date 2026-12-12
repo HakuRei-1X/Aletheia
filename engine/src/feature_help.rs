@@ -190,6 +190,9 @@ pub const FEATURES: &[Feature] = &[
 #[serde(rename_all = "snake_case")]
 pub enum Area {
     Workspace,
+    Header,
+    Composer,
+    Pages,
     Timeline,
     Viewer,
     Inspector,
@@ -263,18 +266,18 @@ impl Feature {
             Run(C::ImportMedia) => Spotlight::new(File, None, "Import media…"),
             Run(C::ImportAudio) => workspace(Audio, "Import audio…"),
             Run(C::AddSong) => workspace(Audio, "Add main song…"),
-            Run(C::ImportImages) => look("Overlays & key", None, "Image overlays"),
+            Run(C::ImportImages) => look("Overlays & key", Some("Image overlays"), "Add image…"),
             Run(C::ImportLyrics) => Spotlight::new(File, None, "Import lyrics (.srt)…"),
             Run(C::ExportSrt) => Spotlight::new(File, None, "Save lyrics (.srt)…"),
             Run(C::Autosaves) => Spotlight::new(File, None, "Autosaves"),
             Run(C::Medal) => Spotlight::new(Area::Media, Some(Page::Media), "Medal"),
-            Run(C::Undo) => Spotlight::new(ActionSearch, None, "Undo edit"),
-            Run(C::Redo) => Spotlight::new(ActionSearch, None, "Redo edit"),
+            Run(C::Undo) => Spotlight::new(Header, None, "Undo"),
+            Run(C::Redo) => Spotlight::new(Header, None, "Redo"),
             Run(C::Split) => Spotlight::new(ActionSearch, None, "Split at playhead"),
             Run(C::SelectAllLyrics) => workspace(Lyrics, "Select visible"),
             Run(C::Preferences) => Spotlight::new(Preferences, None, "Preferences"),
-            Run(C::SearchActions) => Spotlight::new(ActionSearch, None, "Search"),
-            Run(C::ToggleInspector) => Spotlight::new(Inspector, Some(Edit), "Inspector"),
+            Run(C::SearchActions) => Spotlight::new(ActionSearch, None, "Search actions"),
+            Run(C::ToggleInspector) => Spotlight::new(Header, Some(Edit), "Inspector"),
             Run(C::ToggleMediaPool) => preferences("Interface", "Show media pool on the Edit page"),
             Run(C::FocusViewer) => Spotlight::new(ActionSearch, None, "Focus viewer"),
             Run(C::Fullscreen) => Spotlight::new(ActionSearch, None, "Fullscreen"),
@@ -286,7 +289,7 @@ impl Feature {
             Run(C::GoEnd) => Spotlight::new(ActionSearch, None, "Go to end"),
             Run(C::Back1) => Spotlight::new(Viewer, Some(Edit), "Back one second"),
             Run(C::Forward1) => Spotlight::new(Viewer, Some(Edit), "Forward one second"),
-            Run(C::PrevFrame | C::NextFrame) => Spotlight::new(Viewer, Some(Edit), "Timecode"),
+            Run(C::PrevFrame | C::NextFrame) => Spotlight::new(Viewer, Some(Edit), "Playhead timecode"),
             Run(C::Page(panel)) => {
                 let (page, label) = match panel {
                     Panel::Media => (Page::Media, "Media"),
@@ -296,7 +299,7 @@ impl Feature {
                     Panel::Export => (Deliver, "Deliver"),
                     _ => (Look, "Look"),
                 };
-                workspace(page, label)
+                Spotlight::new(Pages, Some(page), label)
             }
             Run(C::Deliver | C::ExportNow) => workspace(Deliver, "Add to render queue…"),
             Run(C::FitTimeline) => Spotlight::new(ActionSearch, Some(Edit), "Fit timeline"),
@@ -305,7 +308,7 @@ impl Feature {
             Run(C::Tracks) => Spotlight::new(Tools, Some(Edit), "Track settings"),
             Run(C::JoinClip) => Spotlight::new(Tools, Some(Edit), "Join with the next clip"),
             Run(C::CloseGaps) | Ask("close gaps") => Spotlight::new(Tools, Some(Edit), "Close gaps"),
-            Run(C::AddCinemaBars) => look("Overlays & key", None, "Cinematic bars"),
+            Run(C::AddCinemaBars) => Spotlight::new(Tools, Some(Edit), "Add cinematic bars"),
             Run(C::Track(track)) => Spotlight::new(Tools, Some(Edit), match track {
                 0 => "Show video",
                 1 => "Mute video",
@@ -326,10 +329,13 @@ impl Feature {
             Open(I::Edit, "Beats") if self.name == "Beat-synced cuts" =>
                 Spotlight::new(Tools, Some(Edit), "Cut on every beat"),
             Open(I::Edit, "Beats") => workspace(Audio, "Detect beats"),
+            Open(I::Edit, "Timeline Viewer") if self.name == "Reset caption position" =>
+                Spotlight::new(ActionSearch, Some(Edit), "Reset caption position"),
             Open(I::Edit, "Timeline Viewer") => Spotlight::new(Viewer, Some(Edit), match self.name {
                 "Preview volume" => "Preview settings",
                 _ => "Playhead timecode",
             }),
+            Open(I::Edit, "Fade") => Spotlight::new(Inspector, Some(Edit), "Fade in"),
             Open(I::Edit, control) => Spotlight::new(Inspector, Some(Edit), control),
             Open(I::Audio, _) if self.name == "Track volume" => workspace(Audio, "Volume"),
             Open(I::Audio, control) => workspace(Audio, control),
@@ -338,12 +344,13 @@ impl Feature {
             Open(I::Lyrics, "Correct lyric timing") => workspace(Lyrics, "Shift (s)").section("Timing & looks"),
             Open(I::Lyrics, "Shading & foreground") => look("Text", Some("Shading & foreground"), "Shading & foreground"),
             Open(I::Style, "Presets") => look("Text", None, "Caption presets"),
-            Open(I::Style, "Font size") => look("Text", Some("Typography"), "Size"),
+            Open(I::Style, "Font size") => look("Text", Some("Typography"), "Font size"),
             Open(I::Style, "Position & fade") => look("Text", Some("Layout & position"), "Layout & position"),
             Open(I::Style, "Background") => look("Text", Some("Background"), "Background"),
             Open(I::Style, "Outline width") => look("Text", Some("Shading & foreground"), "Outline"),
             Open(I::Style, "Shadow size") => look("Text", Some("Shading & foreground"), "Shadow"),
-            Open(I::Style, "Timed lyrics" | "Customize this line") => look("Text", None, "Timed lyrics"),
+            Open(I::Style, "Timed lyrics") => look("Text", None, "Timed lyrics"),
+            Open(I::Style, "Customize this line") => look("Text", Some("Timed lyrics"), "Customize this line"),
             Open(I::Style, "Text effects") => look("Text", Some("Text effects"), "Text effects"),
             Open(I::Animate, _) => look("Text", Some("Animation"), "Animation"),
             Open(I::VideoFx, "Looks") => look("Picture", Some("Grade"), "Picture looks"),
@@ -354,6 +361,8 @@ impl Feature {
             Open(I::VideoFx, "Timed adjustments") => look("Picture", Some("Timed effects"), "Adjustment layers"),
             Open(I::VideoFx, "Impacts") => look("Picture", Some("Timed effects"), "Impacts"),
             Open(I::VideoFx, "Motion blur") => look("Picture", Some("Motion blur"), "Motion blur"),
+            Open(I::VideoFx, "Chroma Key") if self.name == "Gameplay mask" =>
+                look("Overlays & key", Some("Chroma key & matte"), "Gameplay mask"),
             Open(I::VideoFx, "Chroma Key") => look("Overlays & key", None, "Chroma key & matte"),
             Open(I::VideoFx, "Neon edges") => look("Picture", Some("Neon edges"), "Neon edges"),
             Open(I::Image, "Image keyframes") => look("Overlays & key", None, "Image overlays"),
@@ -361,9 +370,10 @@ impl Feature {
             Open(I::Export, _) => workspace(Deliver, match self.name {
                 "Export video" => "Add to render queue…",
                 "Render queue" => "Render queue",
+                "Export presets" => "Output sizes",
                 _ => "Output",
             }),
-            Prefs("AI assistant", _) => Spotlight::new(AiSettings, None, "Céline settings"),
+            Prefs("AI assistant", _) => Spotlight::new(AiSettings, None, "Model"),
             Prefs("Saving & export", "Encoder") =>
                 preferences("Saving & export", "Use hardware encoding when available"),
             Prefs("Playback", "Preview audio") =>
@@ -373,14 +383,14 @@ impl Feature {
             Prefs("Lyrics", control) => preferences("Captions (Whisper)", control),
             Prefs(section, control) => preferences(section, control),
             Ask("delete clip") => Spotlight::new(Timeline, Some(Edit), "Delete"),
-            Ask("vertical") => workspace(Deliver, "Output"),
+            Ask("vertical") => workspace(Deliver, "Portrait 9:16"),
             Open(panel, control) => match panel {
                 I::Lyrics => workspace(Lyrics, control),
                 I::Style => look("Text", None, control),
                 I::VideoFx => look("Picture", None, control),
                 _ => return None,
             },
-            Ask(_) => return None,
+            Ask(_) => Spotlight::new(Composer, None, "Ask Céline"),
         };
         Some(spot)
     }
@@ -396,7 +406,10 @@ impl Feature {
             "Correct lyric timing" => "Open Timing & looks in Lyrics to shift or stretch selected lines or align their active start to the playhead.",
             "Jump to timecode" => "Type a time in the viewer timecode and press Enter. You can also ask me to go to a time.",
             "Preview volume" => "Open Preview settings beside Sound to adjust preview volume or scale.",
-            "Reset caption position" => "Select Text on the Look page and use Layout & position to adjust caption placement.",
+            "Reset caption position" => "Choose Reset caption position in action search to restore the placement of all captions. For one caption, right-click it in the viewer.",
+            "Autosaves" => "Choose Autosaves in File to reopen, rename or remove a recovery draft.",
+            "Add main song" => "In Audio, choose Add main song or Replace main song if one is already set.",
+            "Track volume" => "Select a track in Audio to adjust its volume. The main song has its own Song volume control.",
             "Preview audio" => "The Preview audio setting applies when Studio starts. Use the speaker button to change it during the current session.",
             "Keyboard shortcuts" => "Press ? to open the keyboard reference.",
             "Generate captions" => "Open Generate with Whisper on the Lyrics page. Select your audio source, transcribe, then review and apply the result.",
@@ -464,6 +477,8 @@ mod tests {
         assert_eq!(FEATURES.len(), 119);
         for feature in FEATURES {
             assert_eq!(find(&format!("How do I use {}?", feature.name)).unwrap().name, feature.name);
+            assert_eq!(find(&format!("Show me where {} is", feature.name)).unwrap().name, feature.name);
+            assert!(feature.studio_spotlight().is_some(), "No control for {}", feature.name);
         }
     }
 
@@ -474,7 +489,7 @@ mod tests {
             ("Show me where to follow playhead", "Follow playhead", Some(Page::Edit), None, None, "Follow"),
             ("Show me where to select all lyrics", "Select all lyrics", Some(Page::Lyrics), None, None, "Select visible"),
             ("Show me where the green screen keyer is", "Chroma key", Some(Page::Look), Some("Overlays & key"), None, "Chroma key & matte"),
-            ("Show me where the gameplay mask is", "Gameplay mask", Some(Page::Look), Some("Overlays & key"), None, "Chroma key & matte"),
+            ("Show me where the gameplay mask is", "Gameplay mask", Some(Page::Look), Some("Overlays & key"), Some("Chroma key & matte"), "Gameplay mask"),
             ("Where can I find the glow edges?", "Neon edges", Some(Page::Look), Some("Picture"), Some("Neon edges"), "Neon edges"),
             ("How do I find the render queue?", "Render queue", Some(Page::Deliver), None, None, "Render queue"),
             ("Show me where to change the arrow-key step", "Arrow-key step", None, Some("Playback"), None, "Arrow-key step"),

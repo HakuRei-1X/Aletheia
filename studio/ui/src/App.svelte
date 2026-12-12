@@ -736,6 +736,27 @@
 
   async function showControl(target: CelineSpotlight) {
     if (target.page) pick(target.page);
+    let controlName = target.control;
+    if (target.page === 'Audio') {
+      if (controlName === 'Add main song…' && project?.mixer.song) controlName = 'Replace main song…';
+      if (controlName === 'Volume' && selected?.kind !== 'audio') {
+        if (project?.mixer.song) controlName = 'Song volume';
+        else if (project?.mixer.tracks.length) selected = { kind: 'audio', index: project.mixer.tracks[0].index };
+        else controlName = 'Import audio…';
+      }
+    }
+    if (controlName === 'Play' && playing) controlName = 'Pause';
+    if (target.page === 'Look' && controlName === 'Customize this line' && selected?.kind !== 'lyric') {
+      const lines = project?.lyrics ?? [];
+      const cue = lines.find(line => line.start <= playhead && playhead < line.end) ?? lines[0];
+      if (cue?.id) selected = cue.id;
+      else controlName = 'Timed lyrics';
+    }
+    if (target.area === 'composer') {
+      if (celineOut) { await emitAll('celine-show-composer'); return; }
+      side = 'celine';
+    }
+    if (target.area === 'header' && controlName === 'Inspector') side = 'inspector';
     if (target.area === 'preferences') prefsOpen = true;
     else if (target.area === 'help') shortcutHelp = true;
     else if (target.area === 'action_search') searching = true;
@@ -748,12 +769,13 @@
     } else if (target.area === 'inspector') {
       side = 'inspector';
       if (project?.clips[0]?.id && (!selected || (selected.kind !== 'clip' &&
-          ['Timeline start', 'Source in', 'Speed', 'Fade'].includes(target.control)))) selected = project.clips[0].id;
+          ['Timeline start', 'Source in', 'Speed', 'Fade in'].includes(target.control)))) selected = project.clips[0].id;
     }
     focusView = false;
     await tick();
 
     const area: Record<CelineSpotlight['area'], string> = {
+      header: 'header.top', pages: 'nav.pages', composer: 'aside[aria-label="Céline"]',
       workspace: target.page ? `section[aria-label="${target.page}"]` : 'nav.pages',
       timeline: '.lower', viewer: '.monitor', inspector: 'aside[aria-label="Inspector"]',
       preferences: '[role="dialog"][aria-label="Preferences"]', ai_settings: 'aside[aria-label="Céline"]',
@@ -766,16 +788,23 @@
       root.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')?.click();
       await tick();
     }
-    for (const label of [target.section, target.group]) {
+    // Preference sections are static headings. Only navigate via details
+    // and page switches, never activate an editing action to reveal a tool.
+    for (const label of target.area === 'preferences' ? [] : [target.section, target.group]) {
       if (!label) continue;
-      const group = await waitForStudioControl(root, label, 'button, summary');
+      const group = await waitForStudioControl(root, label, 'summary, .sections button, [aria-label="Picture settings"] button');
       if (group instanceof HTMLElement && group.tagName === 'SUMMARY') {
         const details = group.parentElement;
         if (details instanceof HTMLDetailsElement) details.open = true;
       } else if (group?.getAttribute('aria-pressed') === 'false') group.click();
       await tick();
     }
-    const control = await waitForStudioControl(root, target.control);
+    const selector = target.area === 'timeline' && controlName === 'Timeline' ? 'canvas' : undefined;
+    const control = await waitForStudioControl(root, controlName, selector);
+    if (control?.tagName === 'SUMMARY' && control.parentElement instanceof HTMLDetailsElement) {
+      control.parentElement.open = true;
+      await tick();
+    }
     const fallback = pane ?? (target.page ? findStudioControl(document, target.page, 'nav.pages button') : undefined);
     if (control ?? fallback) highlightStudioControl((control ?? fallback)!);
     else say(`Open ${target.control} when its project content is available.`);
@@ -866,7 +895,7 @@
     <button class="ib" aria-label="Redo" title="Redo (Ctrl+Y)" onclick={() => change({ op: 'redo' })} disabled={!current?.can_redo}>↷</button>
     <span class="status" data-tauri-drag-region>{current?.status ?? ''}</span>
     <div class="title" data-tauri-drag-region>{project?.name ?? 'Sl-Envy Studio'}</div>
-    <span class="badge" title="Sl-Envy Studio">Studio 0.9.35</span>
+    <span class="badge" title="Sl-Envy Studio">Studio 0.9.36</span>
     <button class="ib" title="Search actions (Ctrl+K)" onclick={() => (searching = true)}>Search</button>
     <button class="ib" class:on={side === 'inspector'} aria-pressed={side === 'inspector'} title="Inspector (I)" onclick={() => showSide('inspector')}>Inspector</button>
     <button class="celine-toggle" class:on={side === 'celine'} onclick={() => showSide('celine')} aria-pressed={side === 'celine'}>

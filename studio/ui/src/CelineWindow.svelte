@@ -1,6 +1,7 @@
 <script lang="ts">
   // The editor owns the conversation. This window displays its state and
   // sends chat actions back while it is open.
+  import { highlightStudioControl, waitForStudioControl } from './lib/spotlight';
   import { onMount } from 'svelte';
   import Celine from './lib/Celine.svelte';
   import { openPoppedConversation } from './lib/celineConversation';
@@ -18,13 +19,22 @@
     let live = true;
     const disconnect = conversation.connect();
     const settings = listenAll<Prefs>('studio-preferences', (next) => (prefs = next));
-    const showSettings = listenAll('celine-show-ai-settings', () => settingsRequest++);
+    const show = async (title: string) => {
+      const control = await waitForStudioControl(document, title);
+      if (live && control) highlightStudioControl(control);
+    };
+    const showSettings = listenAll('celine-show-ai-settings', () => {
+      settingsRequest++;
+      void show('Model');
+    });
+    const showComposer = listenAll('celine-show-composer', () => void show('Ask Céline'));
     void preferences().then((saved) => { if (live && !prefs) prefs = saved.prefs; }).catch(() => {});
     void settings.then(() => emitAll('celine-hello')).catch(() => {});
     return () => {
       live = false;
       disconnect();
       void settings.then((stop) => stop()).catch(() => {});
+      void showComposer.then(stop => stop()).catch(() => {});
       void showSettings.then((stop) => stop()).catch(() => {});
     };
   });

@@ -140,7 +140,7 @@
           onkeydown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
       </label>
     </div>
-    <div class="format">
+    <div class="format" role="group" aria-label="Output sizes">
       {#each outputSizes as size (size.id)}
         {@const active = size.width === project.width && size.height === project.height}
         <button class="ghost" class:on={active} aria-pressed={active} onclick={() => changeOutput({ op: 'output', size: size.id })}>{size.name}</button>

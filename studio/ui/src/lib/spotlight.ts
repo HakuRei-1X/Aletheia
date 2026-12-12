@@ -1,19 +1,33 @@
 /** Finds a visible Studio control by its native accessible label or text. */
 const compact = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-const choices = 'button, summary, label, h2, h3, h4, [aria-label]';
+const choices = 'button, summary, label, h2, h3, h4, strong, [aria-label]';
 
+// Keyboard hints, numeric readouts and option lists are not part of the name.
+// Preserve text after a leading checkbox and the separate palette action name.
 function names(element: HTMLElement) {
-  const text = element.matches('label') ? element.querySelector('span')?.textContent ?? element.firstChild?.textContent : element.textContent;
-  return [element.getAttribute('aria-label'), element.title, text].flatMap((value) => value ? [compact(value)] : []);
+  const ownText = Array.from(element.childNodes)
+    .filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join(' ');
+  const label = element.querySelector(':scope > .name, :scope > span:not(.val, .check, .num, .detail)')?.textContent;
+  return [element.getAttribute('aria-label'), ownText, label, element.title, element.textContent]
+    .flatMap(value => value ? [compact(value)] : []);
 }
 
 export function findStudioControl(root: ParentNode, title: string, selector = choices): HTMLElement | undefined {
   const query = compact(title);
   if (!query) return undefined;
-  const elements = Array.from(root.querySelectorAll<HTMLElement>(selector))
-    .filter((element) => element.getClientRects().length > 0);
-  return elements.find((element) => names(element).includes(query))
-    ?? elements.find((element) => names(element).some((name) => name.startsWith(`${query} `)));
+  let exact: HTMLElement | undefined;
+  let prefix: HTMLElement | undefined;
+  for (const el of root.querySelectorAll<HTMLElement>(selector)) {
+    if (!el.getClientRects().length) continue;
+    const labels = names(el);
+    if (labels.includes(query)) {
+      if (el.matches('label, button, summary, input, select, canvas')) return el;
+      exact ??= el;
+    } else if (!prefix && labels.some(name => name.startsWith(query + ' '))) {
+      prefix = el;
+    }
+  }
+  return exact ?? prefix;
 }
 
 export function waitForStudioControl(root: ParentNode, title: string, selector?: string): Promise<HTMLElement | undefined> {
