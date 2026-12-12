@@ -27,7 +27,9 @@ export type Handle = 'left' | 'body' | 'right';
 export interface Update { project: ProjectView; session_id: number; revision: number; can_undo: boolean; can_redo: boolean; status: string }
 export type TimelineAction = { kind: 'cut'; at: number } | { kind: 'duplicate' | 'raise' | 'lower' | 'mute' | 'detach' | 'join' };
 export const copyClip = (index: number, sessionId: number) => invoke<void>('copy_clip', { index, sessionId });
+export const filmstrip = (path: string) => invoke<ArrayBuffer>('filmstrip', { path });
 export type Edit =
+  | { op: 'fade'; item: ItemId; incoming: boolean; seconds: number }
   | { op: 'timeline'; item: ItemId; action: TimelineAction }
   | { op: 'paste'; at: number }
   | { op: 'closegap'; at: number; include_layers: boolean }
@@ -60,6 +62,7 @@ export interface Mixer {
 export interface ProjectView {
   name: string; path: string; duration: number; full_duration: number; fps: number; width: number; height: number;
   media: MediaItem[]; clips: Item[]; lyrics: LyricItem[]; audio: Item[]; images: Item[]; effects: Item[]; beats: number[];
+  clip_sources?: WaveRef[]; clip_fades?: [number, number][]; audio_fades?: [number, number][];
   clip_order?: number[]; clip_mutes?: boolean[]; audio_mutes?: boolean[]; video_gaps?: [number, number][];
   text_looks?: string[];
   fast_spatial?: boolean;

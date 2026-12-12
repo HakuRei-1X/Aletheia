@@ -19,8 +19,7 @@ mod view;
 use edit::{update, DragRequest, DragResult, Edit, Session, Update};
 use frames::Frames;
 use player::{Player, Started};
-use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, Mutex}};
-use sl_envy_engine::waveform::Wave;
+use std::{path::{Path, PathBuf}, sync::{Arc, Mutex}};
 use tauri::{http, Manager, State};
 
 // Studio's general and AI settings update different keys in the same file.
@@ -30,8 +29,6 @@ struct App {
     session: Mutex<Option<Session>>,
     frames: Arc<Frames>,
     player: Player,
-    /// Decoded waveforms by source file; None when a file has no sound.
-    waves: Mutex<HashMap<PathBuf, Option<Arc<Wave>>>>,
     drafts: Mutex<drafts::Drafts>,
     deliver: deliver::Deliver,
     stream: stream::Stream,
@@ -370,17 +367,9 @@ async fn waveform(app: State<'_, App>, path: String) -> Result<Option<serde_json
         Ok(p.clips.iter().map(|c| &c.path).chain(p.audio_tracks.iter().map(|t| &t.path)).chain(p.song.iter()).any(|x| *x == path))
     })?;
     if !known { return Err("That file is not part of this project.".into()); }
-    let cached = app.waves.lock().unwrap().get(&path).cloned();
-    let wave = match cached {
-        Some(wave) => wave,
-        None => {
-            let source = path.clone();
-            let wave = tauri::async_runtime::spawn_blocking(move || sl_envy_engine::waveform::decode(&source))
-                .await.map_err(|e| e.to_string())?.map(Arc::new);
-            app.waves.lock().unwrap().insert(path, wave.clone());
-            wave
-        }
-    };
+    // Studio's timeline owns the bounded, session-scoped source cache.
+    let wave = tauri::async_runtime::spawn_blocking(move || sl_envy_engine::waveform::decode(&path))
+        .await.map_err(|e| e.to_string())?;
     Ok(wave.map(|w| serde_json::json!({ "peaks": w.peaks, "pps": w.pps })))
 }
 
@@ -729,7 +718,6 @@ fn main() {
                 session: Mutex::default(),
                 frames,
                 player: Player::start(handle),
-                waves: Mutex::default(),
                 drafts: Mutex::new(drafts::Drafts::default()),
                 deliver: deliver::Deliver::default(),
                 captions: speech::Job::default(),

@@ -1,10 +1,12 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
-  import { inTauri, drag as dragTo, waveform, type Edit, type Handle, type Item, type ItemId, type ProjectView, type Wave } from './api';
+  import { onDestroy, untrack } from 'svelte';
+  import { SourceQueue, decodeStrip, dragFade, fadeHandles, hitFade, paintFades, paintStrip, sourceStart, type Fades } from './timelineMedia';
+  import { inTauri, filmstrip, drag as dragTo, waveform, type Edit, type Handle, type Item, type ItemId, type ProjectView } from './api';
   import { shortTime, timecode } from './time';
 
   let {
     project,
+    sessionId,
     playhead = $bindable(0),
     selected = $bindable(null),
     scrubbing = $bindable(false),
@@ -18,6 +20,7 @@
     oncontext,
   }: {
     project: ProjectView | null;
+    sessionId: number;
     playhead: number;
     selected: ItemId | null;
     scrubbing?: boolean;
@@ -88,30 +91,31 @@
     return last ? last.top + last.height : 0;
   });
 
-  // Waveform peaks by source path, fetched once per file.
-  // Raw state: peaks are read in tight loops and must not go through proxies.
-  let waves = $state.raw<Record<string, Wave | null>>({});
+  let mediaRevision = $state(0);
+  const repaint = () => { mediaRevision++; };
+  const strips = new SourceQueue(48, async path => decodeStrip(await filmstrip(path)), repaint);
+  const waves = new SourceQueue(128, waveform, repaint);
   $effect(() => {
-    if (!project) return;
-    const paths = new Set([...project.clips, ...project.audio].flatMap((i) => (i.wave ? [i.wave.path] : [])));
-    untrack(() => {
-      for (const path of paths) {
-        if (path in waves) continue;
-        waves = { ...waves, [path]: null };
-        waveform(path).then((wave) => (waves = { ...waves, [path]: wave })).catch(() => {});
-      }
+    const visible = (item: Item) => item.end >= scroll && item.start <= scroll + width / pps;
+    const clips = project?.clips.filter(visible) ?? [];
+    const video = clips.flatMap(item => {
+      const ref = item.id && project?.clip_sources?.[item.id.index];
+      return ref && (item.end - item.start) * pps >= 12 ? [ref.path] : [];
     });
+    const audio = [...clips, ...(project?.audio.filter(visible) ?? [])].flatMap(i => i.wave ? [i.wave.path] : []);
+    strips.update(sessionId, video);
+    waves.update(sessionId, audio);
   });
+  onDestroy(() => { strips.update(-1, []); waves.update(-1, []); });
 
   /// Draws an item's waveform inside its box, like the current editor:
   /// one bar per pixel column, the loudest peak in that column.
   function paintWave(g: CanvasRenderingContext2D, item: Item, start: number, end: number, x0: number, x1: number, top: number, h: number, color: string) {
     const ref = item.wave;
-    const wave = ref ? waves[ref.path] : null;
+    const wave = ref ? waves.get(ref.path) : null;
     if (!ref || !wave || end <= start) return;
     // A left trim moves the source window with the edge; a move keeps it.
-    const resized = Math.abs((end - start) - (item.end - item.start)) > 1e-6;
-    const from = resized ? Math.max(0, ref.from + (start - item.start) * ref.rate) : ref.from;
+    const from = sourceStart(ref, item, start, end);
     const mid = top + h / 2;
     const span = h * 0.46;
     g.fillStyle = color;
@@ -169,7 +173,7 @@
     g.clearRect(0, 0, width, height);
     if (!project) return;
     // The playhead is a separate layer, so playback doesn't repaint the lanes.
-    void scroll; void pps; void override; void selected; void waves;
+    void scroll; void pps; void override; void selected; void mediaRevision;
 
     // The timeline's own floor, then each lane in its colour.
     g.fillStyle = '#121215';
@@ -221,32 +225,41 @@
         g.globalAlpha = placed.item.id || placed.item.color ? 1 : 0.75;
         g.fill();
         g.globalAlpha = 1;
-        if (placed.item.wave) {
-          const moving = override && same(override.id, placed.item.id) ? override : null;
-          const start = moving ? moving.start : placed.item.start;
-          const end = moving ? moving.end : placed.item.end;
-          const music = lane.id === 'A1';
-          const waveTop = music ? top + 2 : top + h * 0.45;
-          g.save();
-          g.beginPath();
-          g.rect(x0 + 1, top, w, h);
-          g.clip();
-          paintWave(g, placed.item, start, end, x0, x1, waveTop, music ? h - 4 : h * 0.55, music ? 'rgba(143,214,172,.42)' : 'rgba(234,242,250,.32)');
-          g.restore();
+        const item = placed.item;
+        const bounds = { x0, x1, top, h };
+        const moving = override && same(override.id, item.id) ? override : null;
+        const start = moving ? moving.start : item.start;
+        const end = moving ? moving.end : item.end;
+        const source = item.id?.kind === 'clip' && project.clip_sources?.[item.id.index];
+        const strip = source && strips.get(source.path);
+        const selectedItem = same(selected, item.id);
+        // Use a separate path so waveform and fade drawing cannot change the selection outline.
+        const outline = new Path2D();
+        outline.roundRect(x0 + 1, top, w, h, Math.min(4, w / 2));
+        g.save();
+        g.clip(outline);
+        if (source && strip && w >= 10) {
+          g.globalAlpha = selectedItem ? 0.55 : 0.38;
+          paintStrip(g, strip, sourceStart(source, item, start, end), (end - start) * source.rate, bounds);
+          g.globalAlpha = 1;
         }
-        if (same(selected, placed.item.id)) {
+        if (item.wave) {
+          const music = lane.id === 'A1';
+          paintWave(g, item, start, end, x0, x1, music ? top + 2 : top + h * 0.45,
+            music ? h - 4 : h * 0.55, music ? 'rgba(143,214,172,.42)' : 'rgba(234,242,250,.32)');
+        }
+        const fades = itemFades(item);
+        const editing = fadePreview && same(fadePreview.id, item.id) ? fadePreview : null;
+        if (x1 - x0 > 24 && !editing) {
+          g.fillStyle = lane.text;
+          g.fillText(item.name, Math.max(x0, 0) + 7, top + (fades ? 10 : 5));
+        }
+        if (fades) paintFades(g, bounds, end - start, editing?.values ?? fades, editing?.side);
+        g.restore();
+        if (selectedItem) {
           g.lineWidth = 2;
           g.strokeStyle = '#f2d6e0';
-          g.stroke();
-        }
-        if (x1 - x0 > 24) {
-          g.save();
-          g.beginPath();
-          g.rect(x0 + 1, top, w, h);
-          g.clip();
-          g.fillStyle = lane.text;
-          g.fillText(placed.item.name, Math.max(x0, 0) + 7, top + 5);
-          g.restore();
+          g.stroke(outline);
         }
       }
     }
@@ -285,7 +298,16 @@
 
   });
 
-  function hit(px: number, py: number): { item: Item; handle: Handle } | null {
+  let fadePreview = $state<{ id: ItemId; values: Fades; side: 0 | 1 } | null>(null);
+  let hoverTip = $state('');
+  function itemFades(item: Item) {
+    const id = item.id;
+    return id?.kind === 'clip' ? project?.clip_fades?.[id.index] :
+      id?.kind === 'audio' ? project?.audio_fades?.[id.index] : undefined;
+  }
+
+  type FadeHit = { values: Fades; side: 0 | 1; scale: number; length: number };
+  function hit(px: number, py: number): { item: Item; handle: Handle; fade?: FadeHit } | null {
     if (py < RULER) return null;
     for (const lane of lanes) {
       if (py < lane.top || py >= lane.top + lane.height) continue;
@@ -296,6 +318,13 @@
         if (py < b.top || py > b.top + b.h || px < b.x0 || px > b.x1) continue;
         const grip = Math.min(9, (b.x1 - b.x0) / 3);
         const handle: Handle = px <= b.x0 + grip ? 'left' : px >= b.x1 - grip ? 'right' : 'body';
+        const values = itemFades(placed.item);
+        if (tool === 'select' && values && py <= b.top + 11) {
+          const length = placed.item.end - placed.item.start;
+          const handles = fadeHandles(b, length, values);
+          const side = handles && hitFade(handles, px);
+          if (handles && side !== null) return { item: placed.item, handle, fade: { values, side, scale: handles.scale, length } };
+        }
         return { item: placed.item, handle };
       }
     }
@@ -304,6 +333,7 @@
 
   type Gesture =
     | { kind: 'scrub' }
+    | { kind: 'fade'; id: ItemId; originX: number; hit: FadeHit; project: ProjectView }
     | { kind: 'drag'; id: ItemId; handle: Handle; originX: number; moved: boolean; seq: number };
   let gesture: Gesture | null = null;
   let seq = 0;
@@ -337,6 +367,11 @@
     }
     if (found?.item.id) {
       selected = found.item.id;
+      if (found.fade) {
+        gesture = { kind: 'fade', id: found.item.id, originX: px, hit: found.fade, project };
+        hoverTip = '';
+        return;
+      }
       gesture = { kind: 'drag', id: found.item.id, handle: found.handle, originX: px, moved: false, seq: 0 };
       return;
     }
@@ -352,12 +387,21 @@
     const { px, py } = local(event);
     if (!gesture) {
       const found = hit(px, py);
-      if (!found) hoverCursor = inGap(px, py) ? 'pointer' : 'default';
+      hoverTip = '';
+      if (found?.fade) {
+        hoverTip = (found.fade.side ? 'Fade out' : 'Fade in') + ' · drag to adjust ' + found.fade.values[found.fade.side].toFixed(2) + 's';
+        hoverCursor = 'ew-resize';
+      } else if (!found) hoverCursor = inGap(px, py) ? 'pointer' : 'default';
       else hoverCursor = tool === 'blade' && found.item.id && ['clip', 'audio', 'cinema'].includes(found.item.id.kind)
         ? 'crosshair' : !found.item.id ? 'default' : found.handle === 'body' ? 'grab' : 'ew-resize';
       return;
     }
     if (gesture.kind === 'scrub') { tipX = px; playhead = Math.min(duration, timeAt(px)); return; }
+    if (gesture.kind === 'fade') {
+      const { values, side, scale, length } = gesture.hit;
+      fadePreview = { id: gesture.id, values: dragFade(values, side, (px - gesture.originX) / scale, length), side };
+      return;
+    }
     if (!gesture.moved && Math.abs(px - gesture.originX) < 3) return;
     gesture.moved = true;
     const mine = (gesture.seq = ++seq);
@@ -369,10 +413,18 @@
     } catch { /* the item went away; the release ignores it */ }
   }
 
-  function up() {
+  function up(event: PointerEvent) {
     const g = gesture;
     gesture = null;
     scrubbing = false;
+    fadePreview = null;
+    if (event.type === 'pointercancel') { override = null; return; }
+    if (g?.kind === 'fade' && g.project === project) {
+      const delta = local(event).px - g.originX;
+      const { values, side, scale, length } = g.hit;
+      const seconds = dragFade(values, side, delta / scale, length)[side];
+      if (Math.abs(delta) >= 1 && seconds !== values[side]) onedit({ op: 'fade', item: g.id, incoming: !side, seconds });
+    }
     if (g?.kind === 'drag' && g.moved && override && same(override.id, g.id)) {
       onedit({ op: 'times', item: g.id, start: override.start, end: override.end });
     }
@@ -448,7 +500,7 @@
       onpointercancel={up}
       onwheel={wheel}
       ondblclick={closeGap}
-      title={hoverCursor === 'pointer' ? 'Double-click to close this gap. Hold Shift to move other layers too.' : undefined}
+      title={hoverCursor === 'pointer' ? 'Double-click to close this gap. Hold Shift to move other layers too.' : hoverTip || undefined}
       oncontextmenu={context}
     ></canvas>
     {#if scrubbing && project}<div class="tip mono" style:left="{Math.min(Math.max(tipX, 48), Math.max(48, width - 48))}px">{timecode(playhead, project.fps)}</div>{/if}
