@@ -1197,6 +1197,52 @@ pub fn chat_messages(text: &str) -> Vec<serde_json::Value> {
     }).collect()
 }
 
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+
+// Studio runs each turn synchronously on one blocking worker. Restore the
+// previous scope even on panic so a reused worker never inherits a stop.
+thread_local! {
+    static TURN: std::cell::RefCell<Option<(u64, Arc<AtomicBool>)>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn with_turn<T>(id: u64, stop: Arc<AtomicBool>, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<(u64, Arc<AtomicBool>)>);
+    impl Drop for Restore {
+        fn drop(&mut self) { TURN.with(|slot| slot.replace(self.0.take())); }
+    }
+    let _restore = Restore(TURN.with(|slot| slot.replace(Some((id, stop)))));
+    run()
+}
+
+pub fn turn_id() -> Option<u64> {
+    TURN.with(|slot| slot.borrow().as_ref().map(|t| t.0))
+}
+
+pub fn check_turn() -> Result<(), String> {
+    if TURN.with(|slot| slot.borrow().as_ref().is_some_and(|t| t.1.load(Ordering::Acquire))) {
+        Err("Request cancelled.".into())
+    } else { Ok(()) }
+}
+
+fn wait_inference(child: &mut std::process::Child) -> Result<std::process::ExitStatus, String> {
+    let started = std::time::Instant::now();
+    let failure = loop {
+        if let Err(reason) = check_turn() { break reason; }
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Err(error) => break error.to_string(),
+            Ok(None) => {}
+        }
+        if started.elapsed().as_secs() >= 240 {
+            break "Generation timed out. Try a shorter request.".into();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(failure)
+}
+
 fn server_prompt<T: serde::de::DeserializeOwned>(text: &str, ai: &AiBackend, schema: &str, temperature: &str) -> Result<T, String> {
     let base = ai.url.trim().trim_end_matches('/');
     if base.is_empty() { return Err("Set your AI server address in Preferences > AI assistant.".into()); }
@@ -1224,17 +1270,23 @@ fn server_prompt<T: serde::de::DeserializeOwned>(text: &str, ai: &AiBackend, sch
         }
         let request = tmp.path().join("request.json");
         fs::write(&request, body.to_string()).map_err(|e| e.to_string())?;
-        let out = crate::media::background_command("curl.exe")
+        check_turn()?;
+        let response = tmp.path().join("response");
+        let errors = tmp.path().join("errors");
+        let mut child = crate::media::background_command("curl.exe")
             .args(["-sS", "--max-time", "240", "--fail-with-body", "-H"])
             .arg(format!("@{}", tmp.path().join("headers.txt").display()))
             .arg("--data-binary").arg(format!("@{}", request.display()))
             .arg(&url)
             .stdin(Stdio::null())
-            .output()
+            .stdout(fs::File::create(&response).map_err(|e| e.to_string())?)
+            .stderr(fs::File::create(&errors).map_err(|e| e.to_string())?)
+            .spawn()
             .map_err(|e| format!("Could not reach your AI server: {e}"))?;
-        let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        if !out.status.success() {
-            let detail = if text.trim().is_empty() { String::from_utf8_lossy(&out.stderr).into_owned() } else { text };
+        let status = wait_inference(&mut child)?;
+        let text = String::from_utf8_lossy(&fs::read(response).map_err(|e| e.to_string())?).into_owned();
+        if !status.success() {
+            let detail = if text.trim().is_empty() { fs::read_to_string(errors).unwrap_or_default() } else { text };
             return Err(format!("Your AI server returned an error: {}", detail.trim().chars().take(300).collect::<String>()));
         }
         let reply: serde_json::Value = serde_json::from_str(&text)
@@ -1243,7 +1295,7 @@ fn server_prompt<T: serde::de::DeserializeOwned>(text: &str, ai: &AiBackend, sch
             .ok_or_else(|| "Your AI server sent an empty reply.".to_string())
     };
     // Some servers don't support structured output; ask again without it.
-    let content = ask(true).or_else(|_| ask(false))?;
+    let content = ask(true).or_else(|_| { check_turn()?; ask(false) })?;
     let start = content.find('{').ok_or("Your AI did not return the expected JSON.")?;
     T::deserialize(&mut serde_json::Deserializer::from_str(&content[start..]))
         .map_err(|e| format!("Your AI returned an unreadable reply: {e}"))
@@ -1265,7 +1317,8 @@ fn run_prompt<T: serde::de::DeserializeOwned>(
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let prompt = tmp.path().join("request.txt");
     fs::write(&prompt, text).map_err(|e| e.to_string())?;
-    let out = crate::media::background_command(dir.join("llama-completion.exe"))
+    check_turn()?;
+    let mut child = crate::media::background_command(dir.join("llama-completion.exe"))
         .current_dir(&dir)
         .arg("-m").arg(&model_file)
         .args([
@@ -1291,19 +1344,7 @@ fn run_prompt<T: serde::de::DeserializeOwned>(
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("Local model could not start: {e}"))?;
-    let mut child = out;
-    let started = std::time::Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-            break status;
-        }
-        if started.elapsed() > std::time::Duration::from_secs(240) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Generation timed out. Try a shorter request.".into());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    };
+    let status = wait_inference(&mut child)?;
     if !status.success() {
         return Err(
             "Local model failed. Check that the bundled runtime and model are available.".into(),
@@ -1512,4 +1553,55 @@ mod tests {
         }
     }
 
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_is_scoped_and_restores_the_worker() {
+        with_turn(1, Arc::new(AtomicBool::new(false)), || {
+            with_turn(2, Arc::new(AtomicBool::new(true)), || {
+                assert!(check_turn().is_err());
+                assert!(std::thread::spawn(check_turn).join().unwrap().is_ok());
+            });
+            assert_eq!(turn_id(), Some(1));
+            assert!(check_turn().is_ok());
+        });
+        assert_eq!(turn_id(), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stop_disconnects_a_pending_request_without_a_retry() {
+        use std::{io::Read, net::TcpListener, time::Duration};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let ai = AiBackend { url: format!("http://{}", listener.local_addr().unwrap()), ..Default::default() };
+        let stop = Arc::new(AtomicBool::new(false));
+        let token = stop.clone();
+        let worker = std::thread::spawn(move || with_turn(3, token, ||
+            server_prompt::<serde_json::Value>("", &ai, "{}", "0")));
+        let start = std::time::Instant::now();
+        let mut socket = loop {
+            if let Ok((socket, _)) = listener.accept() { break socket; }
+            assert!(!worker.is_finished() && start.elapsed().as_secs() < 5);
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut buf = [0; 4096];
+        assert!(socket.read(&mut buf).unwrap() > 0);
+        stop.store(true, Ordering::Release);
+        loop {
+            match socket.read(&mut buf) {
+                Ok(0) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => break,
+                other => { other.unwrap(); }
+            }
+        }
+        assert_eq!(worker.join().unwrap().unwrap_err(), "Request cancelled.");
+        assert!(listener.accept().is_err());
+    }
 }
