@@ -3,7 +3,7 @@
 Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which includes
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
-[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.43.
+[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.44.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -220,6 +220,40 @@ pass. Run the implementation from that file in order.
 | Editing quality against Sol and Sonnet | Missing | Compare equivalent editing tasks and actual results against identified references. |
 | Reference searches and public links with consent | Done | Live Wikipedia and public page checks, one approval per lookup, no automatic edits. Optional Brave integration tested with fixtures only. |
 | Report potentially harmful Céline behavior | Partial | Report review and copy work. Private receiver tested locally. No live inbox is configured for automatic delivery after approval. |
+
+### Preview latency in 0.9.44
+
+[Raw measurements](tests/studio-motion-044.json) using the
+[scrub test](tests/studio-scrub-latency.mjs) at 640 × 360. Times include
+queueing after earlier seeks. 0.9.41 and .42 use the three-launch runs
+from the 0.9.42 comparison. 0.9.43 has one new run and .44 has three.
+The comparison measures time until the frame event, before display.
+
+| Release | Uncached clean 720p seek | Relative to 0.9.44 |
+| --- | ---: | ---: |
+| 0.9.41 | 1594.7 ms | 31.6× longer |
+| 0.9.42 | 1561.4 ms | 31.0× longer |
+| 0.9.43 | 1565.0 ms | 31.1× longer |
+| 0.9.44 | 50.4 ms | current |
+
+The 1440p120 clip took 225 ms versus 2536.4 ms on .43 in one run each.
+Cached 720p seeks were 1.3 ms versus 0.9 ms. Clean frames now use native
+decoding with a stricter timestamp gate and JPEG quality 97.
+[Pixel comparison](tests/studio-settled.mjs) with .43 measured mean
+absolute channel differences of 5.15–10.11 levels on four clean frames.
+The captioned still matched exactly, but took 1495 ms versus 1241 ms.
+A replacement seek during caption rendering took 904 ms. More work remains
+on caption preparation and cancellation before FFmpeg starts. The requested
+100× across preview workloads remains unverified.
+
+Direct 1440p120 playback recorded 119.95, 119.71 and 118.27 video callbacks/s,
+all with zero reported drops in 3.5 s samples. Prepared Exact with captions
+measured 119.71 callbacks/s at 121.3 Mbps with zero drops. Live captions
+measured 99.13 canvas updates/s at 656 × 368, previously 99.68. The first
+high-rate frame stays on FFmpeg after native startup caused dropped frames.
+The Windows tests covered Save and Undo during playback, an empty project,
+preview controls and all six pages. 303 default tests plus four real-media
+tests passed. Checklist counts remain 106/117, seven partial and four missing.
 
 ## High frame rates and lyric phrasing in 0.9.43
 

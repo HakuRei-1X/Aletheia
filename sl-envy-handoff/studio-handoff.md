@@ -23,6 +23,23 @@ portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
 
+## Studio 0.9.44 · 2026-12-13
+
+[Preview measurements](../PARITY.md#preview-latency-in-0944). Native settled
+stills, sharper scrubbing and 48 ms settle delay. Keep the opening frame
+above 60 fps on the shared renderer. Retire reader resources before playback.
+Median clean seek improved from 1565 to 50.4 ms for 720p, with a single
+1440p120 comparison of 2536.4 to 225 ms. Zero reported drops across three
+direct and one prepared 1440p120 samples. Caption rendering still needs
+work. Profile graph setup and FFmpeg font initialization. The 100× target
+remains open. Céline unchanged. 106/117 complete. Continue model work.
+
+303 default tests plus four extra media tests passed. Verified the x64
+installer, loader, FFmpeg dependency and uninstall. Outputs replaced .43.
+Unsigned, FFmpeg and AI runtimes separate.
+- Sl-Envy-Studio-0.9.44.exe SHA-256 B9C7844D4C217F5AE04B85FEFB2E1AC9AA32C5F29791B910FD672F24D3008A4B
+- installer/Sl-Envy-Studio-0.9.44-Setup.exe SHA-256 B102C224738D6617CB8BB15FB4595B03499F2C874D3880EDB0EB9ED23FE54DBF
+
 ## Studio 0.9.43 · 2026-12-13
 
 106/117 done (90.6%), seven partial, four missing. Original Classic rows
