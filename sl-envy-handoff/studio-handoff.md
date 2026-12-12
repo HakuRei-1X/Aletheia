@@ -8,11 +8,26 @@ and [Céline plan and acceptance checks](../CELINE-GOAL.md). The original 101
 Classic checks passed. The expanded goal is open. The readiness entry
 below is historical. Keep Exact playback and the existing visual design.
 
-Start with the shared planner and keep the working music shortcut. Check
+Next, connect validated model steps to the shared workers. Check
 model-driven Whisper separately. Cover every user-facing Studio command,
 portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
-work and verification criteria. No version change for this planning update.
+work and verification criteria.
+
+## Studio 0.9.39 · 2026-12-12
+
+Classic now delegates to the shared engine planner and workers, with
+asynchronous Whisper and beat detection and per-part approval. Both clients
+use the same music source selection. A combined promo, captions and ducking
+request now edits the interview instead of transcribing the backing track.
+No editor layout changes. See [Windows checks](../PARITY.md#windows-checks-for-0939)
+for the 278 default tests and additional desktop and real-runtime results.
+
+Local outputs are Sl-Envy-Studio-0.9.39.exe and installer/Sl-Envy-Studio-0.9.39-Setup.exe.
+Both are unsigned. Keep FFmpeg and optional model runtimes separate until
+the offline pack is ready. The expanded checklist has 102 done, six partial
+and four missing. Model access to workers and model-requested Whisper remain
+open even though the direct routes work.
 
 ## Studio 0.9.38 · 2026-12-12
 

@@ -35,10 +35,10 @@ scratch. Do not treat a successful speech test as proof of singing accuracy.
 
 ## Implementation order
 
-1. **Share the planner.** [Classic](src/celine.rs) still defines Step,
-   plan and its own workers. Use [swarm](engine/src/swarm.rs) through a
-   Classic Tools adapter. Port the Classic plan fixtures first and run
-   them against both clients, including recorded music.
+1. **Share the planner. Completed in Studio 0.9.39.** [Classic](src/celine.rs)
+   and Studio use [the same planner and workers](engine/src/swarm.rs).
+   Preserve the Classic Tools adapter, per-part approvals and recorded
+   music tests. Interview promos with ducking must retain dialogue captions.
 2. **Connect model plans to workers.** Extend the schema and
    [assistant](engine/src/assistant.rs) to return either legacy edits or
    typed steps. Cover all worker steps, including their prerequisites.

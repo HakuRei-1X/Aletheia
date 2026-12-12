@@ -3,7 +3,7 @@
 Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which includes
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
-[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.38.
+[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.39.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -207,7 +207,7 @@ pass. Run the implementation from that file in order.
 
 | Additional requirement | Studio | What remains |
 | --- | --- | --- |
-| Shared Classic and Studio planner | Partial | Move Classic's separate planner and workers onto the shared engine and retain its tests. |
+| Shared Classic and Studio planner | Done | Both clients use swarm::understand and swarm::execute. Checked interview promos, dialogue ducking and recorded music on both sources. |
 | Model access to the editor workers | Missing | Add validated step plans with progress, review and a single undoable draft. |
 | Model-requested transcription | Missing | Dispatch the pending Whisper job with options in both Céline clients. |
 | Flexible editing language | Partial | Keep direct routes and send unmatched safe editing requests to the model. |
@@ -218,6 +218,27 @@ pass. Run the implementation from that file in order.
 | Every user-facing Studio command and feature | Partial | Audit and test execution of each action, including controls outside the planner and help table. |
 | Portable AI for low-spec Windows PCs | Partial | Package and test offline CPU operation, resource limits and model discovery on a clean PC. |
 | Editing quality against Sol and Sonnet | Missing | Compare equivalent editing tasks and actual results against identified references. |
+
+### Windows checks for 0.9.39
+
+Classic now uses Studio's engine planner and workers. The [interview check](tests/studio-interview-drafts.mjs)
+ran with and without music. Asking for a five-second vertical promo, captions
+and quieter music under dialogue produced a 4.55 s draft with three clips,
+five cues, a 25% ducking level and eight review checks. Undo restored the
+original project. The same request previously triggered music transcription.
+
+Whisper used the main song and selected track in both clients with a spoken
+fixture over music. Missing music gave guidance in Studio. Singing accuracy
+and model-requested transcription remain unverified. A separate local model
+request for original lyrics returned one draft. All 119 help destinations,
+six pages, empty-monitor regressions, Exact playback (150 frames in 4.978 s),
+mix and dialogue drafts passed. Setup installed the matching executable
+without a separate loader DLL. Import reported absent FFmpeg and succeeded
+with FFmpeg on PATH. The test installation was removed.
+
+278 default checks passed (134 engine, 80 Classic, 40 Studio and 24 UI).
+The opt-in Classic Whisper test passed separately. Svelte reported no errors
+or warnings.
 
 ### Windows checks for 0.9.38
 

@@ -7,6 +7,7 @@ export async function checkInterviewDrafts({ evaluate }) {
     ['Remove filler words',9.7,2.7],
     ['Cut 00:01.5–00:02.5',9,2],
     ['Make a 5-second vertical promo from this interview with captions',null,null],
+    ['Make a 5-second vertical promo from this interview. Open with the strongest quote, add captions, and lower the music under dialogue.',null,null],
   ];
   const results=[];
   for(const [request,duration,cue] of cases) {
@@ -27,6 +28,12 @@ export async function checkInterviewDrafts({ evaluate }) {
       assert.ok(p.clips.length>1 && p.duration>0 && p.duration<=5.1);
       assert.ok(p.lyrics.length && p.lyrics.every(l=>l.start>=0 && l.end<=p.duration+.001));
       assert.ok(draft.review?.length>=3);
+      if(request.includes('lower the music')) {
+        assert.equal(p.mixer.ducking_enabled,true);
+        assert.ok(p.mixer.ducking_ranges>0);
+        assert.equal(p.mixer.ducking_level,0.25);
+        assert.ok(p.lyrics.some(line=>/ocean/i.test(line.name)), 'Lost dialogue while ducking music');
+      }
       const plan = await invoke('native_plan');
       assert.equal(plan.grade.zoom,3.17);
       // The two five-word lines tie, so the later quote leads, with 100 ms preroll.
@@ -34,6 +41,7 @@ export async function checkInterviewDrafts({ evaluate }) {
     }
     results.push({request,duration:p.duration,clips:p.clips.length,captions:p.lyrics.length,checks:draft.review?.length});
     const {project:restored}=await invoke('edit',{edit:{op:'undo'}});
+    assert.equal(restored.mixer.ducking_enabled,false);
     assert.deepEqual([restored.clips.length,restored.lyrics.length,restored.duration,restored.width],[1,4,10,320]);
   }
   return results;
