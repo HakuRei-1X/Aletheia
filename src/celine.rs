@@ -214,6 +214,7 @@ pub(crate) struct Entry {
 struct Msg { mine: bool, text: String, actions: Vec<(String, usize)> }
 
 struct PendingModel {
+    _cancel: Option<std::sync::mpsc::Sender<()>>,
     id: u64,
     before: Project,
     result: std::sync::mpsc::Receiver<Result<(String, Vec<LlmDraft>), String>>,
@@ -530,11 +531,13 @@ impl NativeEditor {
         let playhead = self.playhead;
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx2 = ctx.clone();
+        let (cancel,cancellation)=std::sync::mpsc::channel();
+        let tools=self.lyrics_tool.celine_tools(self.selected_audio,cancellation);
         std::thread::spawn(move || {
-            let _ = tx.send(sl_envy_engine::assistant::draft_projects(&text, &project, playhead));
+            let _ = tx.send(sl_envy_engine::assistant::draft_projects(&text, &project, playhead,&mut |p,o|tools.planned(p,o)));
             ctx2.request_repaint();
         });
-        self.celine.llm = Some(PendingModel { id: run, before: self.project.clone(), result: rx });
+        self.celine.llm = Some(PendingModel { _cancel:Some(cancel), id: run, before: self.project.clone(), result: rx });
     }
 
     fn poll_llm(&mut self) {
@@ -1380,7 +1383,7 @@ mod tests {
         let mut project = before.clone();
         project.style.bold = !before.style.bold;
         let (tx, result) = std::sync::mpsc::channel();
-        editor.celine.llm = Some(PendingModel { id: 1, before, result });
+        editor.celine.llm = Some(PendingModel { _cancel:None, id: 1, before, result });
         editor.project.song_volume = 0.31;
         tx.send(Ok(("Ready".into(), vec![LlmDraft { title: "Bold".into(), lines: vec![], project }]))).unwrap();
         editor.poll_llm();
@@ -1396,7 +1399,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut editor = NativeEditor::new(&ctx);
         let (tx, result) = std::sync::mpsc::channel();
-        editor.celine.llm = Some(PendingModel { id: 1, before: editor.project.clone(), result });
+        editor.celine.llm = Some(PendingModel { _cancel:None, id: 1, before: editor.project.clone(), result });
         editor.celine.queue.push_back(("Old".into(), vec![Step::MusicLyrics], 0.0, None));
         editor.import_generation += 1;
         editor.celine_tick(&ctx);

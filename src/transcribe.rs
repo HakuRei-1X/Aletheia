@@ -69,6 +69,7 @@ impl LyricsTool {
     /// replace the manual Lyrics panel's pending transcription.
     pub(crate) fn celine_tools(&self, selected: Option<usize>, cancel: Receiver<()>) -> ClassicTools {
         ClassicTools {
+            mode:self.mode, model_dir:self.model_dir.clone(),
             cli: self.cli.clone(), model: self.model.clone(), language: self.language.clone(),
             lead: self.lead, align: self.align, selected, cancel,
         }
@@ -335,6 +336,28 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires SL_ENVY_TEST_AI, SL_ENVY_SPEECH_DIR and blue bird WHISPER_SAMPLE"]
+    fn celine_model_transcribes_through_classic_adapter() {
+        let var=|name|PathBuf::from(std::env::var_os(name).unwrap());
+        let dir=var("SL_ENVY_SPEECH_DIR");
+        let mut tool=LyricsTool::default();
+        tool.cli=dir.join("whisper-cli.exe");
+        tool.model_dir=dir;
+        let (_keep,cancel)=mpsc::channel();
+        let tools=tool.celine_tools(None,cancel);
+        let mut p=Project::default();
+        p.song=Some(var("WHISPER_SAMPLE"));
+        p.song_duration=Some(9.87);
+        let (_,drafts)=sl_envy_engine::assistant::chat(
+            "Transcribe my main song in English with Whisper tiny, word by word",
+            &[],&p,0.0,Some(&var("SL_ENVY_TEST_AI")),&mut |p,o|tools.planned(p,o)).unwrap();
+        let cues=&drafts[0].project.lyrics;
+        let text=cues.iter().map(|l|l.text.to_lowercase()).collect::<Vec<_>>().join(" ");
+        assert!(text.contains("blue bird"),"{text}");
+        assert!(p.lyrics.is_empty() && cues.len()>5);
+    }
+
+    #[test]
     #[ignore = "requires WHISPER_CLI, WHISPER_MODEL and WHISPER_SAMPLE (JFK speech)"]
     fn transcribes_jfk_through_media_pipeline() {
         let var = |name| std::env::var_os(name).map(PathBuf::from).unwrap();
@@ -368,6 +391,7 @@ mod tests {
 }
 
 pub(crate) struct ClassicTools {
+    mode:Mode, model_dir:PathBuf,
     cli: PathBuf,
     model: PathBuf,
     language: String,
@@ -378,6 +402,18 @@ pub(crate) struct ClassicTools {
 }
 
 impl ClassicTools {
+    pub fn planned(&self,project:&Project,o:&SpeechOptions)->Result<Vec<Lyric>,String>{
+        o.validate()?;
+        let source=o.source.unwrap_or(sl_envy_engine::speech::Source::Timeline).input(project,self.selected)?;
+        let model=match &o.model {
+            Some(id)=>sl_envy_engine::speech::explicit_model(&self.model_dir,id)?,
+            None=>self.model.clone(),
+        };
+        let mode=match o.mode.as_deref(){Some("word")=>Mode::Word,Some("line")=>Mode::Line,Some("impact")=>Mode::Impact,_=>self.mode};
+        recognize(source,&self.cli,&model,o.language.as_deref().unwrap_or(&self.language),
+            mode,o.lead.unwrap_or(self.lead),o.align.unwrap_or(self.align),&self.cancel)
+    }
+
     fn listen(&self, source: AudioSource) -> Result<Vec<Lyric>, String> {
         if !self.model.is_file() { return Err("Choose an installed Whisper model in Lyrics first.".into()); }
         recognize(source, &self.cli, &self.model, &self.language, Mode::Line, self.lead, self.align, &self.cancel)

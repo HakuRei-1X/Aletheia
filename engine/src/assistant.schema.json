@@ -198,12 +198,14 @@
                     "options": {
                       "type": "object",
                       "properties": {
+                        "source": { "enum": ["timeline","dialogue","music","main_song","selected_track"] },
                         "model": {
                           "enum": [
                             "tiny",
                             "base",
                             "small",
                             "medium",
+                            "large-v3-turbo",
                             "large-v3"
                           ]
                         },

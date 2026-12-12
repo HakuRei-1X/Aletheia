@@ -278,7 +278,24 @@ impl Drop for Run {
 }
 
 /// Whisper settings are captured when a UI request starts.
+pub fn planned(project:&Project, job:&Job, selected:Option<usize>, options:&sl_envy_engine::speech::SpeechOptions)->Result<Vec<Lyric>,String>{
+    options.validate()?;
+    let input=options.source.unwrap_or(sl_envy_engine::speech::Source::Timeline).input(project,selected)?;
+    let mut p=prefs();
+    if let Some(lang)=&options.language {p.language=lang.clone();}
+    if let Some(mode)=&options.mode {p.caption_mode=mode.clone();}
+    if let Some(lead)=options.lead {p.lead_in=lead;}
+    if let Some(align)=options.align {p.word_alignment=align;}
+    let run=job.begin();
+    let result=recognize_with_model(input,&run,&p,false,options.model.as_deref());
+    run.complete()?;
+    result
+}
+
 pub fn recognize(source: AudioSource, run: &Run, p: &Prefs, line_mode: bool) -> Result<Vec<Lyric>, String> {
+    recognize_with_model(source,run,p,line_mode,None)
+}
+fn recognize_with_model(source:AudioSource,run:&Run,p:&Prefs,line_mode:bool,explicit:Option<&str>)->Result<Vec<Lyric>,String>{
     if !matches!(run.cancel.try_recv(), Err(mpsc::TryRecvError::Empty)) {
         return Err(CANCELLED.into());
     }
@@ -287,11 +304,11 @@ pub fn recognize(source: AudioSource, run: &Run, p: &Prefs, line_mode: bool) -> 
     let installed = transcribe::installed_models(&dir);
     let wanted = sl_envy_engine::speech::WHISPER_MODELS.iter().find(|(_, id)| *id == p.whisper_model).map(|(l, _)| *l);
     let find = |label: &str| installed.iter().find(|m| transcribe::model_label(m) == label).cloned();
-    let model = wanted.and_then(find)
+    let model = if let Some(id)=explicit {sl_envy_engine::speech::explicit_model(&dir,id)?} else {wanted.and_then(find)
         .or_else(|| matches!(p.whisper_model.as_str(), "medium" | "large-v3").then(|| find("Large v3 Turbo")).flatten())
         .or_else(|| find("Small"))
         .or_else(|| installed.first().cloned())
-        .ok_or("No Whisper model found in the speech folder.")?;
+        .ok_or("No Whisper model found in the speech folder.")?};
     let mode = if line_mode { transcribe::Mode::Line } else { match p.caption_mode.as_str() { "word" => transcribe::Mode::Word, "line" => transcribe::Mode::Line, _ => transcribe::Mode::Impact } };
     let timeline_end = match &source {
         AudioSource::Timeline(project) => Some(project.duration()),

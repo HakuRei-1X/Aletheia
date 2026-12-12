@@ -94,7 +94,7 @@ pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[
         let request=body.trim();
         if request.is_empty() { return Ok(plain("After AI: describe the edit you want the model to draft.")); }
         if let Some(concern) = safety::screen_request(request) { return Ok(plain(concern.message())); }
-        let (reply,drafts) = ask_model(app, request, history, project, playhead)?;
+        let (reply,drafts) = ask_model(app, request, history, project, playhead, job, selected_audio)?;
         return Ok(Turn { drafts, ..plain(reply) });
     }
     if let Some(answer) = swarm::answer_clip_question(request, project, playhead, selected_clip) {
@@ -128,7 +128,7 @@ pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[
             if request.to_lowercase().contains("main song") { None } else { selected_audio }),
         swarm::Intent::Llm => {}
     }
-    let (reply, drafts) = ask_model(app, request, history, project, playhead)?;
+    let (reply, drafts) = ask_model(app, request, history, project, playhead, job, selected_audio)?;
     Ok(Turn { drafts, ..plain(reply) })
 }
 
@@ -219,7 +219,7 @@ fn capitalise(text: &str) -> String {
 
 fn step_done(app: &AppHandle, text: &str) { step(app, &format!("Done: {text}")); }
 
-fn ask_model(app: &AppHandle, request: &str, history: &[String], project: &Project, playhead: f64)
+fn ask_model(app: &AppHandle, request: &str, history: &[String], project: &Project, playhead: f64, job:&crate::speech::Job, selected:Option<usize>)
     -> Result<(String, Vec<assistant::Drafted>), String> {
     let prefs = assistant::ai_prefs();
     let backend = prefs.backend();
@@ -230,7 +230,10 @@ fn ask_model(app: &AppHandle, request: &str, history: &[String], project: &Proje
     assistant::set_backend(backend.clone());
     step(app, &match backend.kind { 2 => "Asking your AI server", 1 => "Asking your model", _ => "Asking my local model" }.to_string());
     let dir = dir.unwrap_or_else(|| PathBuf::from("assistant"));
-    let answer = assistant::chat(request, history, project, playhead, Some(&dir))?;
+    let answer = assistant::chat(request, history, project, playhead, Some(&dir), &mut |p,o| {
+        step(app,&format!("Whisper · {}",o.description()));
+        crate::speech::planned(p,job,selected,o)
+    })?;
     step(app, "Checking the drafts against your project");
     let origin = if backend.kind == 2 { "AI server" } else { "Local model" };
     Ok((format!("{origin} · {}",answer.0),answer.1))

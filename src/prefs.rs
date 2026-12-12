@@ -95,6 +95,7 @@ impl Prefs {
 
     pub fn speech_options(&self) -> crate::transcribe::SpeechOptions {
         crate::transcribe::SpeechOptions {
+            source: None,
             model: (!self.whisper_model.is_empty()).then(|| self.whisper_model.clone()),
             language: Some(self.language.trim().to_lowercase())
                 .filter(|l| l == "auto" || ((2..=3).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_lowercase()))),
