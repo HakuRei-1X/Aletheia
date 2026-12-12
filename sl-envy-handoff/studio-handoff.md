@@ -1,5 +1,36 @@
 # Sl-Envy Studio handoff
 
+## Studio 0.9.30 · 2026-12-12
+
+Audio detects beats from the selected track and maps them through its trim,
+start and speed for the grid, drag snapping and split. Bulk beat cuts and
+render effects keep Classic's default music source. Generate lyrics in the
+track controls starts Whisper for that track, then opens Lyrics for review.
+Windows QA detected 14 percussion beats and transcribed a separate speech
+track with the local model. Apply and Undo passed.
+
+Ctrl+K → Fullscreen viewer isolates the preview and transport. F11 toggles
+the whole editor. Escape exits fullscreen before clearing lyric selection.
+See tests/studio-window.mjs for the Windows checks.
+
+Fast playback now applies pixelation, RGB split and temporal grain on the
+decoded video with WebGL2. Grain accounts for monitor size and uses its own
+noise sequence. Exact takes over on context loss, for unsupported filter
+orders, neon edges and advanced captions. PARITY.md records the measured
+differences including high-contrast boundaries that still need work.
+
+192 Classic/engine, 30 Studio and 15 frontend tests passed. 61 Rust tests
+were ignored. Svelte reported no errors or warnings. Windows checks covered
+all six pages, keyboard and focus behavior, Save As, render queue and CPU
+fallback. NVIDIA worked in the earlier development run. In the final run,
+FFmpeg reported no CUDA device and both 48 fps exports used CPU. Recheck
+NVENC when available. The NSIS installation matched the portable executable,
+needed no adjacent loader DLL and uninstalled successfully.
+
+Preview remains active with 76 of 101 audit rows done and 25 partial.
+Next work includes neon edges, text effects, clip and timeline controls,
+Céline workflow comparisons, remaining shortcuts and long-session testing.
+
 ## Studio 0.9.29 · 2026-12-12
 
 Fast playback applies temperature, tint, luma gamma, posterize and duotone

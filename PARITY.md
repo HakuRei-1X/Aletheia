@@ -192,14 +192,14 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | --- | --- | --- |
 | Exact preview plus smooth Fast playback | Partial | Both handle audio-only timelines and mixer routing. Fast lacks Exact's FFmpeg limiter. Compare picture and audio output against export. |
 | Fast temperature/tint and common spatial/color effects | Partial | Fast uses the shared RGB gains for temperature and tint. Windows SDR tests compared the WebView's output with Exact. Combined spatial effects and source color profiles still need wider coverage. |
-| Fast gamma, posterize, duotone, pixelate, neon edges, grain, RGB split and text effects | Partial | Fast renders luma gamma, standalone posterize and duotone. The development build also handles pixelation and RGB split, separately or together. Exact handles neon edges, grain, text effects and combinations where filter order differs. See the Windows checks below. |
+| Fast gamma, posterize, duotone, pixelate, neon edges, grain, RGB split and text effects | Partial | Fast renders luma gamma, standalone posterize and duotone. Studio 0.9.30 also handles pixelation, RGB split and temporal grain, separately or together. Exact handles neon edges, text effects and combinations where filter order differs. See the Windows checks below. |
 | Smooth scrubbing and native decoding | Done | Studio shares Classic's Media Foundation source decoder for eligible Windows scrub drafts. Composited frames and settled previews use the shared render graph. Windows tested pointer scrubbing, portrait letterboxing and independent caches. Warm draft latency was 14 ms versus 1,060 ms for the same stills through Exact on the 720p test clip. |
 | One-file Windows release and install | Done | The x64 MSVC app launches without a loader DLL. The single-file Tauri NSIS installer passed a temporary per-user install and uninstall on Windows. |
 | Every page and shortcut on Windows | Partial | Windows tests navigated all six pages and verified split, undo/redo, save, fullscreen and timeline tool shortcuts. Windows Save As, Save export and saving after undo passed. Remaining shortcuts and other native dialogs still need coverage. |
 | Undo/redo, timing, stutter and memory | Partial | Windows verified caption position undo/redo, typed timecode and keyboard seeking. A 144-seek cache test passed with 81 KiB retained in the WebView JS heap after collection. Long playback and process-wide memory checks remain. |
 | LRCLIB, Whisper and Céline with real data | Done | Live LRCLIB, local Whisper and the installed Céline model were exercised in Studio on Windows. |
 
-### Windows development checks after 0.9.29
+### Windows checks for 0.9.30
 
 At 511c122, the WebView played a 1280 x 720 moving clip with pixel size 16
 and RGB split 15. The video decoder reported 53 frames and zero drops over
@@ -212,11 +212,23 @@ the 0-255 scale were 4.72 for pixel size 29, 3.97 for RGB split 24 and 5.18
 for both. Peak differences reached 122. Check edge alignment, chroma sampling
 and other source resolutions before claiming a match.
 
+On 0.9.30, Fast combined pixelation, RGB split and grain on moving 720p
+video. The decoder reported 53 frames with zero drops over 2.20 seconds.
+Forced WebGL context loss resumed in Exact. On a gray clip with grain 60,
+the absolute difference in per-channel standard deviation between Fast and
+settled Exact was below 1 level at 180p, 360p, 720p and 1080p in the test
+window. Grain 20 and 100 at 360p differed by up to 1.92 levels. This checks
+intensity, not identical noise patterns or accuracy on all color profiles.
+
 Windows QA selected the Save button by class and name within the test
-process because multiple controls share automation ID 1. Queued exports
+process because multiple controls share automation ID 1. Before 0.9.30, queued exports
 produced H.264 with AAC at 48 fps via NVIDIA at 1280 x 720 and CPU fallback
 at 128 x 128, confirmed by ffprobe. Ctrl+Shift+S created a separate two-clip
 project. Undo and Ctrl+S updated that copy and left the original unchanged.
+The final 0.9.30 run repeated Save As and decoded both full five-second
+exports without errors. Both used libx264. The NVIDIA-specific assertion
+failed at 720p and an independent FFmpeg probe returned CUDA_ERROR_NO_DEVICE.
+Recheck hardware encoding on the release build with an available NVIDIA GPU.
 
 Work order: Audio, Deliver, Look, Lyrics, Preferences, Céline, Fast effects,
 scrubbing/native decoding, installer, then full regression and release checks.
