@@ -3,9 +3,11 @@
   import { ago, autosaves, recentProjects, type Draft, type RecentProject } from './api';
   import { liquid } from './liquid';
 
-  let { canSave, onsrt, onnew, onopen, onopenpath, onautosave, onsave, onimport, onlibrary }: {
+  let { canSave, hasReport, onsrt, onnew, onopen, onopenpath, onautosave, onsave, onimport, onlibrary,
+    onrecovery, onreport, onrename, ondeliver, onquit }: {
     canSave: boolean; onsrt: (out: boolean) => void; onnew: () => void; onopen: () => void; onopenpath: (path: string) => void;
     onautosave: (path: string) => void; onsave: (saveAs: boolean) => void; onimport: () => void; onlibrary: () => void;
+    hasReport: boolean; onrecovery: () => void; onreport: () => void; onrename: () => void; ondeliver: () => void; onquit: () => void;
   } = $props();
   let open = $state(false);
   let recent = $state<RecentProject[]>([]);
@@ -13,7 +15,7 @@
 
   async function toggle() {
     open = !open;
-    if (open) [recent, drafts] = await Promise.all([recentProjects(), autosaves()]);
+    if (open) [recent, drafts] = await Promise.all([recentProjects().catch(() => []), autosaves().catch(() => [])]);
   }
   const run = (f: () => void) => () => { open = false; f(); };
 </script>
@@ -28,6 +30,12 @@
       <button role="menuitem" onclick={run(onopen)}>Open…<kbd>Ctrl O</kbd></button>
       <button role="menuitem" disabled={!canSave} onclick={run(() => onsave(false))}>Save<kbd>Ctrl S</kbd></button>
       <button role="menuitem" disabled={!canSave} onclick={run(() => onsave(true))}>Save as…<kbd>Ctrl Shift S</kbd></button>
+      <button role="menuitem" disabled={!canSave} onclick={run(onrename)}>Rename project…</button>
+      <button role="menuitem" disabled={!canSave} onclick={run(ondeliver)}>Deliver</button>
+      <button role="menuitem" onclick={run(onrecovery)}>Autosaves…</button>
+      {#if hasReport}
+        <button role="menuitem" onclick={run(onreport)}>View import report</button>
+      {/if}
       <hr />
       <button role="menuitem" onclick={run(onimport)}>Import media…<kbd>Ctrl I</kbd></button>
       <button role="menuitem" onclick={run(onlibrary)}>Medal clips and bookmarks</button>
@@ -45,18 +53,20 @@
           <button role="menuitem" title={d.path} onclick={run(() => onautosave(d.path))}>{d.name}<kbd>{ago(d.modified)}</kbd></button>
         {/each}
       {/if}
+      <hr />
+      <button role="menuitem" onclick={run(onquit)}>Quit</button>
     </div>
   {/if}
 </div>
 
 <style>
   .filemenu { position: relative; }
-  .menu { position: absolute; top: 34px; left: 0; z-index: 50; width: 280px; padding: 5px; display: flex; flex-direction: column;
+  .menu { position: absolute; top: 34px; left: 0; z-index: 50; width: 280px; max-height: calc(100vh - 64px); overflow-y: auto; padding: 5px; display: flex; flex-direction: column;
     border-radius: 10px; background: rgba(40, 40, 46, .82); border: 1px solid rgba(255, 255, 255, .12);
     backdrop-filter: blur(30px) saturate(1.6); -webkit-backdrop-filter: blur(30px) saturate(1.6);
     box-shadow: 0 18px 50px rgba(0, 0, 0, .5), inset 0 1px 0 rgba(255, 255, 255, .08); animation: pop .22s var(--spring) both; transform-origin: top left; }
   @keyframes pop { from { opacity: 0; transform: scale(.96) translateY(-4px); } }
-  .menu button { display: flex; align-items: center; height: 28px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .menu button { display: flex; align-items: center; flex: none; height: 28px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .menu button:hover:not(:disabled) { background: var(--wine); color: #fff; }
   .menu button:active:not(:disabled) { transform: none; }
   kbd { margin-left: auto; padding-left: 12px; font: inherit; font-size: 11px; color: var(--muted); }

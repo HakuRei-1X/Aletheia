@@ -12,6 +12,17 @@ pub struct Update {
     pub can_undo: bool,
     pub can_redo: bool,
     pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legacy_report: Option<LegacyReport>,
+}
+
+#[derive(Serialize)]
+pub struct LegacyReport {
+    pub archive: String,
+    pub notices: Vec<String>,
+    pub media_directory: Option<String>,
+    pub clips: usize,
+    pub captions: usize,
 }
 
 pub fn update(session: &Session) -> Update {
@@ -22,5 +33,6 @@ pub fn update(session: &Session) -> Update {
         can_undo: session.history.can_undo(),
         can_redo: session.history.can_redo(),
         status: session.history.save_status(session.path.is_some()),
+        legacy_report: None,
     }
 }

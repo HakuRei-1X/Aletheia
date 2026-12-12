@@ -2,7 +2,9 @@
 //! projects and autosaved drafts. Shares Classic's data folder.
 use serde::{Deserialize, Serialize};
 use sl_envy_engine::{import, media, storage};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
@@ -213,22 +215,89 @@ pub fn remember(path: &Path, name: &str) {
 }
 
 #[derive(Serialize)]
-pub struct Draft { pub path: String, pub name: String, pub modified: u64 }
+pub struct Draft {
+    pub path: String,
+    pub name: String,
+    pub file_name: String,
+    pub modified: u64,
+    pub bytes: u64,
+    pub active: bool,
+}
 
-/// Autosaved drafts (Classic's and Studio's share the Recovery folder).
-pub fn autosaves() -> Vec<Draft> {
-    let mut out: Vec<Draft> = std::fs::read_dir(storage::data_dir().join("Recovery")).into_iter().flatten().flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-        .map(|e| {
-            let path = e.path();
-            let modified = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-            let name = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-                .and_then(|v| v["name"].as_str().map(String::from)).filter(|n| !n.is_empty()).unwrap_or_else(|| "Untitled edit".into());
-            Draft { path: path.display().to_string(), name, modified }
-        }).collect();
-    out.sort_by(|a, b| b.modified.cmp(&a.modified));
-    out.truncate(30);
-    out
+pub fn recovery_path(root: &Path, path: &Path) -> Result<PathBuf, String> {
+    let directory = root.join("Recovery").canonicalize().map_err(|e| e.to_string())?;
+    let path = path.canonicalize().map_err(|e| e.to_string())?;
+    if path.parent() != Some(directory.as_path()) || path.extension().is_none_or(|ext| ext != "json") || !path.is_file() {
+        return Err("Choose a JSON draft in the Recovery folder.".into());
+    }
+    Ok(path)
+}
+
+pub enum RecoveryAction<'a> {
+    List,
+    Rename { path: &'a Path, name: &'a str },
+    Remove { path: &'a Path },
+}
+
+/// Classic and Studio share both recovery snapshots and their separate display labels.
+pub fn recovery(root: &Path, action: RecoveryAction<'_>, protected: &[&Path]) -> Result<Vec<Draft>, String> {
+    let active: Vec<_> = protected.iter().filter_map(|path| path.canonicalize().ok()).collect();
+    let labels_path = root.join("Recovery labels.json");
+    let mut labels: BTreeMap<String, String> = match fs::read(&labels_path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("Could not read recovery labels. {e}"))?,
+        Err(e) if e.kind() == ErrorKind::NotFound => BTreeMap::new(),
+        Err(e) => return Err(e.to_string()),
+    };
+    let save_labels = |labels: &BTreeMap<String, String>| {
+        storage::write_atomic(&labels_path, &serde_json::to_vec(labels).map_err(|e| e.to_string())?)
+    };
+    match action {
+        RecoveryAction::List => {}
+        RecoveryAction::Rename { path, name } => {
+            let path = recovery_path(root, path)?;
+            let key = path.file_name().unwrap().to_string_lossy();
+            let name = name.trim();
+            if name.is_empty() {
+                labels.remove(key.as_ref());
+            } else {
+                labels.insert(key.into_owned(), name.to_owned());
+            }
+            save_labels(&labels)?;
+        }
+        RecoveryAction::Remove { path } => {
+            let path = recovery_path(root, path)?;
+            if active.contains(&path) {
+                return Err("Save or close this project before removing its autosave.".into());
+            }
+            fs::remove_file(&path).map_err(|e| e.to_string())?;
+            if labels.remove(path.file_name().unwrap().to_string_lossy().as_ref()).is_some() {
+                save_labels(&labels)?;
+            }
+        }
+    }
+    let files = match fs::read_dir(root.join("Recovery")) {
+        Ok(files) => files,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut drafts = Vec::new();
+    for entry in files.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "json") || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else { continue };
+        let file_name = entry.file_name().to_string_lossy().into_owned();
+        let name = labels.get(&file_name).cloned().or_else(|| {
+            let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+            value["name"].as_str().filter(|name| !name.trim().is_empty()).map(str::to_owned)
+        }).unwrap_or_else(|| file_name.clone());
+        let modified = metadata.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        let active = path.canonicalize().is_ok_and(|file| active.contains(&file));
+        drafts.push(Draft { path: path.display().to_string(), name, file_name, modified, bytes: metadata.len(), active });
+    }
+    drafts.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.file_name.cmp(&b.file_name)));
+    Ok(drafts)
 }
 
 /// Reads the shared autosave interval from Preferences.
@@ -241,6 +310,54 @@ pub fn autosave_seconds() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_shares_classic_labels_and_protects_active_and_saved_projects() {
+        let root = std::env::temp_dir().join(format!(
+            "sl-envy-recovery-{}-{}", std::process::id(),
+            SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        fs::create_dir(&root).unwrap();
+        struct RemoveOnDrop(PathBuf);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = RemoveOnDrop(root.clone());
+
+        let directory = root.join("Recovery");
+        fs::create_dir(&directory).unwrap();
+        let draft = directory.join("draft.json");
+        let saved = root.join("project.json");
+        let nested = directory.join("nested.json");
+        let original = br#"{"name":"Interview edit"}"#;
+        fs::write(&draft, original).unwrap();
+        fs::write(&saved, original).unwrap();
+        fs::create_dir(&nested).unwrap();
+        let labels = root.join("Recovery labels.json");
+        fs::write(&labels, br#"{"draft.json":"Classic label"}"#).unwrap();
+
+        let list = recovery(&root, RecoveryAction::List, &[&draft]).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "Classic label");
+        assert_eq!(list[0].file_name, "draft.json");
+        assert!(list[0].active);
+        assert!(recovery(&root, RecoveryAction::Remove { path: &draft }, &[&draft]).is_err());
+        assert!(recovery(&root, RecoveryAction::Remove { path: &saved }, &[]).is_err());
+        assert!(recovery_path(&root, &saved).is_err());
+        assert!(recovery_path(&root, &nested).is_err());
+        assert_eq!(fs::read(&saved).unwrap(), original);
+
+        let renamed = recovery(&root, RecoveryAction::Rename { path: &draft, name: " Studio label " }, &[]).unwrap();
+        assert_eq!(renamed[0].name, "Studio label");
+        assert_eq!(fs::read(&draft).unwrap(), original);
+        let restored = recovery(&root, RecoveryAction::Rename { path: &draft, name: "" }, &[]).unwrap();
+        assert_eq!(restored[0].name, "Interview edit");
+        recovery(&root, RecoveryAction::Rename { path: &draft, name: "Before export" }, &[]).unwrap();
+        assert!(recovery(&root, RecoveryAction::Remove { path: &draft }, &[]).unwrap().is_empty());
+        assert!(!draft.exists());
+        assert_eq!(fs::read(&saved).unwrap(), original);
+        assert_eq!(fs::read_to_string(&labels).unwrap(), "{}");
+    }
 
     #[test]
     fn duration_cache_reuses_only_matching_file_fingerprints() {
