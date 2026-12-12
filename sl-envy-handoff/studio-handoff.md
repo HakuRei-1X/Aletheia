@@ -1,5 +1,30 @@
 # Sl-Envy Studio handoff
 
+## Studio 0.9.36 · 2026-12-12
+
+Céline now highlights all 119 canonical Classic help destinations in a
+populated project. Timecode requests move the viewer, including jumps to
+zero. Spoken searches rank distinct words, seek to the strongest match
+and show clickable alternatives. Editing the project invalidates old jumps.
+The existing model safety gate and visual theme are unchanged.
+
+Windows checks covered the help table, pop-out history, all six pages,
+transcript navigation, interview edits, mixer and beat requests, and Undo.
+Whisper tiny located “blue bird” at 3.74 s on an uncued clip and generated
+timed captions and a vertical promo. The recorded music shortcut transcribed
+speech over music. Accuracy on sung vocals remains unverified.
+
+132 engine, 76 Classic, 36 Studio and 24 UI tests passed. The default Rust
+runs ignored 62 opt-in tests. Svelte reported zero errors and warnings.
+The unsigned x64 NSIS setup installed the matching app and uninstalled
+cleanly. No adjacent loader DLL is needed. WebView2 setup may need internet.
+FFmpeg is required for video import. Local speech and AI runtimes and their
+models are separate.
+
+97 done, 4 partial, zero missing. Keep preview status pending Fast audio
+limiting, combined color and spatial filters, text effects and longer
+multi-source playback tests. See PARITY.md for results and test scope.
+
 ## Studio 0.9.35 · 2026-12-12
 
 File now has project rename, Deliver, Quit, recovery management and a

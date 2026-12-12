@@ -3,7 +3,7 @@
 Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which includes
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
-[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.35.
+[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.36.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -156,10 +156,10 @@ and [safety gate](engine/src/safety.rs).
 | Classic ability | Studio | Evidence or remaining work |
 | --- | --- | --- |
 | Feature discovery covering Classic's `FEATURES` entries | Done | Classic and Studio use the shared feature registry and aliases. |
-| Show me where, open exact sections and highlight controls | Partial | Studio opens pages, sections and menus and highlights available controls. Windows checks include Preview settings, Timed speed, local slow motion, velocity ramp and source range. Other destinations still need a complete check. |
+| Show me where, open exact sections and highlight controls | Done | All 119 Classic names led to the expected visible target in Windows on a populated project. Chat-only actions highlight the composer. |
 | Project facts and clip-targeted questions | Done | Deterministic answers cover numbered, named, selected and current clips. |
-| Editing actions, beat cuts, dialogue/music Whisper, looks, volume and ducking | Partial | The music shortcut used real Whisper on a voice mixed with music and on a selected track with a different main song. Missing music produced no draft. Keep and Undo passed. Continue comparing the wider parser and worker behavior with Classic. |
-| Interview promo, select quotes, find speech, remove filler/ranges, reframe and captions | Partial | Shared planner/workers cover common montage requests. Audit Classic plan coverage and behavior with real input. |
+| Editing actions, beat cuts, dialogue/music Whisper, looks, volume and ducking | Done | Compared the Classic planner and shared workers. Windows checks included volume, ducking, beat cuts, speed, black and white, and Whisper for dialogue and music. |
+| Interview promo, select quotes, find speech, remove filler/ranges, reframe and captions | Done | Verified ranked search and seek, quote selection, filler and range cuts, 9:16 reframe, timed captions, review and Undo on clips with and without an existing transcript. |
 | Activity history, step outcomes, target jumps and Review per-check findings | Done | Studio shows structured Review checks and can preview a draft at a check target. |
 | Draft preview, Keep and Undo | Done | Shared project history and app events support the draft flow. |
 | Chat history, including pop-out and return | Done | One conversation owns the running turn, composer and draft IDs. The pop-out mirrors it. |
@@ -196,6 +196,30 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | Every page and shortcut on Windows | Done | All six pages and the listed key bindings were exercised in Windows WebView2. See 0.9.35 checks below for methods and scope. |
 | Undo/redo, timing, stutter and memory | Partial | Windows verified caption position undo/redo, typed timecode and keyboard seeking. A 144-seek cache test passed with 81 KiB retained in the WebView JS heap after collection. A one-minute playback test and ten repeated project reopens passed. Longer sessions with multiple high-resolution sources still need coverage. |
 | LRCLIB, Whisper and Céline with real data | Done | Live LRCLIB, local Whisper and the installed Céline model were exercised in Studio on Windows. |
+
+### Windows checks for 0.9.36
+
+[Help](tests/studio-feature-help.mjs) matched 119 distinct Céline requests to
+visible targets in Windows WebView2. The project had a clip, a song, an extra
+track and captions. This verifies the canonical names with prerequisites met.
+[Speech search](tests/studio-speech-jumps.mjs) checked zero and nonzero
+timecodes, ranked matches, navigation and stale results after a split. On
+a clip without captions, Whisper tiny found “blue bird” at 3.74 s and
+the viewer jumped to frame 22 of second 3 at 30 fps.
+
+[Interview edits](tests/studio-interview-drafts.mjs) shortened a 10 s clip
+to 9.7 s after filler removal and 9 s after a range cut, preserving cue
+timing. A 4.55 s promo opened on the chosen quote at 2.9 s in the source.
+[Editing drafts](tests/studio-editing-drafts.mjs) checked volume, ducking,
+20 clips on detected beats, monochrome, 1.5× speed, eight dialogue cues
+and a 4.68 s vertical promo without supplied captions. Both promos used a
+3.17× center crop. Preview, Keep and Undo passed. Recorded music returned
+three timed lines from speech over music. Sung lyrics still need evaluation.
+
+All six pages, preview settings and the Céline pop-out passed repeat checks.
+The installed app matched the portable executable. It launched without a
+loader DLL or FFmpeg, reported missing FFmpeg on import, imported the same
+video with FFmpeg on PATH and uninstalled cleanly.
 
 ### Windows checks for 0.9.35
 
