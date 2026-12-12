@@ -965,7 +965,7 @@
           onfocus={(event) => { timeDraft = event.currentTarget.value; event.currentTarget.select(); }}
           oninput={(event) => (timeDraft = event.currentTarget.value)} onblur={() => (timeDraft = null)} onkeydown={submitTimecode} />
       </div>
-      <Viewer {project} onspatialerror={() => spatialFailed = true} bind:playhead {playing} {scrubbing} fast={playing ? nativeRun : canPlayNative}
+      <Viewer {project} sessionId={current?.session_id ?? 0} onspatialerror={() => spatialFailed = true} bind:playhead {playing} {scrubbing} fast={playing ? nativeRun : canPlayNative}
         lite={prefs?.lite_preview} muted={previewMuted} volume={previewVolume}
         previewScale={previewFull ? 1 : previewScale} ambient={animateAmbient}
         oncaptionedit={editCaption} oncaptioncontext={captionMenu} oncaptionmove={placeCaption}

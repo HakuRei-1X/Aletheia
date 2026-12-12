@@ -67,7 +67,34 @@ export async function checkLongPlayback({ evaluate, wait, cdp, studioPid }) {
     JSON.stringify({initialMemory,endMemory}));
   await evaluate("document.querySelector('button[aria-label=Pause]').click()");
   await wait(`!${active} || ${active}.paused`);
+  // Force a session change before opening the same recent project again.
+  const reopen = async () => {
+    const menu = "document.querySelector('.filemenu > button')";
+    await evaluate(menu + '.click()');
+    await wait("!!document.querySelector('.filemenu .menu')");
+    await evaluate("document.querySelector('.filemenu [role=menuitem]').click()");
+    await wait("document.querySelector('.title')?.textContent.trim() === 'New project'");
+    assert.equal(await evaluate("document.querySelectorAll('.monitor video[src]').length"), 0, 'Blank project retained old video sources');
+    await evaluate(menu + '.click()');
+    const recent = "document.querySelector('.filemenu button[title$=\"long-playback.json\"]')";
+    await wait('!!' + recent);
+    await evaluate(recent + '.click()');
+    await wait("document.querySelector('.title')?.textContent.trim() === 'Audio QA' && !!document.querySelector('.monitor video[src]') && !!document.querySelector('.monitor img.live:not(.hidden)')?.naturalWidth");
+  };
+  await reopen();
+  await cdp('HeapProfiler.collectGarbage');
+  const reloaded = await processTreeMemory(studioPid);
+  const warmHeap = await cdp('Runtime.getHeapUsage');
+  for (let i=0; i<10; i++) await reopen();
+  await delay(1500);
+  await cdp('HeapProfiler.collectGarbage');
+  const finalMemory = await processTreeMemory(studioPid);
+  const finalHeap = await cdp('Runtime.getHeapUsage');
+  const reopenGrowth = finalMemory.private_bytes - reloaded.private_bytes;
+  const reopenHeap = finalHeap.usedSize - warmHeap.usedSize;
+  assert.ok(reopenGrowth < 96 * 1024 ** 2 && reopenHeap < 8 * 1024 ** 2, JSON.stringify({reopenGrowth,reopenHeap}));
   return {
+    reopenGrowth, reopenHeap,
     seconds: last.seconds - initialFrame.seconds,
     decoded: frames, dropped,
     webview_retained_bytes: endHeap.usedSize - initialHeap.usedSize,

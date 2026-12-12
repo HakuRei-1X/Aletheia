@@ -12,6 +12,7 @@
 
   let {
     project,
+    sessionId,
     playhead = $bindable(0),
     playing = false,
     scrubbing = false,
@@ -29,7 +30,7 @@
     refresh = 0,
     size = $bindable({ w: 0, h: 0 }),
   }: {
-    project: ProjectView | null; playhead: number; playing?: boolean; scrubbing?: boolean; fast?: boolean;
+    project: ProjectView | null; sessionId: number; playhead: number; playing?: boolean; scrubbing?: boolean; fast?: boolean;
     lite?: boolean; muted?: boolean; volume?: number; previewScale?: number; ambient?: boolean; onend?: () => void; refresh?: number; size?: { w: number; h: number };
     onspatialerror: () => void;
     oncaptionedit: (item: ItemId, at: number) => void;
@@ -129,6 +130,26 @@
     if (JSON.stringify(plan) !== JSON.stringify(p)) plan = p;
     return plan;
   }
+  // The viewer stays mounted across File → New/Open. Detach both decoders
+  // before the new session can reuse the old plan or its pending seek.
+  $effect(() => {
+    void sessionId;
+    return () => {
+      ++planRequest;
+      clearTimeout(settle);
+      plan = null;
+      urls = {};
+      scrub = false;
+      audio.clear();
+      for (const [index, video] of videos.entries()) {
+        loaded[index] = '';
+        if (!video?.hasAttribute('src')) continue;
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      }
+    };
+  });
   // Keep the plan current while paused so scrubbing can use the videos.
   $effect(() => {
     void refresh; void project;
@@ -301,6 +322,7 @@
   // While the playhead moves fast (scrubbing), ask for a quicker half-size
   // draft; the full-size picture follows once it settles.
   let lastChange = 0;
+  let lastSession: number | undefined;
   let settle: ReturnType<typeof setTimeout> | undefined;
 
   const aspect = $derived(project && project.width > 0 && project.height > 0 ? project.width / project.height : 16 / 9);
@@ -330,7 +352,10 @@
     if (!project || fit.w < 8 || playing) return;
     const at = playhead, { w, h } = renderSize;
     const now = performance.now();
-    const quick = now - lastChange < 140;
+    // A project switch can follow another render within 140 ms. It is
+    // not a seek, so avoid bringing up a separate draft decoder for it.
+    const quick = lastSession === sessionId && now - lastChange < 140;
+    lastSession = sessionId;
     lastChange = now;
     waiting = true;
     clearTimeout(settle);
