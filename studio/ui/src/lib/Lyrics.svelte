@@ -67,6 +67,14 @@
     if (transcript) void discardLyricsDraft(transcript.id);
   });
 
+  let whisperPanel: HTMLDetailsElement;
+  export async function generateTrack(index: number) {
+    if (locked || !project.mixer.tracks.some((track) => track.index === index)) return;
+    source = String(index);
+    whisperPanel.open = true;
+    await transcribe();
+  }
+
   async function transcribe() {
     if (transcribing || locked) return;
     transcribing = true;
@@ -206,7 +214,7 @@
 
 <section class="lyrics glass enter" aria-label="Lyrics">
   <div class="bar"><span>Lyrics</span><span>{project.lyrics.length} lines</span></div>
-  <details class="transcribe">
+  <details class="transcribe" bind:this={whisperPanel}>
     <summary>Generate with Whisper</summary>
     <div class="actions">
       <label>Source

@@ -436,9 +436,10 @@ impl Draft {
     }
 }
 
-/// Finds the beats of the song (or first audio track) the timeline plays.
-pub fn beat_source(project: &Project) -> Option<PathBuf> {
-    sl_envy_engine::beats::Source::active(project, None).map(|s| s.path.to_path_buf())
+/// Reject stale indices instead of silently analyzing the main song.
+pub fn beat_source(project: &Project, track: Option<usize>) -> Option<PathBuf> {
+    if let Some(index) = track { project.audio_tracks.get(index)?; }
+    sl_envy_engine::beats::Source::active(project, track).map(|s| s.path.to_path_buf())
 }
 
 #[cfg(test)]

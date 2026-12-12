@@ -190,7 +190,8 @@
     const bottom = lanes.length ? lanes[lanes.length - 1].top + lanes[lanes.length - 1].height : RULER;
 
     // Beat grid: every fourth beat (a bar) is stronger.
-    project.beats.forEach((beat, i) => {
+    const grid = selected?.kind === 'audio' ? project.mixer.tracks[selected.index]?.beats ?? [] : project.beats;
+    grid.forEach((beat, i) => {
       const bx = x(beat);
       if (bx < -1 || bx > width + 1) return;
       g.fillStyle = i % 4 === 0 ? 'rgba(233,162,187,.22)' : 'rgba(233,162,187,.08)';
@@ -336,7 +337,7 @@
     const g = gesture;
     try {
       const result = await dragTo({ item: g.id, handle: g.handle, delta: (px - g.originX) / pps, scale: pps,
-        snap, snap_beats: snapBeats, playhead, bypass: event.altKey });
+        snap, snap_beats: snapBeats, beat_track: selected?.kind === 'audio' ? selected.index : undefined, playhead, bypass: event.altKey });
       if (gesture === g && g.seq === mine) override = { id: g.id, start: result.start, end: result.end, snapped: result.snapped };
     } catch { /* the item went away; the release ignores it */ }
   }

@@ -2,7 +2,7 @@
   import { inspect, type Edit, type Inspection, type ItemId, type ProjectView } from './api';
   import Properties from './Properties.svelte';
 
-  let { project, selected = $bindable(null), busy, onedit, onimport, onsong, onbeats }: {
+  let { project, selected = $bindable(null), busy, onedit, onimport, onsong, onbeats, onlyrics }: {
     project: ProjectView;
     selected: ItemId | null;
     busy: string;
@@ -10,10 +10,12 @@
     onimport: () => void;
     onsong: () => void;
     onbeats: () => void;
+    onlyrics: (index: number) => void;
   } = $props();
 
   const mixer = $derived(project.mixer);
   const track = $derived(selected?.kind === 'audio' ? selected : null);
+  const beats = $derived(track ? mixer.tracks[track.index]?.beats ?? [] : project.beats);
   const clip = $derived(selected?.kind === 'clip' ? selected : null);
   let loaded = $state<{ item: ItemId; info: Inspection | null } | null>(null);
   let error = $state('');
@@ -88,6 +90,9 @@
       {#if shown}
         <Properties {shown} onset={(property, value) => onedit({ op: 'set', item: track, key: property.key, value })} />
         <div class="actions">
+          <button class="ib" disabled={!!busy || project.tracks?.lock_lyrics || project.duration <= 0}
+            title="Transcribe this track with Whisper and review the draft in Lyrics"
+            onclick={() => onlyrics(track.index)}>Generate lyrics</button>
           <button class="ib" onclick={() => onedit({ op: 'delete', item: track })}>Remove track</button>
         </div>
       {:else if !error}
@@ -133,8 +138,8 @@
     </div>
     <div class="actions">
       <button class="ib" disabled={!!busy} onclick={onbeats}>Detect beats</button>
-      {#if project.beats.length}
-        <span>{project.beats.length} beats</span>
+      {#if beats.length}
+        <span>{beats.length} beats</span>
       {/if}
     </div>
   </div>

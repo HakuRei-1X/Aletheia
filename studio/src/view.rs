@@ -41,6 +41,7 @@ pub struct Mixer {
 
 #[derive(Serialize)]
 pub struct MixerTrack {
+    pub beats: Vec<f64>,
     pub index: usize,
     pub name: String,
 }
@@ -258,6 +259,7 @@ impl ProjectView {
                 song: project.song.as_deref().map(file_name),
                 song_volume: project.song_volume,
                 tracks: project.audio_tracks.iter().enumerate().map(|(index, track)| MixerTrack {
+                    beats: beats::source_beats(project, Some(index)),
                     index,
                     name: if track.name.trim().is_empty() { file_name(&track.path) } else { track.name.clone() },
                 }).collect(),
@@ -274,6 +276,23 @@ impl ProjectView {
 mod tests {
     use super::*;
     use sl_envy_engine::model::AudioTrack;
+
+    #[test]
+    fn selected_track_beats_follow_source_trim_and_speed() {
+        let mut project = Project {
+            song: Some("song.wav".into()), song_duration: Some(10.0),
+            audio_tracks: vec![AudioTrack { path: "beat.wav".into(), start: 2.0,
+                source_start: 1.0, speed: 2.0, length: 4.0, ..Default::default() }],
+            ..Default::default()
+        };
+        project.detected_beats.insert("song.wav".into(), vec![0.5]);
+        project.detected_beats.insert("beat.wav".into(), vec![0.1, 1.0, 2.0, 12.0]);
+        let view = ProjectView::new(&project, None);
+        assert_eq!(view.beats, [0.5]);
+        assert_eq!(view.mixer.tracks[0].beats, [2.0, 2.5]);
+        assert_eq!(crate::speech::beat_source(&project, Some(0)).unwrap(), project.audio_tracks[0].path);
+        assert!(crate::speech::beat_source(&project, Some(1)).is_none());
+    }
 
     #[test]
     fn mixer_includes_tracks_that_do_not_have_a_playable_range() {

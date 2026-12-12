@@ -97,7 +97,12 @@ pub fn marks<'a>(project: &'a Project, source: &Source<'_>) -> Marks<'a> {
 
 /// Detected beats of the main song (or first music track) in timeline time.
 pub fn timeline_beats(project: &Project) -> Vec<f64> {
-    let Some(source) = Source::active(project, None) else { return Vec::new() };
+    source_beats(project, None)
+}
+
+/// Timeline grid for the selected audio track, or the default music source.
+pub fn source_beats(project: &Project, track: Option<usize>) -> Vec<f64> {
+    let Some(source) = Source::active(project, track) else { return Vec::new() };
     let end = project.full_duration();
     marks(project, &source).within(0.0, end).collect()
 }

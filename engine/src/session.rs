@@ -24,7 +24,7 @@ pub struct Session {
 #[serde(tag = "op", rename_all = "lowercase")]
 pub enum Edit {
     Times { item: Item, start: f64, end: f64, #[serde(default)] track_delta: i32 },
-    Split { at: f64, snap_beats: bool },
+    Split { at: f64, snap_beats: bool, beat_track: Option<usize> },
     Delete { item: Item },
     /// One inspector change: see `inspect::set`.
     Set { item: Item, key: String, value: serde_json::Value },
@@ -101,6 +101,7 @@ pub struct DragRequest {
     pub scale: f64,
     pub snap: bool,
     pub snap_beats: bool,
+    pub beat_track: Option<usize>,
     pub playhead: f64,
     pub bypass: bool,
 }
@@ -133,8 +134,8 @@ impl Session {
         Ok(Self::from_project(project, Some(path)))
     }
 
-    fn beat_marks(&self) -> beats::Marks<'_> {
-        Source::active(&self.project, None).map(|source| beats::marks(&self.project, &source)).unwrap_or_default()
+    fn beat_marks(&self, track: Option<usize>) -> beats::Marks<'_> {
+        Source::active(&self.project, track).map(|source| beats::marks(&self.project, &source)).unwrap_or_default()
     }
 
     pub fn drag(&self, request: &DragRequest) -> Result<DragResult, String> {
@@ -143,7 +144,7 @@ impl Session {
             let (start, end) = request.item.times(&self.project);
             return Ok(DragResult { start, end, snapped: None });
         }
-        let beats = if request.snap_beats { self.beat_marks() } else { Default::default() };
+        let beats = if request.snap_beats { self.beat_marks(request.beat_track) } else { Default::default() };
         let media_end = items::media_end(&self.project, request.item);
         let drag = items::drag(&self.project, request.item, request.handle, request.delta, request.scale.max(1e-6),
             request.snap, request.playhead, media_end, beats, request.bypass);
@@ -169,10 +170,10 @@ impl Session {
                     if track_delta != 0 { p.clips[i].track = (p.clips[i].track.min(7) as i32 + track_delta).clamp(0, 7) as u32; }
                 }
             }
-            Edit::Split { at, snap_beats } => {
+            Edit::Split { at, snap_beats, beat_track } => {
                 let beat = if snap_beats {
                     let end = self.project.duration();
-                    self.beat_marks().nearest(at, beats::SNAP_SECONDS, 0.0, end)
+                    self.beat_marks(beat_track).nearest(at, beats::SNAP_SECONDS, 0.0, end)
                 } else { None };
                 if self.project.split_near_beat(at, beat).is_none() { return Ok(false); }
             }
@@ -597,11 +598,24 @@ mod tests {
     }
 
     #[test]
+    fn split_uses_selected_track_grid_instead_of_song() {
+        let mut s = session();
+        s.project.song = Some("song.wav".into());
+        s.project.audio_tracks = vec![crate::model::AudioTrack {
+            path: "track.wav".into(), start: 1.0, length: 3.0, ..Default::default()
+        }];
+        s.project.detected_beats.insert("song.wav".into(), vec![1.9]);
+        s.project.detected_beats.insert("track.wav".into(), vec![1.1]);
+        assert!(s.apply(Edit::Split { at: 2.0, snap_beats: true, beat_track: Some(0) }).unwrap());
+        assert_eq!(s.project.clip_starts().nth(1), Some(2.1));
+    }
+
+    #[test]
     fn edits_go_through_history() {
         let mut s = session();
         assert!(s.apply(Edit::Times { item: Item::Lyric(0), start: 1.5, end: 2.5, track_delta: 0 }).unwrap());
         assert_eq!((s.project.lyrics[0].start, s.project.lyrics[0].end), (1.5, 2.5));
-        assert!(s.apply(Edit::Split { at: 2.0, snap_beats: false }).unwrap());
+        assert!(s.apply(Edit::Split { at: 2.0, snap_beats: false, beat_track: None }).unwrap());
         assert_eq!(s.project.clips.len(), 3);
         assert!(s.apply(Edit::Delete { item: Item::Clip(0) }).unwrap());
         assert_eq!(s.project.clips.len(), 2);
@@ -612,14 +626,14 @@ mod tests {
         assert!(s.apply(Edit::Redo).unwrap());
         assert_eq!(s.project.clips.len(), 2);
         assert!(s.apply(Edit::Delete { item: Item::Clip(9) }).is_err());
-        assert!(!s.apply(Edit::Split { at: 99.0, snap_beats: false }).unwrap());
+        assert!(!s.apply(Edit::Split { at: 99.0, snap_beats: false, beat_track: None }).unwrap());
     }
 
     #[test]
     fn drags_snap_like_the_egui_editor() {
         let s = session();
         let request = |handle, delta, snap| DragRequest { item: Item::Lyric(0), handle, delta, scale: 100.0,
-            snap, snap_beats: false, playhead: 0.0, bypass: false };
+            snap, snap_beats: false, beat_track: None, playhead: 0.0, bypass: false };
         let free = s.drag(&request(Handle::Body, 0.3, false)).unwrap();
         assert!((free.start - 1.3).abs() < 1e-9 && (free.end - 2.3).abs() < 1e-9);
         // Within 8 px of the cut at 4 s, the end sticks to it.

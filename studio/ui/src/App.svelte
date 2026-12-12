@@ -200,7 +200,20 @@
     catch (error) { say(String(error)); }
     finally { busy = ''; }
   }
-  const findBeats = () => job('Finding beats', detectBeats, (u) => `Found ${u.project.beats.length} beats`);
+  const beatTrack = $derived(selected?.kind === 'audio' ? selected.index : undefined);
+  const grid = $derived(beatTrack === undefined ? project?.beats : project?.mixer.tracks[beatTrack]?.beats);
+  function findBeats() {
+    const index = beatTrack;
+    return job('Finding beats', () => detectBeats(index), ({ project: p }) => {
+      const times = index === undefined ? p.beats : p.mixer.tracks[index]?.beats;
+      return `Found ${times?.length ?? 0} beats`;
+    });
+  }
+  async function generateTrackLyrics(index: number) {
+    pick('Lyrics');
+    await tick();
+    await lyricsPanel?.generateTrack(index);
+  }
   const makeCaptions = () => job('Generating captions', generateCaptions, (u) => `Made ${u.project.lyrics.length} captions. Ctrl+Z to undo.`);
   let gameplayMask = $state<GameplayActivity | null>(null);
   let gameplayToken = 0;
@@ -252,7 +265,7 @@
   const pages = ['Media', 'Edit', 'Audio', 'Lyrics', 'Look', 'Deliver'] as const;
   type Page = typeof pages[number];
   let page = $state<Page>('Edit');
-  let lyricsPanel = $state<{ handleKey: (event: KeyboardEvent) => boolean }>();
+  let lyricsPanel = $state<{ generateTrack: (index: number) => Promise<void>; handleKey: (event: KeyboardEvent) => boolean }>();
   let lookPanel = $state<{ openText: () => void }>();
   let timeline = $state<{ zoomBy: (direction: -1 | 0 | 1) => void }>();
   let timeDraft = $state<string | null>(null);
@@ -393,7 +406,7 @@
     // Fast playback keeps running through an edit; only the exact player has to stop.
     if (backendStart || backendRun !== null) await stop();
     try {
-      const next = await applyEdit(edit);
+      const next = await applyEdit(edit.op === 'split' ? { ...edit, beat_track: beatTrack } : edit);
       if (!next) return false;
       current = next;
       playhead = Math.min(playhead, next.project.full_duration);
@@ -598,12 +611,12 @@
     { name: 'Select tool', detail: 'Move and trim items', keys: 'A', run: () => (tool = 'select') },
     { name: 'Blade tool', detail: 'Click a clip to cut it', keys: 'B', run: () => (tool = 'blade') },
     { name: snap ? 'Turn snapping off' : 'Turn snapping on', detail: 'Snap to edges and the playhead', keys: 'N', run: () => (snap = !snap) },
-    { name: snapBeats ? 'Stop snapping to beats' : 'Snap to beats', detail: 'Use the detected beats', enabled: !!project?.beats.length, run: () => (snapBeats = !snapBeats) },
+    { name: snapBeats ? 'Stop snapping to beats' : 'Snap to beats', detail: 'Use the detected beats', enabled: !!grid?.length, run: () => (snapBeats = !snapBeats) },
     { name: 'Inspector', detail: 'Settings for the selected item', keys: 'I', run: () => (side = 'inspector') },
     { name: 'Generate captions', detail: 'Transcribe the song with Whisper', enabled: !!project && !busy, run: makeCaptions },
     ...(busy === 'Generating captions' ? [{ name: 'Stop generating captions', detail: 'Cancel Whisper', run: () => cancelCaptions() }] : []),
     ...(gameplayMask ? [{ name: 'Cancel foreground analysis', detail: 'Stop generating the gameplay mask', run: stopGameplay }] : []),
-    { name: 'Detect beats', detail: 'Find the beats of the song', enabled: !!project && !busy, run: findBeats },
+    { name: 'Detect beats', detail: 'Find beats in the selected audio or main song', enabled: !!project && !busy, run: findBeats },
     { name: 'Cut on beats', detail: 'Split the video on every beat from the playhead', enabled: !!project?.beats.length, run: () => change({ op: 'tool', name: 'cut_beats', at: playhead, value: 1 }) },
     { name: 'Snap cuts to beats', detail: 'Move each cut onto the nearest beat', enabled: !!project?.beats.length, run: () => change({ op: 'tool', name: 'snap_cuts' }) },
     { name: 'Join clips', detail: 'Join the clip at the playhead with the next one', enabled: !!project?.clips.length, run: () => change({ op: 'tool', name: 'join', at: playhead }) },
@@ -650,7 +663,7 @@
   <div class="upper">
     {#if page === 'Audio'}
     {#if project}
-    <Audio {project} bind:selected {busy} onedit={change} onimport={() => addMedia(true)} onsong={addSong} onbeats={findBeats} />
+    <Audio {project} bind:selected {busy} onedit={change} onimport={() => addMedia(true)} onsong={addSong} onbeats={findBeats} onlyrics={generateTrackLyrics} />
     {:else}
     <section class="pool glass enter" aria-label="Audio">
       <div class="bar"><span>Audio</span></div>
@@ -752,12 +765,12 @@
       <button class="ib" class:on={tool === 'blade'} aria-pressed={tool === 'blade'} title="Click a video clip to cut it (B). S cuts at the playhead." onclick={() => (tool = 'blade')}>Blade</button>
       <span class="sep"></span>
       <button class="ib" class:on={snap} aria-pressed={snap} title="Snap to edges, the playhead and 30-second marks (N). Hold Alt to drag freely." onclick={() => (snap = !snap)}>Snap</button>
-      <button class="ib" class:on={snapBeats} aria-pressed={snapBeats} disabled={!project?.beats.length} title={project?.beats.length ? 'Snap to beats' : 'Detect beats first (Tools, Detect beats)'} onclick={() => (snapBeats = !snapBeats)}>Beats</button>
+      <button class="ib" class:on={snapBeats} aria-pressed={snapBeats} disabled={!grid?.length} title={grid?.length ? 'Snap to beats' : 'Detect beats first (Tools, Detect beats)'} onclick={() => (snapBeats = !snapBeats)}>Beats</button>
       <span class="sep"></span>
       <button class="ib" disabled={!selected} title="Delete the selected item (Delete)" onclick={() => selected && change({ op: 'delete', item: selected })}>Delete</button>
       <span class="sep"></span>
       <ToolsMenu {project} {playhead} {busy} onedit={change} onbeats={findBeats} oncaptions={makeCaptions} onprefs={() => (prefsOpen = true)} />
-      <span class="beats">{project?.beats.length ? `${project.beats.length} beats` : ''}</span>
+      <span class="beats">{grid?.length ? `${grid.length} beats` : ''}</span>
     </div>
     <Timeline bind:this={timeline} {project} bind:playhead bind:selected bind:scrubbing oncontext={timelineMenu} {tool} {snap} {snapBeats}
       videoHeight={prefs?.video_lane_height} audioHeight={prefs?.audio_lane_height}

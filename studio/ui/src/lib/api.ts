@@ -27,7 +27,7 @@ export type Handle = 'left' | 'body' | 'right';
 export interface Update { project: ProjectView; session_id: number; revision: number; can_undo: boolean; can_redo: boolean; status: string }
 export type Edit =
   | { op: 'times'; item: ItemId; start: number; end: number; track_delta?: number }
-  | { op: 'split'; at: number; snap_beats: boolean }
+  | { op: 'split'; at: number; snap_beats: boolean; beat_track?: number }
   | { op: 'delete'; item: ItemId }
   | { op: 'set'; item: ItemId; key: string; value: number | boolean | string }
   | { op: 'texts'; changes: [number, string][]; expected?: [number, string][] }
@@ -40,13 +40,13 @@ export type Edit =
   | { op: 'output'; name?: string; fps?: number; size?: OutputSize }
   | { op: 'tool'; name: string; at?: number; value?: unknown }
   | { op: 'undo' } | { op: 'redo' };
-export interface DragRequest { item: ItemId; handle: Handle; delta: number; scale: number; snap: boolean; snap_beats: boolean; playhead: number; bypass: boolean }
+export interface DragRequest { item: ItemId; handle: Handle; delta: number; scale: number; snap: boolean; snap_beats: boolean; beat_track?: number; playhead: number; bypass: boolean }
 export interface DragResult { start: number; end: number; snapped: [number, string] | null }
 export interface MediaItem { name: string; path?: string; kind: 'video' | 'audio' | 'image'; color: string | null }
 export interface Mixer {
   song: string | null;
   song_volume: number;
-  tracks: { index: number; name: string }[];
+  tracks: { index: number; name: string; beats?: number[] }[];
   ducking_enabled: boolean;
   ducking_level: number;
   ducking_ramp: number;
@@ -853,9 +853,9 @@ export function generateGameplayMask(clip: number, subject: GameplaySubject, ful
 
 export function gameplayMaskProgress() { return invoke<GameplayProgress | null>('gameplay_mask_progress'); }
 export function cancelGameplayMask() { return invoke<void>('cancel_gameplay_mask'); }
-export async function detectBeats(): Promise<Update> {
+export async function detectBeats(track?: number): Promise<Update> {
   if (!inTauri) throw new Error('Beat detection runs in the desktop app.');
-  return invoke('detect_beats');
+  return invoke('detect_beats', { track: track ?? null });
 }
 export async function toggleFullscreen(): Promise<boolean> {
   if (!inTauri) {

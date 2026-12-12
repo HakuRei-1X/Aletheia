@@ -622,21 +622,22 @@ fn cancel_captions(app: State<'_, App>) { app.captions.cancel(); }
 
 /// Finds the beats of the song so cuts can snap to them.
 #[tauri::command]
-async fn detect_beats(app: State<'_, App>) -> Result<Update, String> {
+async fn detect_beats(app: State<'_, App>, track: Option<usize>) -> Result<Update, String> {
     let (id, path) = with_session(&app, |s| {
-        let path = speech::beat_source(&s.project).ok_or("Add a song first.")?;
+        let path = speech::beat_source(&s.project, track).ok_or("Choose a playable track or add a song first.")?;
         Ok((s.id(), path))
     })?;
     let found = path.clone();
     let times = tauri::async_runtime::spawn_blocking(move || sl_envy_engine::beats::detect(&found)).await.map_err(|e| e.to_string())??;
-    if times.is_empty() { return Err("No beats found in that song.".into()); }
+    if times.is_empty() { return Err("No beats found in that source.".into()); }
     with_same_session(&app, id, |session| {
-        if speech::beat_source(&session.project).as_deref() != Some(path.as_path()) {
-            return Err("The song changed while beat detection was running.".into());
+        if speech::beat_source(&session.project, track).as_deref() != Some(path.as_path()) {
+            return Err("The audio source changed while beat detection was running.".into());
         }
         let mut next = session.project.clone();
         next.detected_beats.insert(path, times);
         session.adopt(next);
+        app.frames.set_project(session.project.clone());
         app.player.set_project(&session.project);
         Ok(update(session))
     })
