@@ -57,6 +57,7 @@ pub struct MixerTrack {
 
 #[derive(Serialize)]
 pub struct MediaItem {
+    pub id: Option<Id>,
     pub name: String,
     pub path: String,
     pub kind: &'static str,
@@ -147,24 +148,21 @@ impl ProjectView {
         let duration = project.duration();
         let full = project.full_duration();
         let mut media: Vec<MediaItem> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        let mut add = |path: &Path, name: &str, kind, color| {
-            if seen.insert(path.to_path_buf()) {
-                let name = if name.trim().is_empty() { file_name(path) } else { name.to_owned() };
-                media.push(MediaItem { name, path: path.display().to_string(), kind, color: hex(color) });
-            }
+        let mut add = |path: &Path, name: &str, kind, color, id| {
+            let name = if name.trim().is_empty() { file_name(path) } else { name.to_owned() };
+            media.push(MediaItem { name, path: path.display().to_string(), kind, color: hex(color), id });
         };
-        for clip in &project.clips {
-            add(&clip.path, &clip.name, "video", clip.timeline_color);
+        for (i, clip) in project.clips.iter().enumerate() {
+            add(&clip.path, &clip.name, "video", clip.timeline_color, Some(Id::Clip(i)));
         }
         if let Some(song) = &project.song {
-            add(song, &file_name(song), "audio", project.song_color);
+            add(song, &file_name(song), "audio", project.song_color, None);
         }
-        for track in &project.audio_tracks {
-            add(&track.path, &track.name, "audio", track.timeline_color);
+        for (i, track) in project.audio_tracks.iter().enumerate() {
+            add(&track.path, &track.name, "audio", track.timeline_color, Some(Id::Audio(i)));
         }
-        for image in &project.images {
-            add(&image.path, &image.name, "image", None);
+        for (i, image) in project.images.iter().enumerate() {
+            add(&image.path, &image.name, "image", None, Some(Id::Image(i)));
         }
         let clips = project.clips.iter().zip(project.clip_starts())
             .enumerate().map(|(i, (clip, start))| Item { color: None, id: Some(Id::Clip(i)), name: clip.name.clone(), start, end: start + clip.duration(), track: clip.track,

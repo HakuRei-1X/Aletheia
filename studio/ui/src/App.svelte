@@ -7,6 +7,8 @@
   import Library from './lib/Library.svelte';
   import FileMenu from './lib/FileMenu.svelte';
   import ProjectDetails from './lib/ProjectDetails.svelte';
+  import OpenVideo from './lib/OpenVideo.svelte';
+  import { pickVideos, type MediaItem } from './lib/api';
   import Recovery from './lib/Recovery.svelte';
   import type { LegacyImportReport } from './lib/api';
   import { thumbUrl, popOutCeline, emitAll, listenAll, onDropFiles, importSrt, exportSrt, importPaths, openAutosave, recentProjects, autosaves as listAutosaves, ago, type RecentProject, type Draft } from './lib/api';
@@ -418,6 +420,53 @@
     ] };
   }
 
+  let mediaFilter = $state('all');
+  let mediaQuery = $state('');
+  const visibleMedia = $derived((project?.media ?? []).filter(item =>
+    (mediaFilter === 'all' || mediaFilter === item.kind) && item.name.toLowerCase().includes(mediaQuery.trim().toLowerCase())));
+  const mediaId = (item: MediaItem) => item.id !== undefined ? item.id :
+    [...(project?.clips ?? []), ...(project?.audio ?? []), ...(project?.images ?? [])].find(entry => entry.name === item.name)?.id ?? null;
+  function activeMedia(item: MediaItem) {
+    const id = mediaId(item);
+    return !!id && id.kind === selected?.kind && id.index === selected.index;
+  }
+  $effect(() => {
+    const index = visibleMedia.findIndex(activeMedia);
+    if (index < 0 || page !== 'Edit') return;
+    void tick().then(() => document.querySelector('.pool .thumb[aria-pressed="true"]')?.scrollIntoView({block:'nearest'}));
+  });
+  function selectMedia(item: MediaItem) {
+    selected = mediaId(item);
+    if (item.kind === 'audio') pick('Audio');
+    else if (item.kind === 'image') pick('Look');
+    else side = 'inspector';
+  }
+
+  let videoChoice = $state<{paths: string[]; session?: number; revision?: number} | null>(null);
+  async function openVideos(paths?: string[]) {
+    if (videoChoice || projectDialog) return;
+    const session = current?.session_id;
+    try {
+      paths ??= await pickVideos() ?? [];
+      if (paths.length && current?.session_id === session) {
+        await stop();
+        videoChoice = { paths, session, revision:current?.revision };
+      }
+    } catch (error) { say(String(error)); }
+  }
+  async function chooseVideos(replace: boolean) {
+    const choice = videoChoice;
+    if (!choice || choice.session !== current?.session_id) throw Error('The open project changed.');
+    const result = await importPaths(choice.paths, playhead, replace, choice.session, choice.revision);
+    if (replace) {
+      setOpenedProject(result.update);
+      playhead = 0;
+      selected = null;
+      pick('Edit');
+    } else current = result.update;
+    if (result.errors.length) say(result.errors.join('; '));
+  }
+
   async function fresh() {
     await stop();
     setOpenedProject(await newProject());
@@ -498,6 +547,8 @@
 
   function setOpenedProject(opened: Update) {
     current = opened;
+    mediaQuery = '';
+    mediaFilter = 'all';
     legacyReport = opened.legacy_report ?? null;
     if (legacyReport) {
       projectDialog = 'report';
@@ -577,7 +628,7 @@
   }
 
   function key(event: KeyboardEvent) {
-    if (trackSettings || projectDialog) return;
+    if (trackSettings || projectDialog || videoChoice) return;
     const tag = (event.target as HTMLElement).tagName;
     if ((event.target as HTMLElement).isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || searching) return;
     if (shortcutHelp) {
@@ -660,7 +711,10 @@
     });
     onDropFiles((paths) => {
       const projects = paths.filter((p) => /\.(json|lyricsproj)$/i.test(p));
-      if (projects.length) open(projects[0]); else addPaths(paths);
+      if (videoChoice || projectDialog) return;
+      if (projects.length) open(projects[0]);
+      else if (paths.every(p => /\.(mp4|mov|mkv|avi|webm)$/i.test(p))) void openVideos(paths);
+      else addPaths(paths);
     });
     onFrame((e) => { if (backendRun !== null && e.run_id === backendRun && !e.error) playhead = e.at; });
     onStopped(backendStopped);
@@ -802,7 +856,7 @@
 {#if splash}<Splash ondone={() => (splash = false)} />{/if}
 <div class="app" class:focus={focusView || previewFull} class:previewFull>
   <header class="top glass" class:light={topbar === 'light'} data-tauri-drag-region>
-    <FileMenu canSave={!!project} hasReport={!!legacyReport} onsrt={srt} onnew={fresh} onopen={() => open()} onopenpath={(p) => open(p)}
+    <FileMenu onvideo={() => openVideos()} canSave={!!project} hasReport={!!legacyReport} onsrt={srt} onnew={fresh} onopen={() => open()} onopenpath={(p) => open(p)}
       onautosave={restore} onsave={save} onimport={() => addMedia()} onlibrary={() => pick('Media')}
       onrecovery={() => projectDialog = 'autosaves'} onreport={() => projectDialog = 'report'} onrename={() => projectDialog = 'rename'}
       ondeliver={() => pick('Deliver')} onquit={() => windowAction('close')} />
@@ -854,7 +908,14 @@
     <Library onimport={addPaths} />
     {:else if page !== 'Edit' || !project || prefs?.show_media_pool !== false}
     <section class="pool glass enter" aria-label="Media pool">
-      <div class="bar"><span>Media</span><span class="poolbar">{project ? `${project.media.length} items` : ''}{#if project}<button class="ib" onclick={() => addMedia()} title="Import videos, sounds or pictures (Ctrl+I)">+ Import</button>{/if}</span></div>
+      <div class="bar"><span>Media</span><span class="poolbar">{project ? `${visibleMedia.length} items` : ''}{#if project}
+        <button class="ib" aria-label="Filter media" class:on={mediaFilter !== 'all' || !!mediaQuery} popovertarget="media-filter">Filter</button>
+        <div id="media-filter" popover="auto">
+          <input type="search" aria-label="Search media" placeholder="Search media" bind:value={mediaQuery} />
+          <select aria-label="Media type" bind:value={mediaFilter}>
+            <option value="all">All</option><option value="video">Video</option><option value="audio">Audio</option><option value="image">Images</option>
+          </select>
+        </div><button class="ib" onclick={() => addMedia()} title="Import videos, sounds or pictures (Ctrl+I)">+ Import</button>{/if}</span></div>
       {#if project && !project.media.length}
         <div class="welcome">
           <p>Add videos, a song or pictures to start. Sounds and pictures land at the playhead.</p>
@@ -862,15 +923,17 @@
         </div>
       {:else if project}
         <div class="grid">
-          {#each project.media as item, i (i)}
-            <div class="thumb" role="listitem" draggable={!!item.path} title={item.path ? 'Drag onto the timeline' : item.name}
+          {#each visibleMedia as item, i (i)}
+            <button class="thumb" aria-pressed={activeMedia(item)} onclick={() => selectMedia(item)} draggable={!!item.path} title={item.path ? 'Drag onto the timeline' : item.name}
               ondragstart={(e) => { if (item.path) { e.dataTransfer!.setData('application/x-slenvy-paths', JSON.stringify([item.path])); e.dataTransfer!.effectAllowed = 'copy'; } }}>
-              <div class="swatch" style:background={kinds[item.kind]} style:box-shadow={item.color ? `inset 0 -3px 0 ${item.color}` : 'none'}>
-                {#if item.path && item.kind !== 'audio' && thumbUrl(item.path)}<img src={thumbUrl(item.path)} alt="" loading="lazy" onerror={(e) => ((e.currentTarget as HTMLImageElement).style.display = 'none')} />{/if}
+              <span class="swatch" style:background={kinds[item.kind]} style:box-shadow={item.color ? `inset 0 -3px 0 ${item.color}` : 'none'}>
+                {#if item.path && item.kind !== 'audio' && thumbUrl(item.path)}<img src={thumbUrl(item.path)} alt="" loading="lazy" onload={(e) => (e.currentTarget as HTMLImageElement).style.display = ''} onerror={(e) => ((e.currentTarget as HTMLImageElement).style.display = 'none')} />{/if}
                 <span>{item.kind}</span>
-              </div>
+              </span>
               <span class="name" title={item.name}>{item.name}</span>
-            </div>
+            </button>
+          {:else}
+            <span class="empty-pool">No matching media</span>
           {/each}
         </div>
       {:else}
@@ -960,6 +1023,7 @@
     </nav>
   </section>
 
+  {#if videoChoice}<OpenVideo count={videoChoice.paths.length} hasProject={!!project} onchoose={chooseVideos} onclose={() => videoChoice = null} />{/if}
   {#if searching}<Palette {actions} onclose={() => (searching = false)} />{/if}
   {#if ctx}<ContextMenu x={ctx.x} y={ctx.y} items={ctx.items} onclose={() => (ctx = null)} />{/if}
   {#if trackSettings}<Tracks initial={trackSettings} onapply={commitTracks} onclose={() => trackSettings = null} />{/if}
@@ -1026,7 +1090,13 @@
   .pool { width: 360px; flex: none; transition: width .3s cubic-bezier(.2,.8,.2,1); display: flex; flex-direction: column; min-height: 0; }
   .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 12px; overflow-y: auto; align-content: start; }
   .thumb { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
-  .thumb { transition: transform .18s ease; }
+  .thumb { transition: transform .18s ease; background: transparent; border: 0; padding: 0; text-align: left; align-items: stretch; }
+  .thumb[aria-pressed=true] .swatch { outline: 2px solid var(--rose); }
+  .empty-pool { grid-column: 1 / -1; color: var(--muted); }
+  [popovertarget="media-filter"] { anchor-name: --media-filter; }
+  #media-filter { position: fixed; position-anchor: --media-filter; inset: auto; top: anchor(bottom); left: anchor(left); margin: 5px 0; padding: 8px;
+    color: var(--text); background: #232328; border: 1px solid var(--hair); border-radius: 8px; }
+  #media-filter input, #media-filter select { padding: 5px; border: 1px solid var(--hair); color: var(--text); background: #17171b; border-radius: 5px; font: inherit; }
   .thumb:hover { transform: translateY(-2px); }
   .swatch img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
   .swatch span { position: relative; text-shadow: 0 1px 2px #000; }

@@ -3,9 +3,9 @@
   import { ago, autosaves, recentProjects, type Draft, type RecentProject } from './api';
   import { liquid } from './liquid';
 
-  let { canSave, hasReport, onsrt, onnew, onopen, onopenpath, onautosave, onsave, onimport, onlibrary,
+  let { canSave, hasReport, onsrt, onnew, onopen, onvideo, onopenpath, onautosave, onsave, onimport, onlibrary,
     onrecovery, onreport, onrename, ondeliver, onquit }: {
-    canSave: boolean; onsrt: (out: boolean) => void; onnew: () => void; onopen: () => void; onopenpath: (path: string) => void;
+    canSave: boolean; onsrt: (out: boolean) => void; onnew: () => void; onopen: () => void; onvideo: () => void; onopenpath: (path: string) => void;
     onautosave: (path: string) => void; onsave: (saveAs: boolean) => void; onimport: () => void; onlibrary: () => void;
     hasReport: boolean; onrecovery: () => void; onreport: () => void; onrename: () => void; ondeliver: () => void; onquit: () => void;
   } = $props();
@@ -28,6 +28,7 @@
     <div class="menu" role="menu" use:liquid={{ radius: 10, strength: 36, blur: 8 }}>
       <button role="menuitem" onclick={run(onnew)}>New project<kbd>Ctrl N</kbd></button>
       <button role="menuitem" onclick={run(onopen)}>Open…<kbd>Ctrl O</kbd></button>
+      <button role="menuitem" onclick={run(onvideo)}>Open video…</button>
       <button role="menuitem" disabled={!canSave} onclick={run(() => onsave(false))}>Save<kbd>Ctrl S</kbd></button>
       <button role="menuitem" disabled={!canSave} onclick={run(() => onsave(true))}>Save as…<kbd>Ctrl Shift S</kbd></button>
       <button role="menuitem" disabled={!canSave} onclick={run(onrename)}>Rename project…</button>

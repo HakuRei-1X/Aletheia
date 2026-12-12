@@ -59,7 +59,10 @@ fn refresh_project(app: &App, session: &Session) {
 }
 
 fn replace_session(app: &App, session: Session) -> Update {
-    let mut current = app.session.lock().unwrap();
+    install_session(app, &mut app.session.lock().unwrap(), session)
+}
+
+fn install_session(app: &App, current: &mut Option<Session>, session: Session) -> Update {
     app.captions.cancel();
     app.gameplay_mask.cancel();
     *app.lyrics_draft.lock().unwrap() = None;
@@ -249,20 +252,76 @@ async fn clip_durations(paths: Vec<String>) -> Result<Vec<(String, Option<f64>)>
     tauri::async_runtime::spawn_blocking(move || library::durations(paths)).await.map_err(|e| e.to_string())
 }
 
-/// Adds files picked in the library (sounds and pictures at the playhead).
 #[tauri::command]
-async fn import_paths(app: State<'_, App>, paths: Vec<String>, at: f64) -> Result<serde_json::Value, String> {
+async fn pick_videos() -> Option<Vec<String>> {
+    rfd::AsyncFileDialog::new().set_title("Open video")
+        .add_filter("Video", sl_envy_engine::import::VIDEO).pick_files().await
+        .map(|files| files.iter().map(|f| f.path().display().to_string()).collect())
+}
+
+/// Probe outside the session lock. A delayed import must never target a different project.
+#[tauri::command]
+async fn import_paths(app: State<'_, App>, paths: Vec<String>, at: f64,
+    replace: Option<bool>, session_id: Option<u64>, revision: Option<u64>) -> Result<serde_json::Value, String> {
     use sl_envy_engine::import;
-    if app.session.lock().unwrap().is_none() { *app.session.lock().unwrap() = Some(Session::new_project()); }
+    let replace = replace.unwrap_or(false);
+    let initial = app.session.lock().unwrap().as_ref().map(Session::id);
+    if session_id.is_some() && session_id != initial { return Err("The open project changed.".into()); }
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-    let (items, errors) = tauri::async_runtime::spawn_blocking(move || import::prepare(&paths, at)).await.map_err(|e| e.to_string())?;
-    with_session(&app, |session| {
-        let added = session.import(items);
-        app.player.pause();
-        app.player.set_project(&session.project);
-        app.frames.set_project(session.project.clone());
-        Ok(serde_json::json!({ "update": update(session), "added": added, "errors": errors }))
-    })
+    let (items, errors) = tauri::async_runtime::spawn_blocking(move || import::prepare(&paths, at))
+        .await.map_err(|e| e.to_string())?;
+    let mut current = app.session.lock().unwrap();
+    if current.as_ref().map(Session::id) != initial { return Err("The open project changed.".into()); }
+    if replace {
+        if !errors.is_empty() { return Err(errors.join("; ")); }
+        let mut next = video_project(items)?;
+        if let Some(previous) = current.as_mut() {
+            if revision != Some(previous.revision()) || session_id != initial {
+                return Err("The project changed. Choose the video again.".into());
+            }
+            previous.history.sync(true)?;
+        }
+        next.history.sync(true)?;
+        let added = next.project.clips.len();
+        let opened = install_session(&app, &mut current, next);
+        return Ok(serde_json::json!({ "update": opened, "added": added, "errors": errors }));
+    }
+    let session = current.get_or_insert_with(Session::new_project);
+    let added = session.import(items);
+    if added > 0 { refresh_project(&app, session); }
+    Ok(serde_json::json!({ "update": update(session), "added": added, "errors": errors }))
+}
+
+fn video_project(items: Vec<sl_envy_engine::import::Imported>) -> Result<Session, String> {
+    use sl_envy_engine::import::{add, Imported};
+    let Some(Imported::Video(first)) = items.first() else { return Err("Choose a video file.".into()); };
+    if items.iter().any(|item| !matches!(item, Imported::Video(_))) {
+        return Err("Choose only video files for a new video project.".into());
+    }
+    let mut project = sl_envy_engine::model::Project {
+        name: first.path.file_stem().map(|s| s.to_string_lossy().into_owned())
+            .filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "New video project".into()),
+        ..Default::default()
+    };
+    add(&mut project, items);
+    let mut next = Session::new_project();
+    next.adopt(project);
+    Ok(next)
+}
+
+#[test]
+fn new_video_project_keeps_duplicate_sources_independently_selectable() {
+    use sl_envy_engine::{import::Imported, model::Clip, items::Item};
+    assert!(video_project(vec![]).is_err());
+    let clip: Clip = serde_json::from_value(serde_json::json!({
+        "path":"Evening.mp4", "name":"Evening", "source_start":0, "source_end":3, "fps":30,
+        "width":1280, "height":720, "has_audio":false
+    })).unwrap();
+    let session = video_project(vec![Imported::Video(clip.clone()), Imported::Video(clip)]).unwrap();
+    assert_eq!(session.project.name, "Evening");
+    let view = view::ProjectView::new(&session.project, None);
+    assert_eq!(view.media.len(), 2);
+    assert!(matches!(view.media[1].id, Some(Item::Clip(1))));
 }
 
 /// Replaces the captions with an .srt file, as one undoable step.
@@ -795,7 +854,7 @@ fn main() {
                 _ => responder.respond(missing()),
             }
         })
-        .invoke_handler(tauri::generate_handler![tracks::apply_tracks, preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, import_paths, recent_projects, autosaves, rename_autosave, remove_autosave, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, copy_clip, inspect, waveform, filmstrip, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted, set_preview_volume])
+        .invoke_handler(tauri::generate_handler![tracks::apply_tracks, preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, pick_videos, import_paths, recent_projects, autosaves, rename_autosave, remove_autosave, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, copy_clip, inspect, waveform, filmstrip, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted, set_preview_volume])
         .run(tauri::generate_context!())
         .expect("Sl-Envy Studio could not start");
 }

@@ -56,7 +56,7 @@ export type Edit =
   | { op: 'undo' } | { op: 'redo' };
 export interface DragRequest { item: ItemId; handle: Handle; delta: number; scale: number; snap: boolean; snap_beats: boolean; beat_track?: number; playhead: number; bypass: boolean }
 export interface DragResult { start: number; end: number; snapped: [number, string] | null }
-export interface MediaItem { name: string; path?: string; kind: 'video' | 'audio' | 'image'; color: string | null }
+export interface MediaItem { id?: ItemId | null; name: string; path?: string; kind: 'video' | 'audio' | 'image'; color: string | null }
 export interface Mixer {
   song: string | null;
   song_volume: number;
@@ -106,14 +106,14 @@ export async function importMedia(at: number, audioOnly = false): Promise<{ upda
       const index = p.mixer.tracks.length;
       p.mixer.tracks.push({ index, name });
       p.audio.push({ id: { kind: 'audio', index }, name, start: at, end: at + 8, track: p.audio.length });
-      p.media.push({ name, kind: 'audio', color: null });
+      p.media.push({ name, kind: 'audio', id: {kind:'audio',index}, color: null });
       p.duration = Math.max(p.duration, at + 8);
       p.full_duration = Math.max(p.full_duration, p.duration);
       return { update: demo.update('Imported 1 file'), added: 1, errors: [] };
     }
     const start = p.clips.length ? p.clips[p.clips.length - 1].end : 0;
     p.clips.push({ id: { kind: 'clip', index: p.clips.length }, name: 'imported.mp4', start, end: start + 8, track: 0 });
-    p.media.push({ name: 'imported.mp4', kind: 'video', color: null });
+    p.media.push({ name: 'imported.mp4', kind: 'video', id: p.clips.at(-1)?.id, color: null });
     p.duration = Math.max(p.duration, start + 8);
     p.full_duration = Math.max(p.full_duration, p.duration);
     return { update: demo.update('Imported 1 file'), added: 1, errors: [] };
@@ -731,20 +731,26 @@ export function thumbUrl(path: string): string {
   const windows = navigator.userAgent.includes('Windows');
   return (windows ? 'http://slenvy.localhost/thumb' : 'slenvy://localhost/thumb') + '?path=' + encodeURIComponent(path);
 }
-export async function importPaths(paths: string[], at: number): Promise<{ update: Update; added: number; errors: string[] }> {
+export const pickVideos = () => inTauri ? invoke<string[] | null>('pick_videos') : Promise.resolve(['Evening.mp4']);
+
+export async function importPaths(paths: string[], at: number, replace = false, sessionId?: number, revision?: number): Promise<{ update: Update; added: number; errors: string[] }> {
   if (!inTauri) {
+    if (replace) {
+      await newProject();
+      demo.project!.name = paths[0].split(/[\\/]/).pop()!.replace(/\.[^.]+$/, '');
+    }
     if (!demo.project) demo.open();
     const p = demo.project!;
     for (const path of paths) {
       const name = path.split('\\').pop()!;
       const start = p.clips.length ? p.clips[p.clips.length - 1].end : 0;
       p.clips.push({ id: { kind: 'clip', index: p.clips.length }, name, start, end: start + 8, track: 0 });
-      p.media.push({ name, kind: 'video', color: null });
+      p.media.push({ name, path, kind: 'video', id: p.clips.at(-1)?.id, color: null });
       p.duration = Math.max(p.duration, start + 8);
     }
     return { update: demo.update(), added: paths.length, errors: [] };
   }
-  return invoke('import_paths', { paths, at });
+  return invoke('import_paths', { paths, at, replace, sessionId, revision });
 }
 export async function recentProjects(): Promise<RecentProject[]> {
   if (!inTauri) return [{ name: 'Nightfall Edit', path: 'D:\\Edits\\nightfall.json' }, { name: 'Ace montage', path: 'D:\\Edits\\ace.json' }];
