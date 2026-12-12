@@ -1,5 +1,21 @@
 # Sl-Envy Studio handoff
 
+## Studio 0.9.28 · 2026-12-12
+
+Classic and Studio share the Windows Media Foundation decoder. In Studio,
+eligible scrub frames use a reusable source reader and a separate draft cache.
+The shared FFmpeg graph still provides settled pictures and frames with active
+compositing or effects. Formats that Media Foundation cannot open use the same
+fallback. Studio shows the decoder and timing in the existing viewer status.
+
+On a 720p H.264 test clip, the first native draft took 612 ms. Warm drafts
+took 14 ms versus 1,060 ms through Exact at the same preview size. The Windows
+test compared the pixels, verified portrait letterboxing and caption fallback,
+and dragged and released the playhead to check the transition back to Exact.
+The Windows installer passed install and uninstall. 191 Classic/engine tests,
+26 Studio tests, nine frontend tests and both native decoder checks passed.
+Studio remains a preview while the Fast effect and regression rows are open.
+
 ## Studio 0.9.27 · 2026-12-12
 
 Look → Overlays & key → Chroma key & matte can analyze characters or
