@@ -23,6 +23,21 @@ portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
 
+## Studio 0.9.42 · 2026-12-12
+
+Rei picked Cuberto’s droplet lift for the tabs and requested simple motion.
+Keep the normal tab visible during a drag, one brief bounce and a subtle
+highlight on the chosen panel. The old glossy shape and floating labels are
+gone. Preview volume, scale, play, pause and suggestions now have short
+feedback on interaction. Keep motion out of the video and timeline.
+Read [the references and checks](../PARITY.md#motion-refinement-in-0942).
+
+The expanded checklist stays at 104/115 (90.4%). These are refinements to
+the existing workspace row. Continue step 2 in CELINE-GOAL.md. Outputs are
+Sl-Envy-Studio-0.9.42.exe and installer/Sl-Envy-Studio-0.9.42-Setup.exe,
+unsigned, with separate FFmpeg and AI runtimes. Studio-0.9.42-motion.mp4
+is a close-up of a scripted gesture with the animation sampled in steps.
+
 ## Studio 0.9.41 · 2026-12-12
 
 Rei requested thinner framing, quieter Céline suggestions, and the ability to

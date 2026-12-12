@@ -3,7 +3,7 @@
 Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which includes
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
-[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.41.
+[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.42.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -220,6 +220,52 @@ pass. Run the implementation from that file in order.
 | Editing quality against Sol and Sonnet | Missing | Compare equivalent editing tasks and actual results against identified references. |
 | Reference searches and public links with consent | Done | Live Wikipedia and public page checks, one approval per lookup, no automatic edits. Optional Brave integration tested with fixtures only. |
 | Report potentially harmful Céline behavior | Partial | Report review and copy work. Private receiver tested locally. No live inbox is configured for automatic delivery after approval. |
+
+### Motion refinement in 0.9.42
+
+Rei chose a small bounce modeled on [Cuberto's Liquid Tab Bar](https://dribbble.com/shots/12237244-Liquid-Tab-Bar).
+A single droplet lifts the plain tab and falls back. The selected panel gets
+an outline and a faint tint. No new panel labels, lens highlights or persistent
+animation. Pulling sideways reorders the tabs without triggering the drop.
+
+Other Cuberto references and how they informed Studio's controls
+
+| Reference | Adaptation in Studio |
+| --- | --- |
+| [Music Player Interaction](https://dribbble.com/shots/5020538-Music-Player-Interaction) | Play changes to Pause within the same button in 140 ms. Its accessible name follows playback state immediately. |
+| [Emotional Slider](https://cuberto.com/blog/emotional-slider-animation-in-after-effects/) | Accent the volume or scale readout while adjusting the preview slider by pointer or keyboard. Keep the number and slider in place. |
+| [Fluid Card](https://cuberto.com/blog/fluid-card-animation-after-effects/) | Preview settings and Céline suggestions open from their buttons with a 3 px movement. The controls work immediately. |
+
+Motion uses local SVG and CSS. Reduced motion disables the pull effect
+and transitions. [Desktop tab tests](tests/studio-workspace.mjs) cover
+release, reordering, placement, and reduced motion. [Transport checks](tests/studio-preview-settings.mjs)
+verify both icon shapes, preview controls and page navigation.
+
+292 default tests passed (134 engine, 80 Classic, 45 Studio and 33 UI).
+The release passed Windows desktop gesture, transport, mirrored chat,
+reference consent, report preview, install, FFmpeg and uninstall checks.
+For reliable recordings, use one desktop session and capture the full
+WebView. Some attempts using a cropped capture lost the drag during
+recording. The separate gesture test passed.
+
+### Scrub latency in 0.9.42
+
+[Remeasured all four releases](tests/studio-scrub-042.json) using the
+[same test](tests/studio-scrub-latency.mjs) and 720p source, requesting
+640 × 360. Each row shows three launches, 18 warm drag samples and
+three settled and cached samples. All times are medians in milliseconds.
+
+| Studio | Drag | Change in 0.9.42 drag time | Uncached Exact | Cached Exact |
+| --- | ---: | ---: | ---: | ---: |
+| 0.9.39 | 10.60 | 7.5% more | 1490.2 | 0.9 |
+| 0.9.40 | 13.00 | 12.3% less | 1587.6 | 0.9 |
+| 0.9.41 | 12.75 | 10.6% less | 1594.7 | 1.0 |
+| 0.9.42 | 11.40 | current | 1561.4 | 1.6 |
+
+The current release's per-run drag medians range from 9.95 to 12.85 ms.
+Run-to-run variation overlaps all four versions. This comparison does
+not establish a general improvement in speed. Cached Exact took longer
+in this sample. Uncached Exact still takes roughly a second and a half.
 
 ### Workspace refinement requested after 0.9.40
 
