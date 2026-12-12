@@ -37,7 +37,7 @@ struct FrameCache {
 
 impl FrameCache {
     fn get(&mut self, request: Request) -> Option<Picture> {
-        let index = self.entries.iter().position(|(key, _)| *key == request)?;
+        let index = self.entries.iter().position(|(key, _)| same_picture(*key, request))?;
         let entry = self.entries.remove(index)?;
         let image = entry.1.clone();
         self.entries.push_back(entry);
@@ -47,7 +47,7 @@ impl FrameCache {
     fn insert(&mut self, request: Request, image: Picture) {
         let bytes = image.jpeg.len();
         if bytes > CACHE_BYTES { return; }
-        if let Some(index) = self.entries.iter().position(|(key, _)| *key == request) {
+        if let Some(index) = self.entries.iter().position(|(key, _)| same_picture(*key, request)) {
             self.bytes -= self.entries.remove(index).unwrap().1.jpeg.len();
         }
         while self.entries.len() >= CACHE_FRAMES || self.bytes + bytes > CACHE_BYTES {
@@ -58,6 +58,21 @@ impl FrameCache {
     }
 }
 
+// The viewer snaps scrubbing to project ticks. Predict at most one
+// adjacent tick and only after a short forward move, never on a random seek.
+fn predict(prev:Request, now:Request, fps:f64)->Option<Request>{
+    if !now.draft || !prev.draft || now.width!=prev.width || now.height!=prev.height
+        || now.width.max(now.height)>640 || !(1.0..=240.0).contains(&fps) {return None;}
+    let tick=now.at*fps;
+    let delta=(now.at-prev.at)*fps;
+    if (tick-tick.round()).abs()>1e-7 || !(0.99..=4.01).contains(&delta) {return None;}
+    Some(Request{at:(tick.round()+1.)/fps,..now})
+}
+
+fn same_picture(a:Request,b:Request)->bool{
+    a==b || (a.draft && b.draft && a.width==b.width && a.height==b.height && (a.at-b.at).abs()<1e-10)
+}
+
 #[derive(Default)]
 struct Shared {
     project: Option<Arc<Project>>,
@@ -65,6 +80,8 @@ struct Shared {
     revision: u64,
     reader_epoch: u64,
     wanted: Option<(Request, u64)>,
+    last_scrub: Option<(Request,u64)>,
+    ahead: Option<(Request,Request,u64)>,
     next_request: u64,
     last_exact: u64,
     published_request: u64,
@@ -77,6 +94,8 @@ struct Shared {
 
 impl Shared {
     fn retire_readers(&mut self) {
+        self.last_scrub=None;
+        self.ahead=None;
         self.reader_epoch += 1;
         self.revision += 1;
         self.wanted = None;
@@ -189,6 +208,8 @@ impl Frames {
         shared.revision += 1;
         shared.latest = None;
         shared.cache = FrameCache::default();
+        shared.last_scrub=None;
+        shared.ahead=None;
         shared.wanted = None;
         wake.notify_all();
     }
@@ -202,10 +223,19 @@ impl Frames {
         shared.next_request += 1;
         let ticket = shared.next_request;
         if !draft { shared.last_exact = ticket; }
+        #[cfg(windows)]
+        if draft {
+            shared.ahead = shared.last_scrub.and_then(|(prev,_)| {
+                let next=predict(prev,request,shared.project.as_ref()?.fps)?;
+                (!shared.cache.entries.iter().any(|(k,_)| same_picture(*k,next))).then_some((request,next,ticket))
+            });
+            shared.last_scrub=Some((request,ticket));
+        }
         if let Some(image) = shared.cache.get(request) {
             shared.wanted = None;
             let id = shared.publish_still(ticket, Some(image.jpeg)).expect("latest request is publishable");
             drop(shared);
+            if draft {wake.notify_all();}
             self.news.notify_all();
             let _ = self.app.emit("frame", FrameEvent { id, at, ms: 0, error: None, run_id: None, cached: true, native_draft: image.native_draft });
         } else {
@@ -243,6 +273,29 @@ fn run(app: AppHandle, shared: Arc<(Mutex<Shared>, Condvar)>, news: Arc<Condvar>
                     native = Default::default();
                     state = lock.lock().unwrap();
                     continue;
+                }
+                // Run only on the existing draft thread. A speculative picture
+                // never publishes a frame or starts an FFmpeg fallback.
+                #[cfg(windows)]
+                if draft && !state.wanted.is_some_and(|(r,_)|r.draft) {
+                    if let (Some((from,next,ticket)),Some(project))=(state.ahead.take(),state.project.clone()) {
+                        let revision=state.revision;
+                        drop(state);
+                        let obsolete=|s:&Shared| s.revision!=revision || s.last_scrub!=Some((from,ticket));
+                        let same_source=preview::native_draft_source(&project,from.at)
+                            .zip(preview::native_draft_source(&project,next.at))
+                            .is_some_and(|((a,t),(b,u))|std::ptr::eq(a,b) && u>=t && u-t<=0.28);
+                        let image=if same_source {
+                            native.jpeg(&project,next.at,next.width,next.height,true,||obsolete(&lock.lock().unwrap()))
+                        } else {None};
+                        state=lock.lock().unwrap();
+                        if !obsolete(&state) {
+                            if let Some(bytes)=image {
+                                state.cache.insert(next,Picture{jpeg:Arc::new(bytes),native_draft:true});
+                            }
+                        }
+                        continue;
+                    }
                 }
                 match (state.take_request(draft), state.project.clone()) {
                     (Some((request, ticket)), Some(project)) => {
@@ -300,6 +353,21 @@ mod tests {
         assert!(cache.get(frame(1.0)).is_none());
         assert!(cache.get(Request { width: 320, ..frame(0.0) }).is_none());
         assert_eq!(cache.entries.len(), CACHE_FRAMES);
+    }
+
+    #[test]
+    fn lookahead_is_bounded_to_forward_scrubs_and_dies_on_playback(){
+        let scrub=|at| Request{draft:true,width:640,height:360,..frame(at)};
+        let next=predict(scrub(1.),scrub(1.+1./30.),30.).unwrap();
+        assert!(same_picture(next,scrub(32./30.)));
+        assert!(!same_picture(next,Request{draft:false,..next}));
+        assert!(!same_picture(next,scrub(next.at+0.001)));
+        assert!(predict(next,scrub(1.),30.).is_none());
+        assert!(predict(next,scrub(9.),30.).is_none());
+        assert!(predict(next,scrub(1.11),30.).is_none());
+        let mut s=Shared{last_scrub:Some((next,2)),ahead:Some((scrub(1.),next,2)),..Default::default()};
+        s.retire_readers();
+        assert!(s.ahead.is_none() && s.last_scrub.is_none());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "aletheia"
-version = "0.9.51"
+version = "0.9.52"
 edition = "2021"
 description = "Aletheia video editor"
 
@@ -23,6 +23,7 @@ rfd = "0.15"
 tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
+jpeg-encoder = { version = "=0.6.1", features = ["simd"] }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
 
 [profile.release]

@@ -24,14 +24,23 @@ export async function measureScrubbing({evaluate,wait}) {
       throw Error('Frame timeout '+at);
     }
     await sample(.125,true);
-    const waits=[];
+    const waits=[], workerMs=[];
     for(let i=0;i<6;i++){
       await request(2.1+i/24,false);
       await sleep(45);
       waits.push(await sample(.25+i/24,true));
+      workerMs.push(seen.find(p=>p.at===.25+i/24).ms);
     }
     const settled=await sample(1.9,false);
     const cached=await sample(1.9,false);
-    return {waits,settled,cached};
+    const hits=seen.filter(p=>p.native_draft && p.cached && p.at>=.25 && p.at<.5).length;
+    // Preserve the original sequence above. Then test uncached changes of
+    // direction far enough apart that adjacent prefetch cannot serve them.
+    const jumps=[];
+    for(const tick of [23,1,20,4,17,2]) {
+      jumps.push(await sample(tick/24,true));
+      if(seen.find(p=>p.at===tick/24).cached) throw Error('Unexpected warm jump');
+    }
+    return {waits,settled,cached,workerMs,hits,jumps};
   })()`);
 }

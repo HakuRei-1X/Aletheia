@@ -87,11 +87,33 @@ impl NativeDraft {
         if cancelled() || stamp + 0.000_001 < clip.source_start || stamp >= clip.source_end { return None; }
         if !draft_request && (stamp-source_time).abs()>0.0005 { return None; }
         let pixels = letterbox(pixels, content, output);
+        if draft_request {
+            if let Some(bytes)=scrub_jpeg(pixels.as_flattened(),width,height){return Some(bytes);}
+        }
         let mut jpeg = Vec::new();
         JpegEncoder::new_with_quality(&mut jpeg, if draft_request {92} else {97})
             .encode(pixels.as_flattened(), width, height, ExtendedColorType::Rgb8).ok()?;
         Some(jpeg)
     }
+}
+
+// Runtime SIMD dispatch on supported CPUs. Keep 4:4:4 for colored text and HUDs.
+fn scrub_jpeg(rgb:&[u8],width:u32,height:u32)->Option<Vec<u8>>{
+    let mut bytes=Vec::with_capacity(rgb.len()/8);
+    let mut encoder=jpeg_encoder::Encoder::new(&mut bytes,92);
+    encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_1_1);
+    encoder.encode(rgb,width.try_into().ok()?,height.try_into().ok()?,jpeg_encoder::ColorType::Rgb).ok()?;
+    Some(bytes)
+}
+
+#[test]
+fn scrub_jpeg_preserves_fine_color_and_odd_dimensions(){
+    let pixels:Vec<u8>=(0..33*17).flat_map(|i|if i%2==0{[230u8,12,48]}else{[13,60,244]}).collect();
+    let bytes=scrub_jpeg(&pixels,33,17).unwrap();
+    let decoded=image::load_from_memory(&bytes).unwrap().to_rgb8();
+    assert_eq!(decoded.dimensions(),(33,17));
+    let errors:u32=decoded.as_raw().iter().zip(&pixels).map(|(a,b)|u32::from(a.abs_diff(*b))).sum();
+    assert!(errors<6*pixels.len() as u32);
 }
 
 #[cfg(test)]
