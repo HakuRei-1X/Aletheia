@@ -78,6 +78,7 @@ pub fn inspect(p: &Project, item: Item) -> Option<Inspection> {
                 number("source_start", "Source in", "Source", c.source_start, 0.0, (c.source_end - 0.01).max(0.0), 0.01, "s"),
                 number("source_end", "Source out", "Source", c.source_end, c.source_start + 0.01,
                     c.media_duration.unwrap_or(36000.0).max(c.source_end), 0.01, "s"),
+                info("duration", "Length on timeline", "Source", format!("{length:.2} s")),
                 info("format", "Format", "Source", format!("{}×{} · {:.3} fps", c.width, c.height, c.fps)),
                 info("file", "File", "Source", file_name(&c.path)),
             ] }
@@ -119,6 +120,14 @@ pub fn inspect(p: &Project, item: Item) -> Option<Inspection> {
                 number("rotation", "Rotation", "Position", m.rotation, -360.0, 360.0, 1.0, "°"),
                 number("opacity", "Opacity", "Look", f64::from(m.opacity), 0.0, 100.0, 1.0, "%"),
                 number("blur", "Blur", "Look", m.blur, 0.0, 100.0, 0.5, ""),
+            ] }
+        }
+        Item::Slow(i) => {
+            let r = &p.slows[i];
+            Inspection { title: format!("Speed range {}", i + 1), kind: "Timed speed", properties: vec![
+                number("start", "Start", "Range", r.start, 0.0, (r.end - 0.01).max(0.0), 0.01, "s"),
+                number("end", "End", "Range", r.end, r.start + 0.01, 36000.0, 0.01, "s"),
+                number("speed", "Range speed", "Range", r.speed, 0.1, 4.0, 0.01, "×"),
             ] }
         }
         _ => return None,
@@ -220,6 +229,15 @@ pub fn set(p: &mut Project, change: &SetProperty) -> Result<bool, String> {
                 "rotation" => m.rotation = num()?,
                 "opacity" => m.opacity = num()? as f32,
                 "blur" => m.blur = num()?,
+                _ => unreachable!(),
+            }
+        }
+        (Item::Slow(i), key) => {
+            let r = &mut p.slows[i];
+            match key {
+                "start" => r.start = num()?,
+                "end" => r.end = num()?,
+                "speed" => r.speed = num()?,
                 _ => unreachable!(),
             }
         }

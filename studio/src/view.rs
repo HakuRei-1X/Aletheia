@@ -29,6 +29,8 @@ pub struct ProjectView {
     pub images: Vec<Item>,
     /// Impacts, adjustment layers and slow-motion ranges.
     pub effects: Vec<Item>,
+    pub slow_ranges: Vec<sl_envy_engine::slow::Range>,
+    pub slow_mode: String,
     pub beats: Vec<f64>,
     /// Classic's track switches: show, mute and lock.
     pub tracks: std::collections::BTreeMap<&'static str, bool>,
@@ -265,6 +267,8 @@ impl ProjectView {
             audio,
             images,
             effects,
+            slow_ranges: project.slows.clone(),
+            slow_mode: project.slow_mode.clone(),
             beats: beats::timeline_beats(project),
             tracks: [("show_video", project.show_video), ("mute_video", project.mute_video), ("show_audio", project.show_audio),
                 ("mute_audio", project.mute_audio), ("show_lyrics", project.show_lyrics), ("lock_lyrics", project.lock_lyrics),

@@ -4,8 +4,9 @@
   // them and sends one `set` edit per change.
   import { inspect, type Edit, type Inspection, type ItemId, type ProjectView } from './api';
   import Properties from './Properties.svelte';
+  import TimedSpeed from './TimedSpeed.svelte';
 
-  let { selected, project, onedit }: { selected: ItemId | null; project: ProjectView | null; onedit: (edit: Edit) => void } = $props();
+  let { selected, project, playhead, onedit }: { selected: ItemId | null; project: ProjectView | null; playhead: number; onedit: (edit: Edit) => Promise<boolean> } = $props();
 
   let shown = $state<Inspection | null>(null);
   let error = $state<string | null>(null);
@@ -25,14 +26,17 @@
 
 <aside class="inspector glass enter" aria-label="Inspector">
   <div class="bar"><strong>Inspector</strong>{#if shown}<span class="kind">{shown.kind}</span>{/if}</div>
-  {#if shown}
-    <div class="body">
+  <div class="body">
+    {#if shown && selected?.kind !== 'slow'}
       <h2 title={shown.title}>{shown.title}</h2>
       <Properties {shown} onset={(property, value) => selected && onedit({ op: 'set', item: selected, key: property.key, value })} />
-    </div>
-  {:else}
-    <p class="empty">{error ?? (selected ? 'This item has no settings here yet.' : 'Select a clip, lyric, audio track or image on the timeline to see its settings.')}</p>
-  {/if}
+    {:else if selected?.kind !== 'slow'}
+      <p class="empty">{error ?? (selected ? 'This item has no settings here yet.' : 'Select a clip, lyric, audio track or image on the timeline to see its settings.')}</p>
+    {/if}
+    {#if project?.clips.length || project?.slow_ranges?.length}
+      <TimedSpeed {project} {playhead} {selected} {onedit} />
+    {/if}
+  </div>
 </aside>
 
 <style>
@@ -42,5 +46,5 @@
   .kind { font-size: 11px; padding: 1px 8px; border-radius: 4px; background: var(--wine-deep); color: var(--rose); }
   .body { overflow-y: auto; padding: 4px 12px 16px; }
   h2 { margin: 10px 0 4px; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .empty { margin: 0; padding: 20px 16px; color: var(--muted); line-height: 1.5; }
+  .empty { margin: 0; padding: 16px 4px 20px; color: var(--muted); line-height: 1.5; }
 </style>

@@ -12,11 +12,7 @@ pub fn controls(ui: &mut egui::Ui, project: &mut Project, playhead: f64) -> bool
         }
         let interval = available_interval(project, playhead);
         if ui.add_enabled(interval.is_some(),crate::workspace_ui::action("Add range at playhead")).clicked() {
-            if let Some((start,end))=interval {
-                project.slows.push(Range { start, end, speed:0.5 });
-                project.slows.sort_by(|a,b| a.start.total_cmp(&b.start));
-                changed = true;
-            }
+            changed |= add_range(project, playhead);
         }
         for (key,label) in [("frames","Repeat frames"),("blend","Frame blend"),("flow","Optical flow")] {
             changed |= crate::workspace_ui::choice(ui, &mut project.slow_mode,key.into(),label).changed();

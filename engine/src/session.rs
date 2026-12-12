@@ -385,6 +385,24 @@ impl Session {
                         let ranges = caption_ranges(p);
                         set_if_changed(&mut p.ducking.ranges, ranges)
                     }
+                    "slow_add" => {
+                        if !crate::slow::add_range(p, at) {
+                            return Err("Choose space for a slow-motion range on the video timeline.".into());
+                        }
+                        true
+                    }
+                    "velocity_ramp" => {
+                        let previous = p.slows.clone();
+                        if !crate::slow::velocity_ramp(p, at) {
+                            return Err("Choose a point with enough video for a velocity ramp.".into());
+                        }
+                        p.slows != previous
+                    }
+                    "slow_mode" => {
+                        let mode = value.as_str().filter(|mode| matches!(*mode, "frames" | "blend" | "flow"))
+                            .ok_or("Choose repeat frames, frame blend or optical flow.")?;
+                        set_if_changed(&mut p.slow_mode, mode.to_owned())
+                    }
                     "join" => {
                         let joined = p.clip_at(at).is_some_and(|(i, _)| p.join_next_clip(i));
                         if !joined { return Err("Put the playhead on the first half of a split pair.".into()); }
@@ -609,6 +627,30 @@ mod tests {
 
     fn timeline(item: Item, action: TimelineAction) -> Edit {
         Edit::Timeline { item, action }
+    }
+
+    #[test]
+    fn timed_speed_authoring_round_trips_through_history() {
+        let mut s = session();
+        let edit = |name: &str, at, value| Edit::Tool { name: name.into(), at, value };
+        let empty = serde_json::Value::Null;
+        assert!(s.apply(edit("slow_add", f64::NAN, empty.clone())).is_err());
+        assert!(!s.history.can_undo());
+        assert!(s.apply(edit("slow_add", 2.0, empty.clone())).unwrap());
+        assert_eq!((s.project.slows[0].start, s.project.slows[0].end, s.project.slows[0].speed), (2.0, 5.0, 0.5));
+        assert!(s.apply(Edit::Set { item: Item::Slow(0), key: "speed".into(), value: 0.75.into() }).unwrap());
+        assert_eq!(s.project.slows[0].speed, 0.75);
+        assert!(s.apply(edit("slow_mode", 0.0, "unknown".into())).is_err());
+        assert!(s.apply(edit("slow_mode", 0.0, "blend".into())).unwrap());
+        assert!(s.apply(edit("velocity_ramp", 3.0, empty.clone())).unwrap());
+        assert_eq!(s.project.slows.iter().map(|r| r.speed).collect::<Vec<_>>(), [2.5, 0.4, 2.0]);
+        assert!(!s.apply(edit("velocity_ramp", 3.0, empty)).unwrap());
+        assert!(s.apply(Edit::Undo).unwrap());
+        assert_eq!(s.project.slows[0].speed, 0.75);
+        assert_eq!(s.project.slow_mode, "blend");
+        assert!(s.apply(Edit::Redo).unwrap());
+        assert!(s.apply(Edit::Delete { item: Item::Slow(1) }).unwrap());
+        assert_eq!(s.project.slows.iter().map(|r| r.speed).collect::<Vec<_>>(), [2.5, 2.0]);
     }
 
     #[test]
