@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Aletheia</title>
+  <defs>
+    <linearGradient id="tile" x2="0.82" y2="1">
+      <stop stop-color="#4b2539"/>
+      <stop offset=".56" stop-color="#271a29"/>
+      <stop offset="1" stop-color="#150f19"/>
+    </linearGradient>
+    <linearGradient id="ribbon" x1=".3" y1=".03" x2=".7" y2="1">
+      <stop stop-color="#ffb7cc"/>
+      <stop offset=".57" stop-color="#f56794"/>
+      <stop offset="1" stop-color="#c53565"/>
+    </linearGradient>
+    <linearGradient id="ivory" x2=".56" y2="1">
+      <stop stop-color="#fffdfc"/>
+      <stop offset="1" stop-color="#ffdae1"/>
+    </linearGradient>
+  </defs>
+  <rect x="28" y="28" width="968" height="968" rx="230" fill="url(#tile)" stroke="#694359" stroke-width="8"/>
+  <path fill="url(#ribbon)" d="M424 284Q452 219 512 219Q572 219 600 284L862 789H726Q687 789 667 748L512 411Z"/>
+  <path fill="url(#ivory)" d="M162 789L424 284Q452 219 512 219Q546 219 570 241C540 240 526 274 514 301L328 748Q309 789 270 789Z"/>
+  <path fill="url(#ivory)" d="M426 578Q426 554 447 566L597 652Q618 665 597 678L447 764Q426 776 426 752Z"/>
+</svg>

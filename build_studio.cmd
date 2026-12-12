@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0studio"
-echo Sl-Envy Studio (Tauri preview) - Windows 10 / 11 x64
+echo Aletheia (Tauri preview) - Windows 10 / 11 x64
 where npm >nul 2>&1
 if errorlevel 1 (
  echo ERROR: Node.js not found. Install Node.js 22 or newer first.
@@ -14,9 +14,9 @@ call npm --prefix ui run build
 if errorlevel 1 goto failed
 cargo build --release --locked
 if errorlevel 1 goto failed
-echo Build succeeded: studio\target\release\sl-envy-studio.exe
+echo Build succeeded: studio\target\release\aletheia.exe
 echo The Windows MSVC target links the WebView2 loader. WebView2 Runtime is required.
-echo FFmpeg must be beside Studio or in PATH.
+echo FFmpeg must be beside Aletheia or in PATH.
 pause
 exit /b 0
 :failed

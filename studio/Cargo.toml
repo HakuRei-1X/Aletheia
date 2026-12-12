@@ -1,8 +1,8 @@
 [package]
-name = "sl-envy-studio"
-version = "0.9.48"
+name = "aletheia"
+version = "0.9.49"
 edition = "2021"
-description = "Sl-Envy Studio: the Tauri front end on the Sl-Envy engine (preview, not the default yet)"
+description = "Aletheia video editor"
 
 # Its own workspace for now, so the egui build and its lockfile stay as they are
 # until the Studio build reaches parity.

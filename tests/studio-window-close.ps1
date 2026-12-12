@@ -2,7 +2,7 @@
 param([Parameter(Mandatory)][int]$StudioProcessId)
 $ErrorActionPreference = 'Stop'
 $studio = Get-Process -Id $StudioProcessId
-if ($studio.Path -notmatch '\\release-candidate\\Sl-Envy-Studio-\d+\.\d+\.\d+\.exe$' -or !$studio.MainWindowHandle) {
+if ($studio.Path -notmatch '\\release-candidate\\(?:Aletheia|Sl-Envy-Studio)-\d+\.\d+\.\d+\.exe$' -or !$studio.MainWindowHandle) {
     throw 'A running Studio release candidate is required.'
 }
 Add-Type @'
