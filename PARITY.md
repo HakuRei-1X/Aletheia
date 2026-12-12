@@ -3,7 +3,7 @@
 Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which includes
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
-[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.46.
+[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.47.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -208,10 +208,10 @@ pass. Run the implementation from that file in order.
 | Additional requirement | Studio | What remains |
 | --- | --- | --- |
 | Shared Classic and Studio planner | Done | Both clients use swarm::understand and swarm::execute. Checked interview promos, dialogue ducking and recorded music on both sources. |
-| Model access to the editor workers | Missing | Add validated step plans with progress, review and a single undoable draft. |
+| Model access to the editor workers | Done | The worker schema covers all 34 steps. Verified progress, review, a combined draft, Keep and Undo on Windows. |
 | Model-requested transcription | Done | Classic and Studio ran real Whisper jobs through the shared model path. Verified recorded words, options and draft isolation. Studio also tested Keep, Undo, missing selection and cancellation. |
 | Flexible editing language | Partial | Keep direct routes and send unmatched safe editing requests to the model. |
-| Project and selection context | Partial | Supply relevant audio, effects, beats, format, selection and recent changes within a token budget. |
+| Project and selection context | Partial | Worker plans include clip and audio selection, format, levels and beat count. Still need selected details beyond the context window, effects, ducking and recent changes. |
 | Stop an active Céline turn | Done | Both windows share one turn ID. Stop ends local inference, disconnects the HTTP client or cancels the turn’s private Whisper job. |
 | Drafts across unrelated edits | Partial | Reconcile changes by part and explain real conflicts without losing other edits. |
 | Draft-aware follow-ups | Partial | Retain structured choices and resolve revisions and targeted undo. |
@@ -220,6 +220,26 @@ pass. Run the implementation from that file in order.
 | Editing quality against Sol and Sonnet | Missing | Compare equivalent editing tasks and actual results against identified references. |
 | Reference searches and public links with consent | Done | Live Wikipedia and public page checks, one approval per lookup, no automatic edits. Optional Brave integration tested with fixtures only. |
 | Report potentially harmful Céline behavior | Partial | Report review and copy work. Private receiver tested locally. No live inbox is configured for automatic delivery after approval. |
+
+### Model worker plans in 0.9.47
+
+109/117 done (93.2%), seven partial and one missing. 313 default tests passed
+(147 engine, 80 Classic, 52 Studio, 34 UI). 66 Rust tests ignored by default.
+Ran the optional live_worker_plan test separately. The [schema tests](engine/src/worker_plan.rs)
+decoded and executed all 34 actions on draft fixtures with test speech and
+beat sources. The limit is 12 model steps and 16 including prerequisites.
+A real local model and [the desktop test](tests/studio-worker-plan.mjs)
+verified two edits in one reviewed draft, preview isolation and one Undo.
+The loopback server exercised malformed actions, invalid targets, accidental
+ducking, a failed second step and a successful mute plus fades. Live model
+quality across all actions remains unmeasured. Explicit AI: plan: can force
+this path. Plain chat retains built-in commands and legacy model edits.
+
+Rechecked 17 Whisper cues, cancellation, both lyric corrections, local-model
+regrouping, docked and popped Stop, help, clip questions and mirrored history.
+A clean 720p seek settled in 41.0 ms (1.9 ms cached), alongside 41.7 ms in
+0.9.46, 39.1 ms in 0.9.45 and 50.4 ms in 0.9.44. These are single runs.
+No playback changes. Sustained 1440p120 remains unresolved.
 
 ### Céline cancellation in 0.9.46
 

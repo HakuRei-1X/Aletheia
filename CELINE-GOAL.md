@@ -15,7 +15,22 @@ model history. Keep reporting voluntary, previewable and separate from Undo.
 The private inbox client and receiver require an operator-controlled host to
 verify live delivery. Do not assume any reporting relationship with Microsoft.
 Test wider web search with a configured key when available. Continue the
-shared model plan work at step 2 below.
+language and project context work at steps 4 and 5 below.
+
+## Studio 0.9.47 worker plans
+
+Use `AI: Mute clip 1 and set the music volume to 40%` to ask the configured
+model for a combined edit. For unusual wording, `AI: plan:` explicitly selects
+the [worker schema](engine/src/worker_plan.rs). The standard chat path
+still handles legacy edits, transcription options and original writing.
+Tool selection uses the model. Rust validates each action and supplies
+required transcript, quote, beat and review steps. A failed model worker
+discards the entire draft. A navigation plan can only return a result or
+seek, without a simultaneous edit. Tested with the real local model and
+[loopback responses](tests/studio-worker-plan.mjs). Keep testing semantics
+separately from schema coverage. The initial local model response confused
+muting with ducking. The action now comes before its arguments and the app
+rejects unexpected dialogue ducking.
 
 ## Studio 0.9.45 transcription
 
@@ -65,8 +80,7 @@ this operation. A line with at most three words already meets Impact's limit.
 In Studio, prefix a request with `AI:` to skip the quick command planner and
 use the configured model path. Keep the request and output safety checks.
 Model routing includes constrained tool selection and some fixed replies.
-It still needs the remaining worker tools, draft context and cancellation
-below. Keep quick edits available without a model.
+It still needs draft context and better handling of ambiguous requests. Keep quick edits available without a model.
 
 Keep the working music shortcut, selected audio routing, dialogue captions,
 clip questions, help highlights, progress, per-check Review, Preview, Keep,
@@ -80,7 +94,7 @@ scratch. Do not treat a successful speech test as proof of singing accuracy.
    and Studio use [the same planner and workers](engine/src/swarm.rs).
    Preserve the Classic Tools adapter, per-part approvals and recorded
    music tests. Interview promos with ducking must retain dialogue captions.
-2. **Connect model plans to workers.** Extend the schema and
+2. **Connect model plans to workers.** Implemented in Studio 0.9.47. Extend the schema and
    [assistant](engine/src/assistant.rs) to return either legacy edits or
    typed steps. Cover all worker steps, including their prerequisites.
    Validate types, ranges, finite numbers, IDs, locks and ordering in Rust.

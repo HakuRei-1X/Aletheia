@@ -17,11 +17,23 @@ and [Céline plan and acceptance checks](../CELINE-GOAL.md). The original 101
 Classic checks passed. The expanded goal is open. The readiness entry
 below is historical. Keep Exact playback and the existing visual design.
 
-Next, connect validated model steps to the shared workers. Whisper and Stop
-are verified for Studio. Cover every user-facing Studio command,
+Next, improve flexible language and project context in Céline. Continue
+investigating 1440p120 playback drops. Cover every user-facing Studio command,
 portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
+
+## Studio 0.9.47 · 2026-12-13
+
+[Worker plan results](../PARITY.md#model-worker-plans-in-0947).
+109/117 done (93.2%). Seven partial, one missing. 313 default tests passed.
+Use AI: plan: to force model worker selection. Studio runs validated plans on
+a draft and supplies review checks. One Keep and one Undo cover all steps.
+The local model muted clip 1 and set music to 40% in the same draft. A
+loopback test rejected invalid IDs, unknown actions, an excessive fade
+after a valid mute and unexpected ducking. No playback code changed.
+Continue steps 4 and 5 in CELINE-GOAL.md. Model access to shared workers
+does not establish command coverage or quality against Sonnet or Sol.
 
 ## Studio 0.9.46 · 2026-12-13
 
