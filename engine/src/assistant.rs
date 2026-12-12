@@ -737,6 +737,61 @@ fn chat_reply(
     Ok(answer.reply)
 }
 
+/// Do not infer a destructive or targeted follow-up from chat prose alone.
+pub fn clarify_target(request:&str)->Option<&'static str>{
+    let lower=crate::swarm::words(request).join(" ");
+    let body=lower.trim_start_matches("please ").trim_end_matches(" please");
+    let body=body.strip_prefix("can you ").or_else(||body.strip_prefix("can u ")).unwrap_or(body);
+    let body=body.trim_start_matches("please ");
+    if ["don't ","don t ","do not ","dont ","never "].iter().any(|s|body.starts_with(s)) {
+        return Some("I’ll leave that alone. What would you like to change instead?");
+    }
+    match body {
+        "make it bigger"|"make it larger"|"make it smaller"|"make that bigger"|"make that smaller" =>
+            Some("Which should I resize, the captions, the video or an overlay?"),
+        "try another"|"try another one"|"try again"|"another one" =>
+            Some("Which draft should I revise, and what would you like different?"),
+        _ if body.starts_with("undo ") && body!="undo it" && body!="undo that" =>
+            Some("Which change should I reverse? Tell me the clip or setting so I can draft a correction."),
+        _=>None,
+    }
+}
+
+// Give informal creative direction a constrained path. The model gets the
+// request and current grade only. No media paths or caption instructions.
+fn interpret_direction(request:&str,context:&serde_json::Value,dir:&std::path::Path)->Result<Option<Answer>,String>{
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Direction { action:String, saturation:i16, contrast:i16 }
+    let input=serde_json::json!({"request":request,"saturation":context["saturation"],"contrast":context["contrast"]});
+    let direction:Direction=generate(&input.to_string(),dir,
+        "You are an editor. Interpret informal direction for the current video. Choose vibrant for pop, more energy, lively or hype. Choose moody for dark, dramatic or muted. Choose soft for dreamy or gentle. Choose clarify for unclear editing targets or timing. Choose chat for questions or unrelated remarks. For visual requests pick the strength of each adjustment as a positive number of percentage points. Output action, contrast and saturation.",
+        r#"{"type":"object","properties":{"action":{"type":"string","enum":["vibrant","moody","soft","clarify","chat"]},"saturation":{"type":"integer","enum":[10,20,30]},"contrast":{"type":"integer","enum":[5,10,15,20]}},"required":["action","saturation","contrast"],"additionalProperties":false}"#,"0")?;
+    let question=||Some(Answer{reply:"What should change most, the colors, the pacing or the sound?".into(),drafts:vec![]});
+    let (sat,contrast)=match direction.action.as_str(){
+        "chat"=>return Ok(None),
+        "clarify"=>return Ok(question()),
+        "vibrant"|"moody"|"soft" if matches!(direction.saturation,10|20|30)&&matches!(direction.contrast,5|10|15|20)=>(
+            if direction.action=="vibrant" {direction.saturation}else{-direction.saturation},
+            if direction.action=="soft" {-direction.contrast}else{direction.contrast}
+        ),
+        _=>return Err("The proposed visual change is outside the allowed range.".into())
+    };
+    let mut edits=vec![];
+    let mut details=Vec::new();
+    for (field,delta,min,max) in [("saturation",sat,0.,300.),("contrast",contrast,50.,200.)]{
+        let old=context[field].as_f64().unwrap_or(100.);
+        let percent=(old+f64::from(delta)).round().clamp(min,max) as u16;
+        if delta!=0 && f64::from(percent)!=old {
+            edits.push(if field=="saturation"{Edit::Saturation{percent}}else{Edit::Contrast{percent}});
+            details.push(format!("{field} from {old:.0}% to {percent}%"));
+        }
+    }
+    if edits.is_empty(){return Ok(question());}
+    Ok(Some(Answer{reply:format!("Preview {}. The timing and audio stay the same.",details.join(" and ")),
+        drafts:vec![Draft{title:"Color adjustment".into(),edits}]}))
+}
+
 pub fn infer_with_progress(
     input: String,
     dir: &std::path::Path,
@@ -1014,6 +1069,15 @@ pub fn infer_with_progress(
     ]
     .iter()
     .any(|prefix| phrase.starts_with(prefix));
+    if let Some(question)=clarify_target(request) {return Ok(Answer{reply:question.into(),drafts:vec![]});}
+    let has_video=context["clips_timeline_start_duration_source_in_out"].as_array().is_some_and(|a|!a.is_empty());
+    if has_video && !editing_subject && !songwriting && !advice && !conversational && !informational && !negated
+        && !request.ends_with('?') && !crate::swarm::has(&phrase,&["go ahead","apply it","do it","try that","undo","redo"]) {
+        if let Some(answer)=interpret_direction(request,&context,dir)? {
+            if !answer.drafts.is_empty(){on_edit();}
+            return Ok(answer);
+        }
+    }
     let decision: Intent = if color_request {
         Intent {
             intent: "style".into(),
@@ -1477,6 +1541,30 @@ mod tests {
                 answer.reply
             );
             eprintln!("{request} -> {}", answer.reply);
+        }
+    }
+
+    #[test]
+    fn clarify_ambiguous_or_negated_requests_before_editing(){
+        for text in ["make it bigger", "can you please make it smaller?", "undo the second one", "try another", "don't start over", "never save project"] {
+            assert!(clarify_target(text).is_some(),"{text}");
+        }
+        for text in ["undo", "undo it", "make the captions bigger", "more energy", "save project"] {
+            assert!(clarify_target(text).is_none(),"{text}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires packaged offline runtime"]
+    fn informal_visual_directions_use_the_real_model(){
+        let dir=std::path::PathBuf::from(std::env::var_os("SL_ENVY_TEST_AI").unwrap());
+        for request in ["make it pop","more energy","make it hype","give it a moody look"] {
+            let a=infer_local(serde_json::json!({"request":request,"saturation":100,"contrast":100,"clips_timeline_start_duration_source_in_out":[[0,5,0,5]]}).to_string(),&dir).unwrap();
+            eprintln!("{request}: {}",a.reply);
+            assert_eq!(a.drafts.len(),1);
+            let (p,_)=a.drafts[0].preview(&Project::default()).unwrap();
+            if request.contains("moody"){assert!(p.video_effects.saturation<100.);}
+            else {assert!(p.video_effects.saturation>100.&&p.video_effects.contrast>100.);}
         }
     }
 

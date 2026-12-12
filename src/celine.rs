@@ -279,6 +279,12 @@ pub(crate) enum Intent {
     Refused(sl_envy_engine::safety::Concern),
 }
 
+// Preserve Classic's lightweight fallback for unrelated requests.
+const EDIT_WORDS: &[&str] = &["impact", "line", "clip", "video", "caption", "subtitle", "lyric", "music", "audio", "sound", "cut", "trim",
+    "edit", "timeline", "scene", "shot", "color", "colour", "style", "font", "text", "fade", "speed", "volume",
+    "frame", "export", "render", "transition", "effect", "zoom", "crop", "promo", "intro", "outro", "title", "quote",
+    "interview", "footage", "voice", "dialogue", "track", "song", "beat", "overlay", "image", "logo", "filter", "grade", "whisper", "transcribe"];
+
 /// Keep Classic's clickable help and delegate editing decisions to the engine.
 pub(crate) fn understand(text: &str, project: &Project, playhead: f64) -> Intent {
     use swarm::Intent as Shared;
@@ -302,7 +308,10 @@ pub(crate) fn understand(text: &str, project: &Project, playhead: f64) -> Intent
                     return Intent::Feature(index, question);
                 }
             }
-            if matches!(result, Shared::Llm) { Intent::Llm } else { Intent::OffTopic }
+            let terms = words(&t);
+            if matches!(result, Shared::Llm) && terms.iter().any(|word| EDIT_WORDS.iter().any(|k|word.starts_with(k))) {
+                Intent::Llm
+            } else { Intent::OffTopic }
         }
     }
 }

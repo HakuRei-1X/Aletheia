@@ -625,11 +625,6 @@ pub enum Intent {
 
 pub const OFF_TOPIC: &str = "I can help with editing and tools in this app.";
 
-const EDIT_WORDS: &[&str] = &["impact", "line", "clip", "video", "caption", "subtitle", "lyric", "music", "audio", "sound", "cut", "trim",
-    "edit", "timeline", "scene", "shot", "color", "colour", "style", "font", "text", "fade", "speed", "volume",
-    "frame", "export", "render", "transition", "effect", "zoom", "crop", "promo", "intro", "outro", "title", "quote",
-    "interview", "footage", "voice", "dialogue", "track", "song", "beat", "overlay", "image", "logo", "filter", "grade", "whisper", "transcribe"];
-
 fn project_question(t: &str) -> bool {
     let asks = [
         "how long", "how many", "what is", "what's", "whats", "which", "is ", "are ", "does ",
@@ -671,8 +666,8 @@ pub fn understand(text: &str, project: &Project, playhead: f64) -> Intent {
     if !question || has(&t, &["can you", "can u", "could you", "would you", "will you"]) && !has(&t, &["what can you", "how can you"]) {
         if let Some((steps, seconds, summary)) = plan(&t, project, playhead) { return Intent::Plan(steps, seconds, summary); }
     }
-    if EDIT_WORDS.iter().any(|k| w.iter().any(|x| x.starts_with(k))) { return Intent::Llm; }
-    Intent::OffTopic
+    // Let Studio interpret unfamiliar wording with its configured model.
+    Intent::Llm
 }
 
 // ───────────────────────────── Workers ─────────────────────────────
@@ -1069,6 +1064,18 @@ mod tests {
         let (steps,_,_)=plan("mute clip 1 and set the music volume to 40%", &with_music(),0.).unwrap();
         assert!(steps.contains(&Step::Mute(Some(0),true)));
         assert!(steps.contains(&Step::MusicVolume(0.4)));
+    }
+
+    #[test]
+    fn unfamiliar_wording_reaches_the_model_after_direct_routes() {
+        let p=with_music();
+        for request in ["make it pop","more energy","make it hype","give it a moody look",
+            "make it bigger","try another","undo the second one","a softer atmosphere please"] {
+            assert_eq!(understand(request,&p,0.),Intent::Llm,"{request}");
+        }
+        assert_eq!(understand("hey",&p,0.),Intent::Greeting);
+        assert_eq!(understand("undo",&p,0.),Intent::Undo(false));
+        assert!(matches!(understand("split at 2s",&p,0.),Intent::Plan(..)));
     }
 
     fn with_music() -> Project {
