@@ -260,7 +260,25 @@
     gameplayMask.cancelRequested = true;
     void cancelGameplayMask().catch((error) => say(String(error)));
   }
-  const fullscreen = () => toggleFullscreen().catch((e) => say(String(e)));
+  let windowFull = $state(false);
+  let previewFull = $state(false);
+  let changingFullscreen = false;
+  async function fullscreen(preview = false) {
+    if (changingFullscreen) return;
+    changingFullscreen = true;
+    try {
+      const enabled = await toggleFullscreen(preview ? !previewFull : undefined);
+      windowFull = enabled;
+      previewFull = enabled && preview;
+      if (previewFull && page === 'Media') pick('Edit');
+    } catch (e) { say(String(e)); }
+    finally { changingFullscreen = false; }
+  }
+  function browserFullscreenChanged() {
+    if (inTauri) return;
+    windowFull = !!document.fullscreenElement;
+    if (!windowFull) previewFull = false;
+  }
   let refresh = $state(0);
   const pages = ['Media', 'Edit', 'Audio', 'Lyrics', 'Look', 'Deliver'] as const;
   type Page = typeof pages[number];
@@ -430,7 +448,7 @@
   }
 
   function pick(name: Page) {
-    if (name === 'Media') { timeDraft = null; void stop(); }
+    if (name === 'Media') { if (previewFull) void fullscreen(); focusView = false; timeDraft = null; void stop(); }
     page = name;
   }
 
@@ -447,13 +465,18 @@
       return;
     }
     if (event.key === '?') { event.preventDefault(); shortcutHelp = true; return; }
+    if (event.key === 'Escape' && windowFull && !prefsOpen && !ctx) {
+      event.preventDefault();
+      if (!event.repeat) void fullscreen();
+      return;
+    }
+    if (event.key === 'Escape' && focusView) { focusView = false; return; }
     if (page === 'Lyrics' && lyricsPanel?.handleKey(event)) return;
     const frame = 1 / (project?.fps || 30);
     const k = event.key.toLowerCase();
     if (event.ctrlKey && k === 'k') { event.preventDefault(); searching = true; return; }
-    if (event.key === 'F11') { event.preventDefault(); fullscreen(); return; }
+    if (event.key === 'F11') { event.preventDefault(); if (!event.repeat) void fullscreen(); return; }
     if (event.altKey && k === 'p') { event.preventDefault(); toggleFocusViewer(); return; }
-    if (event.key === 'Escape' && focusView) { focusView = false; return; }
     if (event.ctrlKey && k === ',') { event.preventDefault(); prefsOpen = true; return; }
     if (project && !event.ctrlKey && !event.metaKey && !event.altKey && ['+', '=', '-', '0'].includes(k)) {
       event.preventDefault();
@@ -627,6 +650,7 @@
     { name: 'Preferences', detail: 'Interface, playback, timeline, captions and export', keys: 'Ctrl+,', run: () => (prefsOpen = true) },
     { name: 'Keyboard shortcuts', detail: 'See Studio key commands', keys: '?', run: () => (shortcutHelp = true) },
     { name: focusView ? 'Leave focus viewer' : 'Focus viewer', detail: 'Give the viewer the whole window', keys: 'Alt+P', run: toggleFocusViewer },
+    { name: previewFull ? 'Exit fullscreen viewer' : 'Fullscreen viewer', detail: 'Show just the preview and transport', run: () => fullscreen(true) },
     { name: 'Fullscreen', detail: 'Toggle fullscreen', keys: 'F11', run: fullscreen },
     { name: 'Céline', detail: 'Ask the editing assistant', run: () => (side = 'celine') },
     ...pages.filter((name) => name !== page).map((name) => ({ name: `${name} page`, detail: 'Switch page', run: () => pick(name) })),
@@ -636,9 +660,10 @@
 </script>
 
 <svelte:window onkeydown={key} />
+<svelte:document onfullscreenchange={browserFullscreenChanged} />
 
 {#if splash}<Splash ondone={() => (splash = false)} />{/if}
-<div class="app" class:focus={focusView}>
+<div class="app" class:focus={focusView || previewFull} class:previewFull>
   <header class="top glass" class:light={topbar === 'light'} data-tauri-drag-region>
     <FileMenu canSave={!!project} onsrt={srt} onnew={fresh} onopen={() => open()} onopenpath={(p) => open(p)} onautosave={restore} onsave={save} onimport={() => addMedia()} onlibrary={() => pick('Media')} />
     <button class="ib" onclick={() => addMedia()}>Import…</button>
@@ -647,7 +672,7 @@
     <button class="ib" aria-label="Redo" title="Redo (Ctrl+Y)" onclick={() => change({ op: 'redo' })} disabled={!current?.can_redo}>↷</button>
     <span class="status" data-tauri-drag-region>{current?.status ?? ''}</span>
     <div class="title" data-tauri-drag-region>{project?.name ?? 'Sl-Envy Studio'}</div>
-    <span class="badge" title="Sl-Envy Studio">Studio 0.9.29</span>
+    <span class="badge" title="Sl-Envy Studio">Studio 0.9.30</span>
     <button class="ib" title="Search actions (Ctrl+K)" onclick={() => (searching = true)}>Search</button>
     <button class="ib" class:on={side === 'inspector'} aria-pressed={side === 'inspector'} title="Inspector (I)" onclick={() => showSide('inspector')}>Inspector</button>
     <button class="celine-toggle" class:on={side === 'celine'} onclick={() => showSide('celine')} aria-pressed={side === 'celine'}>
@@ -789,7 +814,8 @@
   {#if ctx}<ContextMenu x={ctx.x} y={ctx.y} items={ctx.items} onclose={() => (ctx = null)} />{/if}
   {#if prefsOpen}<Preferences bind:topbar onchange={changedPreferences} onclose={() => (prefsOpen = false)} />{/if}
   {#if shortcutHelp}<ShortcutHelp onclose={() => (shortcutHelp = false)} />{/if}
-  {#if focusView}<button class="unfocus ib" onclick={() => (focusView = false)} title="Leave focus viewer (Esc)">Exit focus</button>{/if}
+  {#if previewFull}<button class="unfocus ib" onclick={() => fullscreen()} title="Exit fullscreen viewer (Esc)">Exit fullscreen</button>
+  {:else if focusView}<button class="unfocus ib" onclick={() => (focusView = false)} title="Leave focus viewer (Esc)">Exit focus</button>{/if}
   {#if notice}<div class="notice" role="status">{notice}</div>{/if}
 </div>
 
@@ -832,6 +858,7 @@
   .upper { height: 60%; min-height: 300px; display: flex; gap: 8px; }
   .app.focus .top, .app.focus .lower, .app.focus .upper > :global(:not(.monitor)) { display: none; }
   .app.focus .upper { height: 100%; }
+  .app.previewFull .monitor > .bar { display: none; }
   .unfocus { position: fixed; top: 14px; right: 16px; z-index: 25; background: rgba(30, 30, 34, .8); }
   .bar { height: 34px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; border-bottom: 1px solid var(--hair); color: var(--muted); }
   .bar strong { color: var(--text); font-weight: 600; }

@@ -33,7 +33,7 @@ Studio: [shell](studio/ui/src/App.svelte), [File menu](studio/ui/src/lib/FileMen
 | Workspace tabs and guided Back/Next navigation | Partial | Media, Edit, Audio, Lyrics, Look and Deliver exist. Guided/narrow-window navigation is outstanding. |
 | Help menu, keyboard reference and version | Done | Version badge, `?` shortcut reference, and action-search entry. |
 | Ctrl+K action search, keyboard results and selection | Done | Includes Fit timeline and the shortcut reference. The Windows smoke test opened search, filtered to Fit and ran it with Enter. |
-| Startup and app/preview fullscreen | Partial | Startup orb and window fullscreen are wired. Isolated viewer fullscreen is outstanding. |
+| Startup and app/preview fullscreen | Done | Startup orb and F11 are wired. Ctrl+K → Fullscreen viewer isolates the monitor and transport, then restores focus on exit. |
 
 ## Media, viewer and timeline
 
@@ -180,7 +180,7 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | Comma/period and Home/End | Done | Frame step and timeline bounds. |
 | Left/Right and Shift+Left/Right | Done | Unmodified arrows use the shared seek step. Shift uses one second. |
 | S | Done | Split at playhead. |
-| Alt+P, F11, Esc | Partial | Windows verified Alt+P focus from Media, leaving focus with Esc and toggling native fullscreen with F11. Compare Esc in fullscreen and lyric selection. |
+| Alt+P, F11, Esc | Done | Windows verified focus from Media, F11 and Esc, viewer fullscreen restoring focus and Esc exiting fullscreen before clearing lyric selection. See tests/studio-window.mjs. |
 | Ctrl+A and Delete in Lyrics | Done | Select visible cues and delete selected cues, including keyboard routes. |
 | +, -, 0 and ? | Done | Windows verified zoom in/out, fit and the shortcut reference. |
 | Alt+F4 | Done | Windows window close. |

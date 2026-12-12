@@ -857,14 +857,16 @@ export async function detectBeats(track?: number): Promise<Update> {
   if (!inTauri) throw new Error('Beat detection runs in the desktop app.');
   return invoke('detect_beats', { track: track ?? null });
 }
-export async function toggleFullscreen(): Promise<boolean> {
+export async function toggleFullscreen(enabled?: boolean): Promise<boolean> {
   if (!inTauri) {
-    if (document.fullscreenElement) await document.exitFullscreen(); else await document.documentElement.requestFullscreen().catch(() => {});
+    const next = enabled ?? !document.fullscreenElement;
+    if (next && !document.fullscreenElement) await document.documentElement.requestFullscreen();
+    if (!next && document.fullscreenElement) await document.exitFullscreen();
     return !!document.fullscreenElement;
   }
   const { getCurrentWindow } = await import('@tauri-apps/api/window');
   const w = getCurrentWindow();
-  const next = !(await w.isFullscreen());
+  const next = enabled ?? !(await w.isFullscreen());
   await w.setFullscreen(next);
   return next;
 }
