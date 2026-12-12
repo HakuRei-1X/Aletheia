@@ -3,7 +3,7 @@
 Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which includes
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
-[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.36.
+[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.37.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -76,7 +76,7 @@ Classic inventory: [Audio inspector and timeline](src/main.rs),
 | Track add, trim, gain, mute, fades and delete | Done | Audio's mixer and the timeline share the Inspector's controls and the same edit history. |
 | Add/replace, remove and adjust main song gain | Done | The Audio page can pick and probe a main song, set gain and undo replacement or removal. |
 | Mute video sound or detach to an audio track | Done | The clip menu detaches active audio to a track, preserving trim, speed, start time and fades. Undo restores the original sound. |
-| Music ducking enable, level, ramp and caption-derived ranges | Done | Audio applies the shared ducking model. Fast preview handles both ramps and Exact shares the export mix. |
+| Music ducking enable, level, ramp and caption-derived ranges | Done | Audio applies the shared ducking model. Exact uses the export mix, including both ramps. |
 | Mix gameplay under music and stop at the last audio/video item | Done | The mixer exposes both switches. Export end is marked independently from the editable tail. |
 | Detect beats from music on the Audio page | Done | Audio and Tools use the selected track or default music. Windows detected 14 beats on a separate percussion track. Tests cover trim, speed and split snapping. |
 | Generate lyrics from the selected audio track | Done | Generate lyrics on Audio starts Whisper for that track and opens Lyrics for review. Windows verified speech recognition, apply and undo with a different main song. |
@@ -104,7 +104,7 @@ Studio: [Lyrics](studio/ui/src/lib/Lyrics.svelte), [Look](studio/ui/src/lib/Look
 | Built-in caption presets, scopes, saved/imported looks, assign/mix looks | Done | Look shares Classic's preset catalog and scopes. Lyrics can assign and cycle looks across selected lines. |
 | Per-line style and overrides, timed lyric styles | Done | The Text panel edits the selected line's look and overrides, and can reset them. |
 | Caption animation, lyric keyframes and canvas placement | Done | Text panel has motion settings and keyframes. Viewer hit targets follow motion and support placement for captions without moving animation or keyframes, as in Classic. |
-| Stackable text effects and presets | Done | Text panel authors effects stored by the shared renderer. Fast rendering is tracked separately. |
+| Stackable text effects and presets | Done | Text panel authors effects stored by the shared renderer. Exact preview uses that renderer during playback. |
 | Picture grade, transforms, film effects and grade presets | Done | Picture panel exposes Classic controls and named grade looks. |
 | Stylize, neon edges, impact presets, timed adjustments and motion blur | Done | Picture panel authors effects on the shared timeline and supports adding impacts on the beat. |
 | Chroma key, color sampler, matte modes, mask trace and mask animation | Done | Overlays & key can sample source frames, show the matte, trace a mask and edit its bounds. Desktop verification is pending. |
@@ -188,14 +188,42 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 
 | Requirement | Studio | Evidence or remaining work |
 | --- | --- | --- |
-| Exact preview plus smooth Fast playback | Partial | Both handle audio-only timelines and mixer routing. Fast lacks Exact's FFmpeg limiter. Compare picture and audio output against export. |
-| Fast temperature/tint and common spatial/color effects | Partial | Fast uses the shared RGB gains for temperature and tint. Windows SDR tests compared the WebView's output with Exact. Combined spatial effects and source color profiles still need wider coverage. |
-| Fast gamma, posterize, duotone, pixelate, neon edges, grain, RGB split and text effects | Partial | Fast renders luma gamma, standalone posterize and duotone. Studio 0.9.30 also handles pixelation, RGB split and temporal grain, separately or together. Studio 0.9.35 adds neon edges with three glow passes. Text effects and combinations with different filter order still need work. See the Windows checks below. |
+| Exact playback, audio-only projects and mixer routing | Done | The viewer now always plays the FFmpeg picture stream with the shared audio mix and limiter. The audio clock waits for the first frame. Native draft decoding is limited to scrubbing. |
+| Temperature, tint and combined spatial and color effects in playback | Done | Playback uses the shared FFmpeg filters. The regression compares live and export graph order at matching resolution and rate. |
+| Gamma, posterize, duotone, pixelate, neon edges, grain, RGB split and text effects in playback | Done | Windows played a project stacking these effects with karaoke captions. The former Fast renderer and its approximations are no longer used for playback. |
 | Smooth scrubbing and native decoding | Done | Studio shares Classic's Media Foundation source decoder for eligible Windows scrub drafts. Composited frames and settled previews use the shared render graph. Windows tested pointer scrubbing, portrait letterboxing and independent caches. Warm draft latency was 14 ms versus 1,060 ms for the same stills through Exact on the 720p test clip. |
 | One-file Windows release and install | Done | The x64 MSVC app launches without a loader DLL. The single-file Tauri NSIS installer passed a temporary per-user install and uninstall on Windows. |
 | Every page and shortcut on Windows | Done | All six pages and the listed key bindings were exercised in Windows WebView2. See 0.9.35 checks below for methods and scope. |
 | Undo/redo, timing, stutter and memory | Partial | Windows verified caption position undo/redo, typed timecode and keyboard seeking. A 144-seek cache test passed with 81 KiB retained in the WebView JS heap after collection. A one-minute playback test and ten repeated project reopens passed. Longer sessions with multiple high-resolution sources still need coverage. |
 | LRCLIB, Whisper and Céline with real data | Done | Live LRCLIB, local Whisper and the installed Céline model were exercised in Studio on Windows. |
+
+### Windows checks for 0.9.37
+
+The requested playback scope changed to Exact only. The former mode button
+is a fixed label in the same position. Earlier Fast results below describe
+previous versions. Native decoding remains available for simple scrub drafts.
+The browser layout demo has a simulated clock. Desktop timelines use FFmpeg.
+
+The shared graph test in [render.rs](engine/src/render.rs) compares
+temperature, tint, gamma, posterize, duotone, pixelate, neon edges, grain,
+RGB split and styled captions together. The live and export effect chains
+match at identical dimensions and frame rate after normalizing scaling flags.
+Live preview renders at monitor size and up to 30 fps. Export still uses
+the selected resolution and frame rate. Preview JPEGs can differ from
+the final encoded video.
+
+[Save and history](tests/studio-empty-monitor.mjs) reproduced a stale
+picture and active Pause control on an empty timeline in 0.9.36. Version
+0.9.37 passed Save during playback, deleting the final clip, saving again,
+Undo, Redo while playing and New. Each empty state stopped the backend and
+cleared the image. [Exact transport](tests/studio-exact.mjs) delivered
+150 frames in five seconds on video, audio-only and stacked effects projects.
+Native draft requests on the 720p sample took a median 10 ms warm.
+
+The two-minute three-source 1080p test met the frame threshold, but tree
+private memory rose by 417,492,992 bytes. Investigate per-process usage and
+check reopening. A queued native scrub behind an uncached Exact render
+took 161–214 ms in six trials.
 
 ### Windows checks for 0.9.36
 
@@ -357,7 +385,7 @@ exports without errors. Both used libx264. The NVIDIA-specific assertion
 failed at 720p and an independent FFmpeg probe returned CUDA_ERROR_NO_DEVICE.
 Recheck hardware encoding on the release build with an available NVIDIA GPU.
 
-Work order: Audio, Deliver, Look, Lyrics, Preferences, Céline, Fast effects,
+Work order: Audio, Deliver, Look, Lyrics, Preferences, Céline, Exact playback,
 scrubbing/native decoding, installer, then full regression and release checks.
 Keep the existing Studio layout, default palette and typography. Add controls
 inside the current page, panel and menu patterns. Record any Classic layout or

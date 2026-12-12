@@ -1,5 +1,23 @@
 # Sl-Envy Studio handoff
 
+## Studio 0.9.37 · 2026-12-12
+
+Exact is the only timeline player at the user's request. The fixed Exact
+label replaces the old toggle. The audio thread waits for both the first
+frame and the mix. Scrubbing still uses native drafts and an Exact frame
+when settled. Paused pictures load directly to avoid WebView2 buffering.
+Empty projects clear the monitor, stop playback and disable Play. Save
+remains Ctrl+S. Undo remains Ctrl+Z. See PARITY.md for the reproduction.
+
+133 engine, 76 Classic, 39 Studio and 24 UI tests passed. Five additional
+preview and 16 render tests passed. The x64 NSIS setup matched the portable
+binary, launched without a loader DLL, imported video with FFmpeg available
+and uninstalled cleanly. Local speech and AI models remain separate.
+
+100 done, one partial and zero missing. Keep preview status. Investigate
+memory growth across multiple high-resolution clips and scrub latency while
+another frame is being rendered.
+
 ## Studio 0.9.36 · 2026-12-12
 
 Céline now highlights all 119 canonical Classic help destinations in a

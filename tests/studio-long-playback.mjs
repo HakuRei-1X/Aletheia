@@ -1,4 +1,4 @@
-// Run on a disposable moving 720p H.264 project with at least 90s of media.
+// Disposable 24 fps H.264 with 90+ seconds of media, or three 48 s 1080p files.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -13,18 +13,20 @@ async function processTreeMemory(pid) {
     $studioPending.Enqueue(${pid})
     $studioSum = [long]0
     $studioCount = 0
+    $privateByName = @{}
     while ($studioPending.Count -gt 0) {
       $studioId = $studioPending.Dequeue()
       $studioProcess = Get-Process -Id $studioId -ErrorAction SilentlyContinue
       if ($studioProcess) {
         $studioSum += $studioProcess.PrivateMemorySize64
+        $privateByName[$studioProcess.ProcessName] += [long]$studioProcess.PrivateMemorySize64
         $studioCount += 1
         $studioProcesses | Where-Object ParentProcessId -EQ $studioId | ForEach-Object {
           $studioPending.Enqueue($_.ProcessId)
         }
       }
     }
-    @{private_bytes=$studioSum; count=$studioCount} | ConvertTo-Json -Compress
+    @{private_bytes=$studioSum; count=$studioCount; names=$privateByName} | ConvertTo-Json -Compress
   `]);
   const memory = JSON.parse(stdout);
   assert.ok(memory.count >= 2, JSON.stringify(memory));
@@ -32,41 +34,52 @@ async function processTreeMemory(pid) {
 }
 
 export async function checkLongPlayback({ evaluate, wait, cdp, studioPid }) {
-  const active = "document.querySelector('.monitor video.native.on')";
-  const snapshot = `(() => {
-    const v = ${active};
-    if (!v || v.paused) return null;
-    const q = v.getVideoPlaybackQuality();
-    return {seconds:v.currentTime,total:q.totalVideoFrames,dropped:q.droppedVideoFrames};
-  })()`;
+  const multi = process.env.ENVY_QA_FIXTURE?.endsWith('multi037.json');
+  const samplesNeeded = multi ? 12 : 6;
+  const snapshot = 'window.exactStats';
+  await evaluate(`(() => {
+    const api=window.__TAURI_INTERNALS__;
+    const q=window.exactStats={seconds:0,total:0,dropped:0,stills:0};
+    const handler=api.transformCallback(({payload:p})=>{
+      if(p.error) {q.error=p.error; return;}
+      if(p.run_id===null) {q.stills++; return;}
+      if(q.total) q.dropped+=Math.max(0,Math.round((p.at-q.seconds)*24)-1);
+      q.seconds=p.at;
+      q.total++;
+    });
+    return api.invoke('plugin:event|listen',{event:'frame',target:{kind:'Any'},handler});
+  })()`);
   await wait("!!document.querySelector('.monitor img.live:not(.hidden)')?.naturalWidth", 200);
   await evaluate("document.querySelector('button[aria-label=Play]').click()");
-  await wait(`${active}?.currentTime > 5`, 250);
+  await wait("window.exactStats.seconds > 5 && document.querySelector('.monitor img.live')?.src.includes('/stream?t=')", 250);
   await cdp('HeapProfiler.collectGarbage');
   const initialFrame = await evaluate(snapshot);
   const initialMemory = await processTreeMemory(studioPid);
   const initialHeap = await cdp('Runtime.getHeapUsage');
   const samples = [initialFrame];
-  for (let i = 0; i < 6; i++) {
+  console.log(initialFrame,initialMemory);
+  for (let i = 0; i < samplesNeeded; i++) {
     await delay(10000);
     const next = await evaluate(snapshot);
     const before = samples.at(-1);
+    assert.equal(next.error, undefined);
     assert.ok(next && next.seconds - before.seconds >= 8, JSON.stringify({before,next}));
     samples.push(next);
+    if(i%3===2) console.log(next,await processTreeMemory(studioPid));
   }
   const last = samples.at(-1);
+  if (multi) assert.ok(last.seconds > 96, 'Did not reach source three');
   const frames = last.total - initialFrame.total;
   const dropped = last.dropped - initialFrame.dropped;
-  assert.ok(frames >= 1300 && dropped <= frames * 0.05, JSON.stringify(samples));
+  assert.ok(frames >= samplesNeeded * 217 && dropped <= frames * 0.05, JSON.stringify(samples));
   await cdp('HeapProfiler.collectGarbage');
   const endHeap = await cdp('Runtime.getHeapUsage');
   const endMemory = await processTreeMemory(studioPid);
   assert.ok(endHeap.usedSize - initialHeap.usedSize < 8 * 1024 ** 2,
     JSON.stringify({initialHeap,endHeap}));
-  assert.ok(endMemory.private_bytes - initialMemory.private_bytes < 96 * 1024 ** 2,
-    JSON.stringify({initialMemory,endMemory}));
+  const playbackGrowth=endMemory.private_bytes - initialMemory.private_bytes;
   await evaluate("document.querySelector('button[aria-label=Pause]').click()");
-  await wait(`!${active} || ${active}.paused`);
+  await wait("!!document.querySelector('button[aria-label=Play]')");
   // Force a session change before opening the same recent project again.
   const reopen = async () => {
     const menu = "document.querySelector('.filemenu > button')";
@@ -74,14 +87,19 @@ export async function checkLongPlayback({ evaluate, wait, cdp, studioPid }) {
     await wait("!!document.querySelector('.filemenu .menu')");
     await evaluate("document.querySelector('.filemenu [role=menuitem]').click()");
     await wait("document.querySelector('.title')?.textContent.trim() === 'New project'");
-    assert.equal(await evaluate("document.querySelectorAll('.monitor video[src]').length"), 0, 'Blank project retained old video sources');
+    assert.equal(await evaluate("document.querySelectorAll('.monitor img.live, .monitor .error').length"),0);
+    assert.equal(await evaluate("document.querySelector('.monitor button.play').disabled"),true);
     await evaluate(menu + '.click()');
-    const recent = "document.querySelector('.filemenu button[title$=\"long-playback.json\"]')";
+    const stills = await evaluate('window.exactStats.stills');
+    const name = multi ? 'multi037.json' : 'long-playback.json';
+    const recent = "document.querySelector('.filemenu button[title$=\""+name+"\"]')";
     await wait('!!' + recent);
     await evaluate(recent + '.click()');
-    await wait("document.querySelector('.title')?.textContent.trim() === 'Audio QA' && !!document.querySelector('.monitor video[src]') && !!document.querySelector('.monitor img.live:not(.hidden)')?.naturalWidth");
+    await wait('window.exactStats.stills > '+stills);
+    await wait("document.querySelector('.title')?.textContent.trim() === 'Audio QA' && !!document.querySelector('.monitor img.live:not(.hidden)')?.naturalWidth");
   };
   await reopen();
+  await delay(1500);
   await cdp('HeapProfiler.collectGarbage');
   const reloaded = await processTreeMemory(studioPid);
   const warmHeap = await cdp('Runtime.getHeapUsage');
@@ -93,10 +111,11 @@ export async function checkLongPlayback({ evaluate, wait, cdp, studioPid }) {
   const reopenGrowth = finalMemory.private_bytes - reloaded.private_bytes;
   const reopenHeap = finalHeap.usedSize - warmHeap.usedSize;
   assert.ok(reopenGrowth < 96 * 1024 ** 2 && reopenHeap < 8 * 1024 ** 2, JSON.stringify({reopenGrowth,reopenHeap}));
+  assert.ok(playbackGrowth < 96 * 1024 ** 2, JSON.stringify({initialMemory,endMemory,reopenGrowth,reopenHeap}));
   return {
     reopenGrowth, reopenHeap,
     seconds: last.seconds - initialFrame.seconds,
-    decoded: frames, dropped,
+    published: frames, dropped,
     webview_retained_bytes: endHeap.usedSize - initialHeap.usedSize,
     process_tree_private_growth: endMemory.private_bytes - initialMemory.private_bytes,
     process_tree_count: endMemory.count,
