@@ -29,8 +29,11 @@
     box-shadow: 0 14px 38px #0008; padding: 10px 12px; min-width: 180px;
     position-try-fallbacks: flip-block, flip-inline; }
   .preview-settings { anchor-name: --preview-settings-button; }
+  #preview-settings:popover-open { animation: uncover .14s ease-out; transform-origin: bottom left; }
+  @keyframes uncover { from { transform: translateY(3px) scale(.98); opacity: .25; } }
   label { display: grid; gap: 4px; margin-bottom: 8px; }
   label span { display: flex; justify-content: space-between; gap: 12px; color: var(--soft); }
-  output { color: var(--muted); font-variant-numeric: tabular-nums; }
+  output { color: var(--muted); font-variant-numeric: tabular-nums; transition: color .12s; }
+  label:has(input:active, input:focus-visible) output { color: var(--rose); }
   input { margin: 0; width: 100%; accent-color: var(--rose); }
 </style>

@@ -261,7 +261,8 @@
   .hint { margin: 0; padding: 10px 12px; border-radius: 10px; background: rgba(18, 16, 22, .62); border: 1px solid rgba(255, 255, 255, .12); color: #ece8ee; line-height: 1.5; }
   .composer { flex: none; margin: 0 12px 12px; }
   .chips[hidden] { display: none; }
-  .chips:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; position: absolute; bottom: calc(100% + 6px); width: 100%; max-height: 150px; overflow-y: auto; padding: 9px; background: rgba(29,29,33,.96); border-radius: 9px; border: 1px solid var(--glass-edge); box-shadow: 0 6px 24px #0004; animation: enter .18s ease-out; }
+  .chips:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; position: absolute; bottom: calc(100% + 6px); width: 100%; max-height: 150px; overflow-y: auto; padding: 9px; background: rgba(29,29,33,.96); border-radius: 9px; border: 1px solid var(--glass-edge); box-shadow: 0 6px 24px #0004; transform-origin: bottom left; animation: reveal .14s ease-out; }
+  @keyframes reveal { from { transform: translateY(3px) scale(.98); opacity: .25; } }
   .ask:focus-within { box-shadow: inset 0 0 0 1px var(--rose); }
   .ask .ideas { display: grid; place-items: center; flex: none; width: 26px; background: transparent; color: var(--soft); }
   .ask .ideas:hover, .ask .ideas[aria-expanded="true"] { background: var(--hair); color: var(--rose); }

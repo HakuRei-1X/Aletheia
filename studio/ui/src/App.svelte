@@ -943,7 +943,7 @@
     <button class="ib" aria-label="Redo" title="Redo (Ctrl+Y)" onclick={() => change({ op: 'redo' })} disabled={!current?.can_redo}>↷</button>
     <span class="status" data-tauri-drag-region>{current?.status ?? ''}</span>
     <div class="title" data-tauri-drag-region>{project?.name ?? 'Sl-Envy Studio'}</div>
-    <span class="badge" title="Sl-Envy Studio">Studio 0.9.41</span>
+    <span class="badge" title="Sl-Envy Studio">Studio 0.9.42</span>
     <button class="ib" title="Search actions (Ctrl+K)" onclick={() => (searching = true)}>Search</button>
     <button class="ib" class:on={side === 'inspector'} aria-pressed={side === 'inspector'} title="Inspector (I)" onclick={() => showSide('inspector')}>Inspector</button>
     <button class="celine-toggle" class:on={side === 'celine'} onclick={() => showSide('celine')} aria-pressed={side === 'celine'}>
@@ -1053,7 +1053,7 @@
         {refresh} bind:size={viewerSize} />
       <div class="transport">
         <button class="ib" aria-label="Back one second" onclick={() => step(-1)} disabled={!project}>⏮</button>
-        <button class="play" class:live={playing} aria-label={playing ? 'Pause' : 'Play'} title="Play or pause (Space). J back, K stop, L play" onclick={toggle} disabled={!project?.duration}>{playing ? '❚❚' : '▶'}</button>
+        <button class="play" class:live={playing} aria-label={playing ? 'Pause' : 'Play'} title="Play or pause (Space). J back, K stop, L play" onclick={toggle} disabled={!project?.duration}><span aria-hidden="true" class="transport-icon"></span></button>
         <button class="ib" aria-label="Forward one second" onclick={() => step(1)} disabled={!project}>⏭</button>
         <div class="preview-audio">
           <button class="ib preview-mute" aria-label={previewMuted ? 'Unmute preview' : 'Mute preview'} aria-pressed={previewMuted}
@@ -1196,6 +1196,13 @@
   .transport button.preview-mute { width: auto; padding: 0 6px; font-size: 12px; }
   .play { width: 48px; height: 34px; border: 0; border-radius: 6px; background: var(--wine); color: #fff; font-size: 14px; }
   .play:hover:not(:disabled) { background: #82304a; }
+  .transport-icon { display: block; position: relative; width: 16px; height: 16px; margin: auto; }
+  .transport-icon::before, .transport-icon::after { content: ''; position: absolute; inset: 0; background: currentColor;
+    transition: clip-path .14s cubic-bezier(.2,.8,.3,1); }
+  .transport-icon::before { clip-path: polygon(21% 6%, 54% 22%, 54% 78%, 21% 94%); }
+  .transport-icon::after { clip-path: polygon(51% 21%, 99% 50%, 99% 50%, 51% 79%); }
+  .play.live .transport-icon::before { clip-path: polygon(17% 9%, 40% 9%, 40% 91%, 17% 91%); }
+  .play.live .transport-icon::after { clip-path: polygon(60% 9%, 83% 9%, 83% 91%, 60% 91%); }
   .play.live { background: #8a3450; }
   @keyframes playGlow { 50% { box-shadow: 0 0 0 6px rgba(233, 162, 187, .12), 0 4px 26px rgba(233, 162, 187, .45); } }
 
