@@ -32,11 +32,28 @@ results. This checks routing before Studio's UI overrides and model calls.
 | “Transcribe the song”, “write the lyrics from my music” | MusicLyrics already planned. |
 | “Undo”, “hey” | Direct history and greeting routes already work. |
 
-The [model schema](engine/src/assistant.schema.json) accepts 19 edit kinds.
-The shared planner has 33 step variants. These sets overlap. The counts
+The [model schema](engine/src/assistant.schema.json) accepts 20 edit kinds.
+The shared planner has 34 step variants. These sets overlap. The counts
 do not measure feature coverage. Studio has 14 short UI command mappings.
 The 119 tested help destinations show users where controls are. Executing
 those commands requires separate tests.
+
+### Studio 0.9.43 lyric correction
+
+Rei's two messages in [the regression test](tests/studio-lyric-phrasing.mjs)
+were both interpreted as video impacts in 0.9.42. The planner now treats
+shorter lyric lines as an edit of the existing cues. Impact uses up to
+three words. The reflow_lyrics model tool accepts limits from one to eight.
+Both routes use the same validation, preserve words and outer timestamps,
+and estimate inner timings. Refuse locked tracks, undersized cues and splits
+that would lose animation keyframes. Never generate replacement lyrics for
+this operation. A line with at most three words already meets Impact's limit.
+
+In Studio, prefix a request with `AI:` to skip the quick command planner and
+use the configured model path. Keep the request and output safety checks.
+Model routing includes constrained tool selection and some fixed replies.
+It still needs the remaining worker tools, draft context and cancellation
+below. Keep quick edits available without a model.
 
 Keep the working music shortcut, selected audio routing, dialogue captions,
 clip questions, help highlights, progress, per-check Review, Preview, Keep,

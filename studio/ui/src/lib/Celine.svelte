@@ -171,7 +171,7 @@
           <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M7 3Q7 9 1 10Q7 11 7 17Q8 11 14 10Q8 9 7 3Z M14 1v5M11.5 3.5h5" /></svg>
         </button>
         <label for="ask" class="sr">Ask Céline</label>
-        <input id="ask" aria-label="Ask Céline" placeholder="Ask Céline to edit…" value={$conversation.composer} autocomplete="off" disabled={!$conversation.ready}
+        <input id="ask" aria-label="Ask Céline" placeholder="Ask Céline to edit…" title="Start with AI: to ask your configured model directly." value={$conversation.composer} autocomplete="off" disabled={!$conversation.ready}
           oninput={(event) => conversation.dispatch({ type: 'compose', text: event.currentTarget.value })} />
         <button type="submit" aria-label="Send" disabled={!$conversation.composer.trim() || busy}>↑</button>
       </form>

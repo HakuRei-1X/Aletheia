@@ -47,11 +47,6 @@ pub fn step(app: &AppHandle, text: &str) {
     let _ = app.emit("celine-step", text);
 }
 
-/// Said in the chat right away, before the work starts.
-pub fn say(app: &AppHandle, text: &str) {
-    let _ = app.emit("celine-say", text);
-}
-
 /// The workers' hands: Whisper and beat detection on this PC.
 struct Hands<'a> { app: &'a AppHandle, job: &'a crate::speech::Job, selected_audio: Option<usize> }
 
@@ -93,6 +88,15 @@ fn guidance(request: &str) -> Option<Turn> {
 /// rest goes to the language model.
 pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[String], project: &Project, playhead: f64, selected_clip: Option<usize>, selected_audio: Option<usize>) -> Result<Turn, String> {
     if let Some(concern) = safety::screen_request(request) { return Ok(plain(concern.message())); }
+    // A user may explicitly opt out of command shortcuts. The same guarded
+    // model call and draft validation apply in both chat windows.
+    if let Some((_, body)) = request.split_once(':').filter(|(p,_)|p.trim().eq_ignore_ascii_case("ai")) {
+        let request=body.trim();
+        if request.is_empty() { return Ok(plain("After AI: describe the edit you want the model to draft.")); }
+        if let Some(concern) = safety::screen_request(request) { return Ok(plain(concern.message())); }
+        let (reply,drafts) = ask_model(app, request, history, project, playhead)?;
+        return Ok(Turn { drafts, ..plain(reply) });
+    }
     if let Some(answer) = swarm::answer_clip_question(request, project, playhead, selected_clip) {
         return Ok(plain(answer));
     }
@@ -160,7 +164,7 @@ fn abilities() -> &'static str {
 
 /// Tells the user what is about to happen, then does it step by step.
 fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seconds: f64, summary: &str, project: &Project, playhead: f64, selected_audio: Option<usize>) -> Result<Turn, String> {
-    say(app, &format!("On it: {summary}. I'll show you a draft to preview before anything changes."));
+    step(app, &format!("Built-in edit · {summary}"));
     let mut run = swarm::Run::new(project, seconds);
     let mut hands = Hands { app, job, selected_audio };
     let mut lines = Vec::new();
@@ -178,6 +182,11 @@ fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seco
     let changed = serde_json::to_vec(&run.draft).ok() != serde_json::to_vec(project).ok();
     let music = matches!(steps.as_slice(), [swarm::Step::MusicLyrics]);
     let reply = match (&failure, changed) {
+        (None, true) if matches!(steps.as_slice(), [swarm::Step::ReflowLyrics(_)]) => {
+            let example = run.draft.lyrics.iter().take(4).map(|l|l.text.as_str()).collect::<Vec<_>>().join(" / ");
+            lines.push(example);
+            format!("Built-in edit · {} lines became {}. I estimated the new timings within each original line. Preview before keeping.",project.lyrics.len(),run.draft.lyrics.len())
+        }
         (None, true) if music => {
             let source = match selected_audio {
                 Some(index) => format!("audio track {}", index + 1),
@@ -194,7 +203,7 @@ fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seco
             format!("Whisper heard {count} timed {} on {source}. Check the words and timing in Preview. {keep}",
                 if count == 1 { "line" } else { "lines" })
         }
-        (None, true) => format!("Done. Here's a draft with {} change{}. Preview it, then Keep or ignore it.", lines.len(), if lines.len() == 1 { "" } else { "s" }),
+        (None, true) => format!("Built-in edit · {summary}. Preview or Keep the draft below."),
         (None, false) => format!("I checked, and nothing needed changing: {}.", lines.last().cloned().unwrap_or_else(|| summary.into())),
         (Some(why), true) => format!("I got part of the way, then stopped: {why}. Here's what I did manage."),
         (Some(why), false) => format!("I couldn't do that: {why}."),
@@ -223,5 +232,6 @@ fn ask_model(app: &AppHandle, request: &str, history: &[String], project: &Proje
     let dir = dir.unwrap_or_else(|| PathBuf::from("assistant"));
     let answer = assistant::chat(request, history, project, playhead, Some(&dir))?;
     step(app, "Checking the drafts against your project");
-    Ok(answer)
+    let origin = if backend.kind == 2 { "AI server" } else { "Local model" };
+    Ok((format!("{origin} · {}",answer.0),answer.1))
 }
