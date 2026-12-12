@@ -25,7 +25,13 @@ export type LyricAction =
   | { kind: 'assign_look'; indices: number[]; look: number | null };
 export interface Wave { peaks: number[]; pps: number }
 export type Handle = 'left' | 'body' | 'right';
-export interface Update { project: ProjectView; session_id: number; revision: number; can_undo: boolean; can_redo: boolean; status: string }
+export interface LegacyImportReport {
+  archive: string; notices: string[]; media_directory: string | null; clips: number; captions: number;
+}
+export interface Update {
+  project: ProjectView; session_id: number; revision: number; can_undo: boolean; can_redo: boolean; status: string;
+  legacy_report?: LegacyImportReport;
+}
 export type TimelineAction = { kind: 'cut'; at: number } | { kind: 'duplicate' | 'raise' | 'lower' | 'mute' | 'detach' | 'join' };
 export const copyClip = (index: number, sessionId: number) => invoke<void>('copy_clip', { index, sessionId });
 export const filmstrip = (path: string) => invoke<ArrayBuffer>('filmstrip', { path });
@@ -65,6 +71,8 @@ export interface ProjectView {
   media: MediaItem[]; clips: Item[]; lyrics: LyricItem[]; audio: Item[]; images: Item[]; effects: Item[]; beats: number[];
   clip_sources?: WaveRef[]; clip_fades?: [number, number][]; audio_fades?: [number, number][];
   clip_order?: number[]; clip_mutes?: boolean[]; audio_mutes?: boolean[]; video_gaps?: [number, number][];
+  slow_ranges?: { start: number; end: number; speed: number }[];
+  slow_mode?: string;
   text_looks?: string[];
   fast_spatial?: boolean;
   exact_picture_reason?: string | null;
@@ -337,8 +345,8 @@ let demoAt = 0;
 let demoRun = 0;
 const demoStopped: ((e: Stopped) => void)[] = [];
 
-export async function play(at: number, width: number, height: number, muted = false): Promise<Started> {
-  if (inTauri) return invoke<Started>('play', { at, width: Math.round(width), height: Math.round(height), muted });
+export async function play(at: number, width: number, height: number, muted = false, volume = 0.9): Promise<Started> {
+  if (inTauri) return invoke<Started>('play', { at, width: Math.round(width), height: Math.round(height), muted, volume });
   clearInterval(demoTimer);
   const run_id = ++demoRun;
   const began = performance.now();
@@ -359,6 +367,10 @@ export async function pause(): Promise<number | null> {
 
 export async function setPreviewMuted(muted: boolean) {
   if (inTauri) await invoke('set_preview_muted', { muted });
+}
+
+export async function setPreviewVolume(volume: number) {
+  if (inTauri) await invoke('set_preview_volume', { volume });
 }
 
 export async function onStopped(f: (e: Stopped) => void): Promise<() => void> {
@@ -484,7 +496,16 @@ const demo = {
       return this.update();
     }
     this.remember();
-    if (change.op === 'times' || change.op === 'delete' || change.op === 'set') {
+    if ((change.op === 'times' || change.op === 'delete' || change.op === 'set') && change.item.kind === 'slow') {
+      const ranges = p.slow_ranges ??= [];
+      const range = ranges[change.item.index];
+      if (!range) { this.past.pop(); return null; }
+      if (change.op === 'delete') ranges.splice(change.item.index, 1);
+      else if (change.op === 'times') { range.start = change.start; range.end = change.end; }
+      else if (change.key === 'start') range.start = Math.max(0, Math.min(range.end - 0.01, Number(change.value)));
+      else if (change.key === 'end') range.end = Math.min(36000, Math.max(range.start + 0.01, Number(change.value)));
+      else if (change.key === 'speed') range.speed = Math.min(4, Math.max(0.1, Number(change.value)));
+    } else if (change.op === 'times' || change.op === 'delete' || change.op === 'set') {
       const items = this.list(change.item.kind);
       const index = items.findIndex((entry) => entry.id?.kind === change.item.kind && entry.id.index === change.item.index);
       if (index < 0) { this.past.pop(); return null; }
@@ -549,6 +570,30 @@ const demo = {
       const t = (p.tracks ??= { show_video: true, mute_video: false, show_audio: true, mute_audio: false, show_lyrics: true, lock_lyrics: false, show_images: true, show_adjustments: true, mix_game_audio: false });
       const mixer = p.mixer;
       if (change.name in t || change.name === 'end_at_audio') t[change.name] = typeof change.value === 'boolean' ? change.value : !t[change.name];
+      else if (change.name === 'slow_mode') p.slow_mode = String(change.value);
+      else if (change.name === 'slow_add' || change.name === 'velocity_ramp') {
+        const ranges = p.slow_ranges ??= [];
+        const videoEnd = p.clips.reduce((end, clip) => Math.max(clip.end, end), 0);
+        const at = change.at ?? 0;
+        if (change.name === 'velocity_ramp' && videoEnd >= 1) {
+          const hit = Math.min(Math.max(0.5, videoEnd - 1), Math.max(0.5, at));
+          p.slow_ranges = ranges.filter(r => r.end <= hit - 0.5 || r.start >= Math.min(hit + 1, videoEnd));
+          for (const [start, end, speed] of [[hit - 0.5, hit - 0.15, 2.5], [hit - 0.15, hit + 0.6, 0.4], [hit + 0.6, hit + 1, 2]]) {
+            if (Math.min(end, videoEnd) - start > 0.1) p.slow_ranges.push({ start, end: Math.min(end, videoEnd), speed });
+          }
+        } else if (change.name === 'slow_add') {
+          let start = Math.min(Math.max(0, at), Math.max(0, videoEnd - 0.3));
+          let end = videoEnd;
+          for (const range of [...ranges].sort((a, b) => a.start - b.start)) {
+            if (range.start > start + 1e-6) { end = Math.min(end, range.start); break; }
+            start = Math.max(start, range.end);
+          }
+          end = Math.min(end, start + 3);
+          if (end - start < 0.3 - 1e-6) { this.past.pop(); return null; }
+          ranges.push({ start, end, speed: 0.5 });
+        }
+        p.slow_ranges?.sort((a, b) => a.start - b.start);
+      }
       else if (change.name === 'song_volume' || change.name === 'ducking_level' || change.name === 'ducking_ramp') mixer[change.name] = Number(change.value);
       else if (change.name === 'ducking_enabled') {
         mixer.ducking_enabled = Boolean(change.value);
@@ -567,6 +612,13 @@ const demo = {
       it.id = { kind: 'audio', index };
       return { index, name: it.name };
     });
+    if (p.slow_ranges) {
+      p.effects = p.effects.filter(e => e.id?.kind !== 'slow');
+      p.slow_ranges.forEach(({start, end, speed}, index) => p.effects.push({
+        id: { kind: 'slow', index }, name: `${speed > 1 ? 'Fast' : 'Slow'} ${Math.round(speed * 100)}%`,
+        start, end, track: 0, color: speed > 1 ? '#2a6fa8' : '#2a8a84',
+      }));
+    }
     p.effects.forEach((it) => { if (it.id) it.id = { kind: it.id.kind, index: p.effects.filter((e) => e.id?.kind === it.id!.kind).indexOf(it) }; });
     return this.update();
   },
@@ -639,7 +691,7 @@ export interface Bookmark { name: string; path: string }
 export interface Places { medal: string | null; bookmarks: Bookmark[] }
 export interface LibraryClip { path: string; name: string; game: string; kind: 'video' | 'audio' | 'image'; bytes: number; modified: number }
 export interface RecentProject { name: string; path: string }
-export interface Draft { path: string; name: string; modified: number }
+export interface Draft { path: string; name: string; file_name: string; modified: number; bytes: number; active: boolean }
 
 const demoPlaces: Places = { medal: 'C:\\Users\\You\\Videos\\Medal\\Clips', bookmarks: [{ name: 'Edits', path: 'D:\\Edits' }] };
 export async function places(): Promise<Places> {
@@ -698,9 +750,24 @@ export async function recentProjects(): Promise<RecentProject[]> {
   if (!inTauri) return [{ name: 'Nightfall Edit', path: 'D:\\Edits\\nightfall.json' }, { name: 'Ace montage', path: 'D:\\Edits\\ace.json' }];
   return invoke<RecentProject[]>('recent_projects');
 }
+let demoDrafts: Draft[] = [{
+  path: 'Edit-1.json', file_name: 'Edit-1.json', name: 'Nightfall Edit',
+  modified: Date.now() / 1000 - 600, bytes: 4096, active: false,
+}];
 export async function autosaves(): Promise<Draft[]> {
-  if (!inTauri) return [{ path: 'Edit-1.json', name: 'Nightfall Edit', modified: Date.now() / 1000 - 600 }];
+  if (!inTauri) return structuredClone(demoDrafts);
   return invoke<Draft[]>('autosaves');
+}
+export async function renameAutosave(path: string, name: string): Promise<Draft[]> {
+  if (inTauri) return invoke<Draft[]>('rename_autosave', { path, name });
+  const draft = demoDrafts.find((entry) => entry.path === path);
+  if (draft) draft.name = name.trim() || 'Nightfall Edit';
+  return autosaves();
+}
+export async function removeAutosave(path: string): Promise<Draft[]> {
+  if (inTauri) return invoke<Draft[]>('remove_autosave', { path });
+  demoDrafts = demoDrafts.filter((entry) => entry.path !== path);
+  return autosaves();
 }
 export async function openAutosave(path: string): Promise<Update> {
   if (!inTauri) return demo.open();
@@ -777,7 +844,12 @@ export interface NativePlan {
   grade?: NativeGrade; adjustments?: NativeAdjust[]; images?: NativeImage[]; bars?: NativeBars[];
 }
 export interface NativeGrade { grain_levels?: number; pixel_size?: number; channel_shift?: number; brightness: number; contrast: number; saturation: number; hue: number; grayscale: number; sepia: number; invert: number; blur: number; vignette: number;
-  zoom: number; rotation: number; flip_h: boolean; flip_v: boolean; shake: number; shake_speed: number; color?: NativeColorGrade }
+  zoom: number; rotation: number; flip_h: boolean; flip_v: boolean; shake: number; shake_speed: number; color?: NativeColorGrade; neon?: NativeNeon | null }
+export interface NativeNeon {
+  color: [number, number, number]; low: number; high: number; keep: number;
+  sigma: [number, number, number]; gain: [number, number]; rainbow: boolean;
+  pulse: [number, number, number] | null;
+}
 export interface NativeColorGrade {
   gains: [number, number, number] | null; gamma: number | null; posterize: number | null;
   duotone: [[number, number, number], [number, number, number]] | null;

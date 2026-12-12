@@ -319,13 +319,15 @@ impl Feature {
             Run(C::Shortcuts) => Spotlight::new(Help, None, "Keyboard shortcuts"),
             Open(I::Edit, "Position") => Spotlight::new(Inspector, Some(Edit), "Timeline start"),
             Open(I::Edit, "Source range") => Spotlight::new(Inspector, Some(Edit), "Source in"),
-            Open(I::Edit, "Zoom" | "Timed speed" | "Local slow motion" | "Velocity ramp at playhead") =>
-                Spotlight::new(Timeline, Some(Edit), "Timeline"),
+            Open(I::Edit, "Timed speed") => Spotlight::new(Inspector, Some(Edit), "Timed speed"),
+            Open(I::Edit, "Local slow motion") => Spotlight::new(Inspector, Some(Edit), "Add range at playhead").section("Timed speed"),
+            Open(I::Edit, "Velocity ramp at playhead") => Spotlight::new(Inspector, Some(Edit), "Velocity ramp at playhead").section("Timed speed"),
+            Open(I::Edit, "Zoom") => Spotlight::new(Timeline, Some(Edit), "Timeline"),
             Open(I::Edit, "Beats") if self.name == "Beat-synced cuts" =>
                 Spotlight::new(Tools, Some(Edit), "Cut on every beat"),
             Open(I::Edit, "Beats") => workspace(Audio, "Detect beats"),
             Open(I::Edit, "Timeline Viewer") => Spotlight::new(Viewer, Some(Edit), match self.name {
-                "Preview volume" => "Mute preview",
+                "Preview volume" => "Preview settings",
                 _ => "Playhead timecode",
             }),
             Open(I::Edit, control) => Spotlight::new(Inspector, Some(Edit), control),
@@ -393,7 +395,7 @@ impl Feature {
             "Select all lyrics" => "Press Ctrl+A on Edit to select every cue. On Lyrics, Ctrl+A selects the visible lines.",
             "Correct lyric timing" => "Open Timing & looks in Lyrics to shift or stretch selected lines or align their active start to the playhead.",
             "Jump to timecode" => "Type a time in the viewer timecode and press Enter. You can also ask me to go to a time.",
-            "Preview volume" => "Mute or unmute the viewer using the speaker button under the picture.",
+            "Preview volume" => "Open Preview settings beside Sound to adjust preview volume or scale.",
             "Reset caption position" => "Select Text on the Look page and use Layout & position to adjust caption placement.",
             "Preview audio" => "The Preview audio setting applies when Studio starts. Use the speaker button to change it during the current session.",
             "Keyboard shortcuts" => "Press ? to open the keyboard reference.",

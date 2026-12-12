@@ -99,16 +99,25 @@ fn open_project(app: State<'_, App>, path: Option<String>) -> Result<Option<Upda
             None => return Ok(None),
         },
     };
-    let legacy = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lyricsproj"));
-    let session = if legacy {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lyricsproj")) {
         // Old web-editor archives open as a new, unsaved project; the
         // .lyricsproj itself is never written to.
         let report = sl_envy_engine::legacy::import(&path)?;
+        let legacy_report = edit::LegacyReport {
+            archive: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            notices: report.notices,
+            media_directory: report.media_directory.map(|folder| folder.display().to_string()),
+            clips: report.project.clips.len(),
+            captions: report.project.lyrics.len(),
+        };
         let mut session = Session::new_project();
         session.adopt(report.project);
-        session
-    } else { Session::open(path.clone())? };
-    if !legacy { library::remember(&path, &session.project.name); }
+        let mut opened = replace_session(&app, session);
+        opened.legacy_report = Some(legacy_report);
+        return Ok(Some(opened));
+    }
+    let session = Session::open(path.clone())?;
+    library::remember(&path, &session.project.name);
     Ok(Some(replace_session(&app, session)))
 }
 
@@ -287,14 +296,34 @@ fn export_srt(app: State<'_, App>) -> Result<Option<String>, String> {
 #[tauri::command]
 fn recent_projects() -> Vec<library::Recent> { library::recent() }
 
+fn recovery_action(app: &App, action: library::RecoveryAction<'_>) -> Result<Vec<library::Draft>, String> {
+    let current = app.session.lock().unwrap();
+    let protected = current.as_ref().into_iter()
+        .flat_map(|session| [session.history.draft.as_deref(), session.path.as_deref()])
+        .flatten().collect::<Vec<_>>();
+    library::recovery(&sl_envy_engine::storage::data_dir(), action, &protected)
+}
+
 #[tauri::command]
-fn autosaves() -> Vec<library::Draft> { library::autosaves() }
+fn autosaves(app: State<'_, App>) -> Result<Vec<library::Draft>, String> {
+    recovery_action(&app, library::RecoveryAction::List)
+}
+
+#[tauri::command]
+fn rename_autosave(app: State<'_, App>, path: String, name: String) -> Result<Vec<library::Draft>, String> {
+    recovery_action(&app, library::RecoveryAction::Rename { path: Path::new(&path), name: &name })
+}
+
+#[tauri::command]
+fn remove_autosave(app: State<'_, App>, path: String) -> Result<Vec<library::Draft>, String> {
+    recovery_action(&app, library::RecoveryAction::Remove { path: Path::new(&path) })
+}
 
 /// Reopens an autosaved draft as an unsaved project; later autosaves keep
 /// writing to the same draft.
 #[tauri::command]
 fn open_autosave(app: State<'_, App>, path: String) -> Result<Update, String> {
-    let draft = PathBuf::from(&path);
+    let draft = library::recovery_path(&sl_envy_engine::storage::data_dir(), Path::new(&path))?;
     let mut session = Session::open(draft.clone())?;
     session.path = None;
     let project = session.project.clone();
@@ -303,10 +332,11 @@ fn open_autosave(app: State<'_, App>, path: String) -> Result<Update, String> {
     Ok(replace_session(&app, session))
 }
 
-/// The project named on the command line, if any (double-clicked .json files).
+/// The native project or legacy archive named on the command line.
 #[tauri::command]
 fn startup_project(app: State<'_, App>) -> Result<Option<Update>, String> {
-    match std::env::args().nth(1).filter(|arg| arg.ends_with(".json")) {
+    match std::env::args().nth(1).filter(|arg| Path::new(arg).extension().is_some_and(|ext|
+        ext.eq_ignore_ascii_case("json") || ext.eq_ignore_ascii_case("lyricsproj"))) {
         Some(path) => open_project(app, Some(path)),
         None => Ok(None),
     }
@@ -676,13 +706,20 @@ fn edit(app: State<'_, App>, edit: Edit) -> Result<Option<Update>, String> {
 /// Plays from `at` with sound. Pictures arrive as `frame` events; `stopped`
 /// comes when playback reaches the end.
 #[tauri::command]
-fn play(app: State<'_, App>, at: f64, width: u32, height: u32, muted: Option<bool>) -> Result<Started, String> {
+fn play(app: State<'_, App>, at: f64, width: u32, height: u32, muted: Option<bool>, volume: Option<f32>) -> Result<Started, String> {
     let project = app.session.lock().unwrap().as_ref().map(|s| s.project.clone()).ok_or("Open a project first.")?;
-    app.player.play(project, Arc::clone(&app.frames), at, width, height, muted.unwrap_or(false))
+    app.player.play(project, Arc::clone(&app.frames), at, width, height, muted.unwrap_or(false), volume.filter(|v| v.is_finite()).unwrap_or(0.9))
 }
 
 #[tauri::command]
 fn set_preview_muted(app: State<'_, App>, muted: bool) { app.player.set_muted(muted); }
+
+#[tauri::command]
+fn set_preview_volume(app: State<'_, App>, volume: f32) -> Result<(), String> {
+    if !volume.is_finite() { return Err("Enter a valid preview volume.".into()); }
+    app.player.set_volume(volume);
+    Ok(())
+}
 
 /// Stops playback; returns where it stopped.
 #[tauri::command]
@@ -758,7 +795,7 @@ fn main() {
                 _ => responder.respond(missing()),
             }
         })
-        .invoke_handler(tauri::generate_handler![tracks::apply_tracks, preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, import_paths, recent_projects, autosaves, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, copy_clip, inspect, waveform, filmstrip, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted])
+        .invoke_handler(tauri::generate_handler![tracks::apply_tracks, preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, import_paths, recent_projects, autosaves, rename_autosave, remove_autosave, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, copy_clip, inspect, waveform, filmstrip, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted, set_preview_volume])
         .run(tauri::generate_context!())
         .expect("Sl-Envy Studio could not start");
 }

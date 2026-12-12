@@ -2,9 +2,13 @@
   import { remapLines } from './lib/lyricSelection';
   import Tracks from './lib/Tracks.svelte';
   import { applyTracks, type TrackSettings } from './lib/api';
+  import PreviewSettings from './lib/PreviewSettings.svelte';
   import Splash from './lib/Splash.svelte';
   import Library from './lib/Library.svelte';
   import FileMenu from './lib/FileMenu.svelte';
+  import ProjectDetails from './lib/ProjectDetails.svelte';
+  import Recovery from './lib/Recovery.svelte';
+  import type { LegacyImportReport } from './lib/api';
   import { thumbUrl, popOutCeline, emitAll, listenAll, onDropFiles, importSrt, exportSrt, importPaths, openAutosave, recentProjects, autosaves as listAutosaves, ago, type RecentProject, type Draft } from './lib/api';
   let splash = $state(false);
   // Title bar colour: light (default) stands out from the dark panels; dark is the old look.
@@ -27,7 +31,7 @@
   import ShortcutHelp from './lib/ShortcutHelp.svelte';
   import { editorConversation } from './lib/celineConversation';
   import { findStudioControl, highlightStudioControl, waitForStudioControl } from './lib/spotlight';
-  import { applyLyricsDraft, detectBeats, generateCaptions, cancelCaptions, preferences, setPreferences, setPreviewMuted, toggleFullscreen, type Prefs } from './lib/api';
+  import { applyLyricsDraft, detectBeats, generateCaptions, cancelCaptions, preferences, setPreferences, setPreviewMuted, setPreviewVolume, toggleFullscreen, type Prefs } from './lib/api';
   import { cancelGameplayMask, gameplayMaskProgress, generateGameplayMask, type GameplayActivity, type GameplaySubject } from './lib/api';
   import { parseTimecode, timecode } from './lib/time';
   import type { Point } from './lib/captionPose';
@@ -72,6 +76,8 @@
   let nativeRun = $state(false);
   let prefs = $state<Prefs | null>(null);
   let previewMuted = $state(false);
+  let previewVolume = $state(0.9);
+  let previewScale = $state(1);
   const animateAmbient = $derived((prefs?.ambient_motion ?? true) && !prefs?.reduce_motion);
   $effect(() => {
     const root = document.documentElement;
@@ -105,7 +111,7 @@
     if (nativeRun) { playing = true; return; }
     if (!exactPlayback && pictureReason) say(`${pictureReason} use Exact rendering.`);
     playing = true;
-    backendStart = startPlayback(playhead, viewerSize.w || 960, viewerSize.h || 540, previewMuted)
+    backendStart = startPlayback(playhead, viewerSize.w || 960, viewerSize.h || 540, previewMuted, previewVolume)
       .then((started) => {
         backendRun = started.run_id;
         if (started.note) say(started.note);
@@ -146,6 +152,11 @@
   function mutePreview(muted: boolean) {
     previewMuted = muted;
     if (backendRun !== null || backendStart) void setPreviewMuted(muted).catch((failure) => say(String(failure)));
+  }
+
+  function changePreviewVolume(volume: number) {
+    previewVolume = volume;
+    if (backendRun !== null || backendStart) void setPreviewVolume(volume).catch((failure) => say(String(failure)));
   }
 
   function changedPreferences(next: Prefs) {
@@ -409,7 +420,7 @@
 
   async function fresh() {
     await stop();
-    current = await newProject();
+    setOpenedProject(await newProject());
     playhead = 0;
     selected = null;
   }
@@ -459,28 +470,46 @@
     }
   }
 
+  async function restoreDraft(path: string) {
+    await stop();
+    setOpenedProject(await openAutosave(path));
+    playhead = 0;
+    selected = null;
+    say('Autosave reopened. Save it to keep it as a project.');
+  }
+
   async function restore(path: string) {
-    try {
-      await stop();
-      current = await openAutosave(path);
-      playhead = 0;
-      selected = null;
-      say('Autosave reopened. Save it to keep it as a project.');
-    } catch (error) {
-      say(String(error));
-    }
+    try { await restoreDraft(path); }
+    catch (error) { say(String(error)); }
   }
 
   let recent = $state<RecentProject[]>([]);
   let drafts = $state<Draft[]>([]);
-  $effect(() => { if (!project) { void recentProjects().then((r) => (recent = r)); void listAutosaves().then((d) => (drafts = d)); } });
+  $effect(() => {
+    if (!project) {
+      void recentProjects().then((r) => (recent = r)).catch(() => {});
+      void listAutosaves().then((d) => (drafts = d)).catch(() => {});
+    }
+  });
+
+  let projectDialog = $state<'autosaves' | 'report' | 'rename' | null>(null);
+  let legacyReport = $state<LegacyImportReport | null>(null);
+  const closeProjectDialog = () => projectDialog = null;
+
+  function setOpenedProject(opened: Update) {
+    current = opened;
+    legacyReport = opened.legacy_report ?? null;
+    if (legacyReport) {
+      projectDialog = 'report';
+    }
+  }
 
   async function open(path?: string) {
     try {
       await stop();
       const opened = await openProject(path);
       if (opened) {
-        current = opened;
+        setOpenedProject(opened);
         playhead = 0;
         selected = null;
       }
@@ -537,13 +566,18 @@
     page = name;
   }
 
+  function changePageBy(offset: -1 | 1) {
+    const target = pages[pages.indexOf(page) + offset];
+    if (target) pick(target);
+  }
+
   function step(seconds: number) {
     if (!project) return;
     playhead = Math.min(project.full_duration, Math.max(0, playhead + seconds));
   }
 
   function key(event: KeyboardEvent) {
-    if (trackSettings) return;
+    if (trackSettings || projectDialog) return;
     const tag = (event.target as HTMLElement).tagName;
     if ((event.target as HTMLElement).isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || searching) return;
     if (shortcutHelp) {
@@ -638,8 +672,9 @@
         page = pages[saved.value.prefs.start_page] ?? 'Edit';
         splash = saved.value.prefs.startup_orb && !saved.value.prefs.reduce_motion;
       } else { splash = true; say(String(saved.reason)); }
-      if (opened.status === 'fulfilled') current = opened.value;
-      else say(String(opened.reason));
+      if (opened.status === 'fulfilled') {
+        if (opened.value) setOpenedProject(opened.value);
+      } else say(String(opened.reason));
     } catch (error) {
       say(String(error));
     }
@@ -767,14 +802,17 @@
 {#if splash}<Splash ondone={() => (splash = false)} />{/if}
 <div class="app" class:focus={focusView || previewFull} class:previewFull>
   <header class="top glass" class:light={topbar === 'light'} data-tauri-drag-region>
-    <FileMenu canSave={!!project} onsrt={srt} onnew={fresh} onopen={() => open()} onopenpath={(p) => open(p)} onautosave={restore} onsave={save} onimport={() => addMedia()} onlibrary={() => pick('Media')} />
+    <FileMenu canSave={!!project} hasReport={!!legacyReport} onsrt={srt} onnew={fresh} onopen={() => open()} onopenpath={(p) => open(p)}
+      onautosave={restore} onsave={save} onimport={() => addMedia()} onlibrary={() => pick('Media')}
+      onrecovery={() => projectDialog = 'autosaves'} onreport={() => projectDialog = 'report'} onrename={() => projectDialog = 'rename'}
+      ondeliver={() => pick('Deliver')} onquit={() => windowAction('close')} />
     <button class="ib" onclick={() => addMedia()}>Import…</button>
     <button class="ib" onclick={() => save()} disabled={!project}>Save</button>
     <button class="ib" aria-label="Undo" title="Undo (Ctrl+Z)" onclick={() => change({ op: 'undo' })} disabled={!current?.can_undo}>↶</button>
     <button class="ib" aria-label="Redo" title="Redo (Ctrl+Y)" onclick={() => change({ op: 'redo' })} disabled={!current?.can_redo}>↷</button>
     <span class="status" data-tauri-drag-region>{current?.status ?? ''}</span>
     <div class="title" data-tauri-drag-region>{project?.name ?? 'Sl-Envy Studio'}</div>
-    <span class="badge" title="Sl-Envy Studio">Studio 0.9.34</span>
+    <span class="badge" title="Sl-Envy Studio">Studio 0.9.35</span>
     <button class="ib" title="Search actions (Ctrl+K)" onclick={() => (searching = true)}>Search</button>
     <button class="ib" class:on={side === 'inspector'} aria-pressed={side === 'inspector'} title="Inspector (I)" onclick={() => showSide('inspector')}>Inspector</button>
     <button class="celine-toggle" class:on={side === 'celine'} onclick={() => showSide('celine')} aria-pressed={side === 'celine'}>
@@ -865,15 +903,19 @@
           oninput={(event) => (timeDraft = event.currentTarget.value)} onblur={() => (timeDraft = null)} onkeydown={submitTimecode} />
       </div>
       <Viewer {project} onspatialerror={() => spatialFailed = true} bind:playhead {playing} {scrubbing} fast={playing ? nativeRun : canPlayNative}
-        lite={prefs?.lite_preview} muted={previewMuted} ambient={animateAmbient}
+        lite={prefs?.lite_preview} muted={previewMuted} volume={previewVolume}
+        previewScale={previewFull ? 1 : previewScale} ambient={animateAmbient}
         oncaptionedit={editCaption} oncaptioncontext={captionMenu} oncaptionmove={placeCaption}
         onend={() => (playing = false)} {refresh} bind:size={viewerSize} />
       <div class="transport">
         <button class="ib" aria-label="Back one second" onclick={() => step(-1)} disabled={!project}>⏮</button>
         <button class="play" class:live={playing} aria-label={playing ? 'Pause' : 'Play'} title="Play or pause (Space). J back, K stop, L play" onclick={toggle} disabled={!project}>{playing ? '❚❚' : '▶'}</button>
         <button class="ib" aria-label="Forward one second" onclick={() => step(1)} disabled={!project}>⏭</button>
-        <button class="ib preview-audio" aria-label={previewMuted ? 'Unmute preview' : 'Mute preview'} aria-pressed={previewMuted}
-          onclick={() => mutePreview(!previewMuted)}>{previewMuted ? 'Muted' : 'Sound'}</button>
+        <div class="preview-audio">
+          <button class="ib preview-mute" aria-label={previewMuted ? 'Unmute preview' : 'Mute preview'} aria-pressed={previewMuted}
+            onclick={() => mutePreview(!previewMuted)}>{previewMuted ? 'Muted' : 'Sound'}</button>
+          <PreviewSettings volume={previewVolume} scale={previewScale} onvolume={changePreviewVolume} onscale={value => previewScale = value} />
+        </div>
         <button class="ib mode" class:on={exactPlayback || !!pictureReason} disabled={playing}
           title={exactPlayback ? 'Exact: use the project renderer' : pictureReason
             ? `Fast selected · ${pictureReason} use Exact rendering`
@@ -883,7 +925,7 @@
     </section>
     {/if}
 
-    {#if side === 'celine'}<Celine conversation={editorConversation} ambient={animateAmbient} onpopout={popOut} />{:else if side === 'inspector'}<Inspector {selected} {project} onedit={change} />{/if}
+    {#if side === 'celine'}<Celine conversation={editorConversation} ambient={animateAmbient} onpopout={popOut} />{:else if side === 'inspector'}<Inspector {selected} {project} {playhead} onedit={change} />{/if}
   </div>
 
   <section class="lower glass">
@@ -904,18 +946,30 @@
       videoHeight={prefs?.video_lane_height} audioHeight={prefs?.audio_lane_height}
       onedit={change} ondropfiles={(paths, at) => addPaths(paths, at)} />
     <nav class="pages" aria-label="Pages">
+      <button class="ib workflow back" disabled={page === pages[0]} onclick={() => changePageBy(-1)}
+        title={pages[pages.indexOf(page) - 1]}><span aria-hidden="true">‹</span> Back</button>
       <div class="seg" style:--i={pages.indexOf(page)} style:--n={pages.length}>
       <span class="thumb-slide" aria-hidden="true"></span>
       {#each pages as name}
-        <button class:on={page === name} onclick={() => pick(name)}>{name}</button>
+        <button class:on={page === name} aria-current={page === name ? 'step' : undefined}
+          onclick={() => pick(name)}>{name}</button>
       {/each}
       </div>
+      <button class="ib workflow next" disabled={page === pages.at(-1)} onclick={() => changePageBy(1)}
+        title={pages[pages.indexOf(page) + 1]}>Next <span aria-hidden="true">›</span></button>
     </nav>
   </section>
 
   {#if searching}<Palette {actions} onclose={() => (searching = false)} />{/if}
   {#if ctx}<ContextMenu x={ctx.x} y={ctx.y} items={ctx.items} onclose={() => (ctx = null)} />{/if}
   {#if trackSettings}<Tracks initial={trackSettings} onapply={commitTracks} onclose={() => trackSettings = null} />{/if}
+  {#if projectDialog === 'autosaves'}
+    <Recovery onopen={restoreDraft} onclose={closeProjectDialog} onupdate={(entries) => drafts = entries} />
+  {:else if projectDialog === 'report' && legacyReport}
+    <ProjectDetails report={legacyReport} onclose={closeProjectDialog} />
+  {:else if projectDialog === 'rename' && project}
+    <ProjectDetails name={project.name} onrename={(name) => change({ op: 'output', name })} onclose={closeProjectDialog} />
+  {/if}
   {#if prefsOpen}<Preferences bind:topbar onchange={changedPreferences} onclose={() => (prefsOpen = false)} />{/if}
   {#if shortcutHelp}<ShortcutHelp onclose={() => (shortcutHelp = false)} />{/if}
   {#if previewFull}<button class="unfocus ib" onclick={() => fullscreen()} title="Exit fullscreen viewer (Esc)">Exit fullscreen</button>
@@ -990,7 +1044,8 @@
   .monitor { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .transport { position: relative; height: 52px; flex: none; display: flex; align-items: center; justify-content: center; gap: 6px; border-top: 1px solid var(--hair); }
   .transport .ib { width: 36px; height: 32px; padding: 0; font-size: 14px; color: var(--soft); }
-  .transport .preview-audio { position: absolute; left: 12px; width: auto; padding: 0 6px; font-size: 12px; }
+  .transport .preview-audio { position: absolute; left: 12px; display: flex; align-items: center; gap: 2px; }
+  .transport .preview-mute { width: auto; padding: 0 6px; font-size: 12px; }
   .play { width: 48px; height: 34px; border: 0; border-radius: 6px; background: var(--wine); color: #fff; font-size: 14px; }
   .play:hover:not(:disabled) { background: #82304a; }
   .play.live { background: #8a3450; }
@@ -1001,14 +1056,22 @@
   .tools .ib { color: var(--soft); }
   .beats { margin-left: auto; color: var(--muted); }
   /* A segmented control with a thumb that springs between pages. */
-  .pages { height: 48px; flex: none; display: flex; align-items: center; justify-content: center; background: var(--panel-2); border-top: 1px solid var(--line); }
-  .seg { position: relative; display: grid; grid-template-columns: repeat(var(--n), 96px); padding: 2px; border-radius: 8px; background: rgba(118, 118, 128, .24); }
-  .thumb-slide { position: absolute; top: 2px; bottom: 2px; left: 2px; width: 96px; border-radius: 6px; background: #636366;
-    box-shadow: 0 3px 8px rgba(0, 0, 0, .25), 0 0 0 .5px rgba(0, 0, 0, .1); transform: translateX(calc(var(--i) * 96px)); transition: transform .42s cubic-bezier(.34, 1.36, .64, 1); }
+  .pages { --page-width: 96px; position: relative; height: 48px; flex: none; display: flex; align-items: center; justify-content: center; background: var(--panel-2); border-top: 1px solid var(--line); }
+  .seg { position: relative; display: grid; grid-template-columns: repeat(var(--n), var(--page-width)); padding: 2px; border-radius: 8px; background: rgba(118, 118, 128, .24); }
+  .thumb-slide { position: absolute; top: 2px; bottom: 2px; left: 2px; width: var(--page-width); border-radius: 6px; background: #636366;
+    box-shadow: 0 3px 8px rgba(0, 0, 0, .25), 0 0 0 .5px rgba(0, 0, 0, .1); transform: translateX(calc(var(--i) * var(--page-width))); transition: transform .42s cubic-bezier(.34, 1.36, .64, 1); }
   .seg button { position: relative; height: 28px; border: 0; border-radius: 6px; background: transparent; color: #c7c7cc; font-weight: 500; }
   .seg button.on { color: #fff; font-weight: 600; }
   .seg button:active:not(:disabled) { transform: none; }
   .seg button:hover { color: #fff; }
+  .workflow { position: absolute; }
+  .workflow.back { left: 12px; }
+  .workflow.next { right: 12px; }
+  .workflow span { font-size: 15px; }
+  @media (max-width: 900px) {
+    .pages { position: static; --page-width: clamp(56px, 9vw, 96px); gap: 8px; }
+    .workflow { position: static; padding-inline: 6px; }
+  }
 
   .notice { animation: enter .3s ease both; position: fixed; left: 50%; bottom: 60px; transform: translateX(-50%); max-width: 520px; padding: 10px 14px; border-radius: 6px; background: #232227; border: 1px solid rgba(255, 255, 255, .12); box-shadow: 0 8px 30px rgba(0, 0, 0, .4); }
 </style>
