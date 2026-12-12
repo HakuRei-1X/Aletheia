@@ -2,9 +2,10 @@
 // adjustment layers, impacts, image overlays and cinematic bars are drawn
 // as CSS layers over the WebView's own video, following engine/render.rs.
 import type { NativePlan } from './api';
+import { fastColorId, hasFastColor } from './fastColor';
 
 export interface ImageLayer { path: string; style: string }
-export interface FrameFx { filter: string; transform: string; flash: number; vignette: number; tone: string; images: ImageLayer[]; bars: { top: number; bottom: number }[] }
+export interface FrameFx { filter: string; transform: string; flash: number; vignette: number; images: ImageLayer[]; bars: { top: number; bottom: number }[] }
 
 const ease = (x: number) => { const c = Math.min(1, Math.max(0, x)); return c * c * (3 - 2 * c); };
 
@@ -25,7 +26,10 @@ function keyed(keys: number[][], u: number, column: number, base: number): numbe
 
 export function frameFx(plan: NativePlan, t: number, W: number, H: number, fps = 30): FrameFx {
   const g = plan.grade;
-  let bri = g?.brightness ?? 1, con = g?.contrast ?? 1, sat = g?.saturation ?? 1, hue = g?.hue ?? 0, blur = (g?.blur ?? 0) * H;
+  const color = hasFastColor(g?.color);
+  const baseBlur = (g?.blur ?? 0) * H;
+  let bri = color ? 1 : g?.brightness ?? 1, con = color ? 1 : g?.contrast ?? 1;
+  let sat = color ? 1 : g?.saturation ?? 1, hue = color ? 0 : g?.hue ?? 0, blur = color ? 0 : baseBlur;
   let scale = g?.zoom ?? 1, tx = 0, ty = 0, flash = 0;
   for (const a of plan.adjustments ?? []) {
     if (t < a.start || t >= a.end) continue;
@@ -42,19 +46,20 @@ export function frameFx(plan: NativePlan, t: number, W: number, H: number, fps =
     ty -= g.shake * H * Math.sin(t * 61 * g.shake_speed + 2);
   }
   const f: string[] = [];
+  if (color) {
+    if (baseBlur > 0.05) f.push(`blur(${baseBlur.toFixed(2)}px)`);
+    f.push(`url(#${fastColorId})`);
+  }
   if (Math.abs(bri - 1) > 0.002) f.push(`brightness(${bri.toFixed(3)})`);
   if (Math.abs(con - 1) > 0.002) f.push(`contrast(${con.toFixed(3)})`);
   if (Math.abs(sat - 1) > 0.002) f.push(`saturate(${sat.toFixed(3)})`);
   if (Math.abs(hue) > 0.2) f.push(`hue-rotate(${hue.toFixed(1)}deg)`);
-  if (g?.grayscale) f.push(`grayscale(${g.grayscale})`);
-  if (g?.sepia) f.push(`sepia(${g.sepia})`);
-  if (g?.invert) f.push(`invert(${g.invert})`);
+  if (!color && g?.grayscale) f.push(`grayscale(${g.grayscale})`);
+  if (!color && g?.sepia) f.push(`sepia(${g.sepia})`);
+  if (!color && g?.invert) f.push(`invert(${g.invert})`);
   if (blur > 0.05) f.push(`blur(${blur.toFixed(2)}px)`);
   const flip = `${g?.flip_h ? -1 : 1}, ${g?.flip_v ? -1 : 1}`;
   const transform = `translate(${tx.toFixed(1)}px, ${ty.toFixed(1)}px) rotate(${g?.rotation ?? 0}deg) scale(${scale.toFixed(4)}) scale(${flip})`;
-  // Warm/cool tint as a soft colour wash.
-  const temp = g?.temperature ?? 0, tint = g?.tint ?? 0;
-  const tone = temp || tint ? `rgba(${temp > 0 ? 255 : 60}, ${tint < 0 ? 200 : 120}, ${temp < 0 ? 255 : 60}, ${Math.min(0.25, (Math.abs(temp) + Math.abs(tint)) * 0.12).toFixed(3)})` : '';
 
   const images: ImageLayer[] = [];
   for (const im of plan.images ?? []) {
@@ -85,5 +90,5 @@ export function frameFx(plan: NativePlan, t: number, W: number, H: number, fps =
     }
     bars.push({ top: barH * amount, bottom: barH * amount });
   }
-  return { filter: f.join(' '), transform, flash, vignette: g?.vignette ?? 0, tone, images, bars };
+  return { filter: f.join(' '), transform, flash, vignette: g?.vignette ?? 0, images, bars };
 }

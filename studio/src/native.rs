@@ -6,7 +6,7 @@ use serde::Serialize;
 use sl_envy_engine::model::{Project, VerticalPosition};
 
 #[derive(Serialize)]
-pub struct Segment { pub start: f64, pub end: f64, pub path: String, pub source: f64, pub speed: f64 }
+pub struct Segment { pub start: f64, pub end: f64, pub path: String, pub source: f64, pub speed: f64, pub height: u32 }
 
 #[derive(Serialize)]
 pub struct Sound {
@@ -42,7 +42,15 @@ pub struct Plan { pub duration: f64, pub segments: Vec<Segment>, pub sounds: Vec
 #[derive(Serialize, Default)]
 pub struct Grade { pub brightness: f64, pub contrast: f64, pub saturation: f64, pub hue: f64, pub grayscale: f64, pub sepia: f64,
     pub invert: f64, pub blur: f64, pub vignette: f64, pub zoom: f64, pub rotation: f64, pub flip_h: bool, pub flip_v: bool,
-    pub shake: f64, pub shake_speed: f64, pub temperature: f64, pub tint: f64, pub gamma: f64 }
+    pub shake: f64, pub shake_speed: f64, pub color: ColorGrade }
+
+#[derive(Serialize, Default)]
+pub struct ColorGrade {
+    pub gains: Option<[f64; 3]>,
+    pub gamma: Option<f64>,
+    pub posterize: Option<u32>,
+    pub duotone: Option<[[u8; 3]; 2]>,
+}
 
 /// A timed adjustment layer or impact (shake, flash, zoom punch).
 #[derive(Serialize)]
@@ -61,9 +69,16 @@ pub struct Bars { pub start: f64, pub end: f64, pub height: f64, pub mode: Strin
 /// owns their definitions. Hidden or unused items leave native playback on.
 pub fn exact_picture_reason(project: &Project) -> Option<&'static str> {
     let video = &project.video_effects;
-    if video.temperature != 0.0 || video.tint != 0.0 || video.gamma != 100.0
-        || video.posterize != 0.0 || video.duotone || video.pixelate != 0.0
-        || video.edge_outline || video.grain != 0.0 || video.rgb_split != 0.0
+    let grade_after_transform = video.posterize_levels().is_some() || video.duotone;
+    let resamples = video.rotation.abs() > 0.01 || video.zoom > 100.3;
+    // A component near a discrete boundary can land in a different bin after
+    // the shared graph's intermediate YUV conversions and rounding.
+    let before_posterize = video.temperature_tint_gains().is_some() || video.luminance_gamma().is_some()
+        || video.blur > 0.0 || video.brightness != 0.0 || video.contrast != 100.0 || video.saturation != 100.0
+        || video.hue.abs() > 0.5 || video.grayscale > 0.5 || video.sepia > 0.5 || video.invert > 0.5;
+    if (grade_after_transform && resamples) || (video.posterize_levels().is_some() && before_posterize)
+        || video.pixelate >= 2.0
+        || video.edge_outline || video.grain > 0.5 || video.rgb_split != 0.0
         || video.split_tone != 0.0 || video.isolate || video.sharpen != 0.0
         || video.vibrance != 0.0 || video.flicker != 0.0 || project.motion_blur
     {
@@ -109,7 +124,7 @@ pub fn plan(p: &Project) -> Plan {
                 let expected = last.source + (a - last.start) * last.speed;
                 if last.path == path && (last.end - a).abs() < 1e-6 && last.speed == speed && (expected - source).abs() < 0.01 { last.end = b; continue; }
             }
-            segments.push(Segment { start: a, end: b, path, source, speed });
+            segments.push(Segment { start: a, end: b, path, source, speed, height: clip.height });
         }
     }
     let segments = with_slows(p, segments);
@@ -137,7 +152,8 @@ pub fn plan(p: &Project) -> Plan {
         invert: (fx.invert / 100.0).clamp(0.0, 1.0), blur: fx.blur / 1080.0, vignette: (fx.vignette / 100.0).clamp(0.0, 1.0),
         zoom: (fx.zoom / 100.0).clamp(1.0, 4.0), rotation: fx.rotation.clamp(-45.0, 45.0), flip_h: fx.flip_horizontally, flip_v: fx.flip_vertically,
         shake: (fx.shake / 100.0).clamp(0.0, 0.1), shake_speed: fx.shake_speed.clamp(10.0, 100.0) / 50.0,
-        temperature: fx.temperature / 100.0, tint: fx.tint / 100.0, gamma: (fx.gamma / 100.0).clamp(0.4, 2.5) };
+        color: ColorGrade { gains: fx.temperature_tint_gains(), gamma: fx.luminance_gamma(),
+            posterize: fx.posterize_levels(), duotone: fx.duotone_colors() } };
     let adjustments = if p.show_adjustments { p.adjustments.iter().filter_map(|a| {
         let (start, end) = a.filter_range()?;
         Some(Adjust { start, end, brightness: (a.brightness / 100.0).clamp(-1.0, 1.0), contrast: (a.contrast / 100.0).clamp(0.0, 2.0),
@@ -240,7 +256,7 @@ fn with_slows(p: &Project, segments: Vec<Segment>) -> Vec<Segment> {
             if b - a < 1e-6 { continue; }
             let rate = rate_at(a + (b - a) * 0.5);
             let source = seg.source + (a - seg.start) * seg.speed + shift(clip_start, a) * seg.speed;
-            out.push(Segment { start: a, end: b, path: seg.path.clone(), source, speed: seg.speed * rate });
+            out.push(Segment { start: a, end: b, path: seg.path.clone(), source, speed: seg.speed * rate, height: seg.height });
         }
     }
     out
@@ -257,8 +273,7 @@ mod tests {
         let mut project = Project::default();
         assert_eq!(exact_picture_reason(&project), None);
         for patch in [
-            json!({ "cTemp": -10 }), json!({ "cTint": 18 }), json!({ "cGamma": 95 }),
-            json!({ "post": 40 }), json!({ "duoOn": true }), json!({ "pix": 40 }),
+            json!({ "post": 6, "tRot": 19 }), json!({ "post": 6, "cGamma": 155 }), json!({ "pix": 40 }),
             json!({ "edge": true }), json!({ "grain": 18 }), json!({ "rgbs": 10 }),
         ] {
             project.video_effects = serde_json::from_value(patch).unwrap();
@@ -271,6 +286,25 @@ mod tests {
         assert_eq!(exact_picture_reason(&project), Some("Caption effects"));
         project.show_lyrics = false;
         assert_eq!(exact_picture_reason(&project), None);
+    }
+
+    #[test]
+    fn native_color_grade_uses_the_shared_effect_parameters() {
+        let mut project = Project::default();
+        project.video_effects.temperature = 50.0;
+        project.video_effects.tint = -20.0;
+        project.video_effects.gamma = 150.0;
+        project.video_effects.duotone = true;
+        project.video_effects.shadows = "#204080".into();
+        project.video_effects.highlights = "#ffe0c0".into();
+        assert_eq!(exact_picture_reason(&project), None);
+        let native = plan(&project).grade.color;
+        assert_eq!(native.gains, project.video_effects.temperature_tint_gains());
+        assert_eq!(native.gamma, Some(1.5));
+        assert_eq!(native.duotone, Some([[32, 64, 128], [255, 224, 192]]));
+        project.video_effects = serde_json::from_value(serde_json::json!({ "post": 7 })).unwrap();
+        assert_eq!(exact_picture_reason(&project), None);
+        assert_eq!(plan(&project).grade.color.posterize, Some(7));
     }
 
     #[test]

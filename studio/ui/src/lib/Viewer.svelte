@@ -1,6 +1,8 @@
 <script lang="ts">
   import IdleGoo from './IdleGoo.svelte';
   import CaptionHandles from './CaptionHandles.svelte';
+  import FastColorFilter from './FastColorFilter.svelte';
+  import { hasFastColor } from './fastColor';
   import { onMount, untrack } from 'svelte';
   import { inTauri, mediaUrl, nativePlan, onFrame, requestFrame, streamUrl, type ItemId, type NativePlan, type ProjectView } from './api';
   import type { Point } from './captionPose';
@@ -261,6 +263,8 @@
   });
 
   const fx = $derived(plan && live ? frameFx(plan, playhead, fit.w, fit.h, project?.fps || 30) : null);
+  const colorGrade = $derived(plan?.grade && hasFastColor(plan.grade.color) ? plan.grade : null);
+  const sourceHeight = $derived(plan?.segments[segAt(plan, playhead)]?.height ?? project?.height ?? 0);
 
   // Ask for a new picture whenever the time, the project or the viewer size changes.
   $effect(() => {
@@ -346,6 +350,7 @@
 <div class="viewer" bind:clientWidth={boxWidth} bind:clientHeight={boxHeight}>
   {#if project}
     <div class="frame" style:width="{fit.w}px" style:height="{fit.h}px">
+      {#if colorGrade}<FastColorFilter grade={colorGrade} {sourceHeight} />{/if}
       <div class="layer" style:filter={fx?.filter || null} style:transform={fx?.transform ?? null}>
         <!-- svelte-ignore a11y_media_has_caption -->
         <video class="native" class:on={live && shown === 0} bind:this={videos[0]} muted playsinline preload="auto"></video>
@@ -353,7 +358,6 @@
         <video class="native" class:on={live && shown === 1} bind:this={videos[1]} muted playsinline preload="auto"></video>
       </div>
       {#if fx}
-        {#if fx.tone}<div class="wash" style:background={fx.tone}></div>{/if}
         {#if fx.vignette > 0.005}<div class="wash" style:background="radial-gradient(ellipse at center, transparent {Math.round(70 - 40 * fx.vignette)}%, rgba(0,0,0,{(0.9 * fx.vignette).toFixed(2)}) 100%)"></div>{/if}
         {#each fx.images as im, i (i)}{#if urls[im.path]}<img class="overlay" src={urls[im.path]} alt="" style={im.style} />{/if}{/each}
         {#if fx.flash > 0.003}<div class="wash" style:background="#fff" style:opacity={fx.flash}></div>{/if}

@@ -737,7 +737,7 @@ export async function streamUrl(): Promise<string> {
 }
 
 // ---- Fast (native) playback ----
-export interface NativeSegment { start: number; end: number; path: string; source: number; speed: number }
+export interface NativeSegment { start: number; end: number; path: string; source: number; speed: number; height?: number }
 export interface NativeSound {
   id: string; path: string; start: number; end: number; source: number; speed: number; volume: number;
   envelope_start: number; envelope_end: number; fade_in: number; fade_out: number; music: boolean;
@@ -750,7 +750,11 @@ export interface NativePlan {
   grade?: NativeGrade; adjustments?: NativeAdjust[]; images?: NativeImage[]; bars?: NativeBars[];
 }
 export interface NativeGrade { brightness: number; contrast: number; saturation: number; hue: number; grayscale: number; sepia: number; invert: number; blur: number; vignette: number;
-  zoom: number; rotation: number; flip_h: boolean; flip_v: boolean; shake: number; shake_speed: number; temperature: number; tint: number; gamma: number }
+  zoom: number; rotation: number; flip_h: boolean; flip_v: boolean; shake: number; shake_speed: number; color?: NativeColorGrade }
+export interface NativeColorGrade {
+  gains: [number, number, number] | null; gamma: number | null; posterize: number | null;
+  duotone: [[number, number, number], [number, number, number]] | null;
+}
 export interface NativeAdjust { start: number; end: number; brightness: number; contrast: number; saturation: number; hue: number; blur: number; shake: number; flash: number; punch: number }
 export interface NativeImage { path: string; start: number; end: number; x: number; y: number; width: number; opacity: number; rotation: number; fade: number; blur: number; keys: number[][] }
 export interface NativeBars { start: number; end: number; height: number; mode: string; enter: number; exit: number }
