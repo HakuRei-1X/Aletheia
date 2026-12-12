@@ -67,7 +67,7 @@ pub fn words(text: &str) -> Vec<String> {
 pub fn has(text: &str, any: &[&str]) -> bool { any.iter().any(|k| text.contains(k)) }
 
 /// A color named in the request, as (name, hex), for neon edges and color isolation.
-fn color_named(text: &str) -> Option<(&'static str, &'static str)> {
+pub(crate) fn color_named(text: &str) -> Option<(&'static str, &'static str)> {
     const COLORS: [(&str, &str); 10] = [("red", "#e0102a"), ("pink", "#ff2fd0"), ("magenta", "#ff2fd0"), ("purple", "#9b30ff"),
         ("blue", "#1e6bff"), ("cyan", "#00e5ff"), ("teal", "#00b3a4"), ("green", "#22dd55"), ("yellow", "#ffd400"), ("orange", "#ff7a00")];
     text.split(|c: char| !c.is_alphanumeric()).find_map(|word| COLORS.iter().copied().find(|(name, _)| *name == word))
@@ -350,7 +350,7 @@ pub fn plan(t: &str, project: &Project, playhead: f64) -> Option<(Vec<Step>, f64
         steps.push(Step::Speed(target, value.clamp(0.25, 2.0)));
         summary.push(format!("speed {value}×"));
     }
-    if has(t, &["mute", "unmute", "silence"]) && has(t, &["clip", "scene", "shot", "video"]) && !has(t, &["music"]) {
+    if has(t, &["mute", "unmute", "silence"]) && has(t, &["clip", "scene", "shot", "video"]) && (!has(t, &["music"]) || has(t,&["mute clip ", "mute the clip ", "mute video ", "mute the video "])) {
         let on = !t.contains("unmute");
         let target = if bulk(t) { None } else { clip_index(t, count) };
         steps.push(Step::Mute(target, on)); summary.push(if on { "mute clip audio".into() } else { "unmute clip audio".into() });
@@ -1063,6 +1063,13 @@ pub fn execute(step: &Step, run: &mut Run, playhead: f64, tools: &mut dyn Tools)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clip_mute_and_music_volume_are_separate_targets() {
+        let (steps,_,_)=plan("mute clip 1 and set the music volume to 40%", &with_music(),0.).unwrap();
+        assert!(steps.contains(&Step::Mute(Some(0),true)));
+        assert!(steps.contains(&Step::MusicVolume(0.4)));
+    }
 
     fn with_music() -> Project {
         let mut p = Project::default();

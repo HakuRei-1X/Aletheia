@@ -661,6 +661,45 @@ pub fn guarded(input: String, run: impl FnOnce(String) -> Result<Answer, String>
     }
 }
 
+/// Generate an allowlisted worker plan. The proposal cannot leave the
+/// safety gate if its summary is refused. Query text is screened in validate.
+pub fn worker_plan(request:&str, history:&[String], p:&Project, playhead:f64, clip:Option<usize>, audio:Option<usize>, dir:&std::path::Path)
+    -> Result<crate::worker_plan::Plan,String> {
+    use crate::worker_plan::{self, Proposal};
+    let context=serde_json::json!({
+        "request":request,"playhead":playhead,"duration":p.full_duration(),
+        "selected_clip":clip.filter(|i|*i<p.clips.len()).map(|i|i+1),
+        "selected_audio":audio.filter(|i|*i<p.audio_tracks.len()).map(|i|i+1),
+        "clips":p.clips.iter().enumerate().zip(p.clip_starts()).take(24).map(|((i,c),start)|
+            serde_json::json!({"clip":i+1,"start":start,"duration":c.duration(),"speed":c.speed,"muted":c.muted})).collect::<Vec<_>>(),
+        "format":[p.export_width,p.export_height],"main_song":p.song.is_some(),"beats":crate::beats::timeline_beats(p).len(),
+        "audio_volumes":p.audio_tracks.iter().take(16).map(|t|t.volume).collect::<Vec<_>>(),
+        "caption_count":p.lyrics.len(),"lyrics_locked":p.lock_lyrics,
+        "history":history.iter().rev().take(3).rev().map(|s|s.chars().take(160).collect::<String>()).collect::<Vec<_>>()
+    });
+    let mut plan=None;
+    let checked=guarded(context.to_string(),|input|{
+        let proposal:Proposal=generate(&input,dir,&worker_plan::instructions(),&worker_plan::schema(),"0")?;
+        check_turn()?;
+        let valid=proposal.validate(p)?;
+        // Reject accidental broad edits or unexpected speech analysis even
+        // if the model produced a structurally valid plan.
+        use crate::swarm::{Step,has};
+        let lower=request.to_lowercase();
+        if p.clips.len()>1 && valid.steps.iter().any(|s|matches!(s,Step::Mute(None,_)|Step::Speed(None,_)|Step::Fades(None,..)))
+            && !has(&lower,&["all ","each ","every ","whole ","entire "]) {
+            return Err("Which clip should I change? Specify a clip number or all clips.".into());
+        }
+        if valid.steps.contains(&Step::DuckUnderDialogue) && !has(&lower,&["duck","dialog","voice","speech","speak","talk","interview","promo","narrat"]) {
+            return Err("The model suggested dialogue ducking. Did you want to lower music during speech?".into());
+        }
+        let reply=valid.summary.clone();
+        plan=Some(valid);
+        Ok(Answer{reply,drafts:vec![]})
+    })?;
+    plan.filter(|p|p.summary==checked.reply).ok_or(checked.reply)
+}
+
 fn chat_reply(
     dir: &std::path::Path,
     request: &str,
