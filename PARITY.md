@@ -124,7 +124,7 @@ Classic inventory: [queue and export inspector](src/main.rs),
 | --- | --- | --- |
 | MP4 export, progress, cancellation, failure and reveal | Done | Deliver uses the shared engine and app-level queue. |
 | Render queue, remove pending jobs, history and retry | Done | The queue renders project snapshots in order, exposes recent jobs across page changes and retries the original settings. |
-| NVIDIA hardware encoding with CPU fallback | Done | Deliver can request the shared NVIDIA encoder and fall back to CPU. |
+| Hardware encoding with CPU fallback | Done | Studio 0.9.31 probes NVIDIA NVENC, AMD AMF and Intel Quick Sync and shows the active encoder. Windows export on an RX 7800 XT produced h264_amf and switching off GPU encoding produced libx264. NVENC passed in an earlier build. Intel needs a hardware run. |
 | Original, social targets and quality | Done | Original, TikTok, Reels, Stories and Phone with the engine settings. |
 | Output size/aspect presets, FPS edit and export name | Done | Deliver edits the project name, frame rate and Classic's five size presets with undo. |
 | Encoding multiplier and export settings | Done | Original exports expose Classic's bitrate multipliers. Social targets use the same engine caps. |
@@ -160,7 +160,7 @@ and [safety gate](engine/src/safety.rs).
 | Feature discovery covering Classic's `FEATURES` entries | Done | Classic and Studio use the shared feature registry and aliases. |
 | Show me where, open exact sections and highlight controls | Partial | Studio opens pages, sections and menus and highlights available controls. Destinations that require missing controls are tracked under each feature. |
 | Project facts and clip-targeted questions | Done | Deterministic answers cover numbered, named, selected and current clips. |
-| Editing actions, beat cuts, dialogue/music Whisper, looks, volume and ducking | Partial | Workers are wired for several common requests. Compare parser routes and outputs against Classic and verify real audio/model work. |
+| Editing actions, beat cuts, dialogue/music Whisper, looks, volume and ducking | Partial | The music shortcut used real Whisper on a voice mixed with music and on a selected track with a different main song. Missing music produced no draft. Keep and Undo passed. Continue comparing the wider parser and worker behavior with Classic. |
 | Interview promo, select quotes, find speech, remove filler/ranges, reframe and captions | Partial | Shared planner/workers cover common montage requests. Audit Classic plan coverage and behavior with real input. |
 | Activity history, step outcomes, target jumps and Review per-check findings | Done | Studio shows structured Review checks and can preview a draft at a check target. |
 | Draft preview, Keep and Undo | Done | Shared project history and app events support the draft flow. |
@@ -198,6 +198,22 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | Every page and shortcut on Windows | Partial | Windows tests navigated all six pages and verified split, undo/redo, save, fullscreen and timeline tool shortcuts. Windows Save As, Save export and saving after undo passed. Remaining shortcuts and other native dialogs still need coverage. |
 | Undo/redo, timing, stutter and memory | Partial | Windows verified caption position undo/redo, typed timecode and keyboard seeking. A 144-seek cache test passed with 81 KiB retained in the WebView JS heap after collection. Long playback and process-wide memory checks remain. |
 | LRCLIB, Whisper and Céline with real data | Done | Live LRCLIB, local Whisper and the installed Céline model were exercised in Studio on Windows. |
+
+### Windows checks for 0.9.31
+
+The Céline shortcut in tests/studio-recorded-lyrics.mjs returned the known
+recorded words in three timed cues. The model-writing path stayed idle.
+The test used speech over synthesized backing tones, not a real sung performance.
+Keep changed the timeline and Undo restored the previous lyrics. The same
+checks passed with an explicitly selected audio track. Without a music source
+Céline asked for one. The six-page regression, Céline pop-out, clip questions,
+review checks, help and temporary install/uninstall passed.
+
+The queue label matched ffprobe on two 1280 x 720, 48 fps H.264/AAC outputs.
+Both the AMD and CPU files decoded without error. The separate export
+integration test also verified AMF at 128 x 128. CPU fallback on unavailable
+hardware was exercised on 0.9.30. The 0.9.31 queue test simulates a failed
+GPU attempt switching to CPU and resetting progress.
 
 ### Windows checks for 0.9.30
 

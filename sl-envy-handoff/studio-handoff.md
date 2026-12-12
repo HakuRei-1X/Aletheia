@@ -1,5 +1,36 @@
 # Sl-Envy Studio handoff
 
+## Studio 0.9.31 · 2026-12-12
+
+Deliver's existing hardware toggle now probes H.264 encoders in the order
+NVIDIA NVENC, AMD AMF, Intel Quick Sync, then CPU. Each GPU must encode a
+frame with the export settings before it is selected. Export failure tries
+the next candidate. Disabling hardware forces libx264. The queue reports
+the encoder, including changes during a retry. The MP4 and AAC format stays
+the same. The Windows RX 7800 XT test verified AMF and CPU outputs at 720p
+48 fps through Deliver and decoded both files. Retest NVENC and Quick Sync
+on matching hardware.
+
+The exact Céline shortcut “Write the lyrics from my music” was being treated
+as songwriting. It now uses local Whisper in line mode. Selecting an audio
+track targets that track. Otherwise Céline uses the main song or a sole
+audio track and asks for a selection if several tracks have no main song.
+The draft shows up to five timed cues and warns before replacing lyrics.
+Missing audio produces no original draft. Explicit songwriting is still
+available. The model safety gate remains in place.
+
+Windows tested the shortcut with known speech over tones, a selected track,
+Keep/Undo and a missing source. Accuracy for sung vocals still needs testing.
+The six-page smoke test and Céline help, review, clip and pop-out checks
+passed. The NSIS test verified the installed binary and static WebView2
+loader and uninstalled it. The default suites passed 193 Classic/engine,
+30 Studio and 15 frontend tests. Of 61 ignored Rust cases the hardware
+export integration test also ran separately and passed.
+
+The parity goal remains active at 76 done, 25 partial and zero missing.
+Continue with the timeline actions in src/timeline_edit.rs, then the
+remaining playback, workflow and long-session checks in PARITY.md.
+
 ## Studio 0.9.30 · 2026-12-12
 
 Audio detects beats from the selected track and maps them through its trim,
