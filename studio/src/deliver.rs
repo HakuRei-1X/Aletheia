@@ -91,8 +91,8 @@ pub fn settings(platform: &str, quality: &str, multiplier: f64) -> Result<Settin
         _ => return Err("Unknown export quality.".into()),
     };
     let multiplier = if platform == Platform::Custom {
-        if ![1.0, 1.5, 2.0, 3.0].contains(&multiplier) {
-            return Err("Choose a bitrate multiplier of 1, 1.5, 2 or 3.".into());
+        if ![1.0, 1.5, 2.0, 3.0, 4.0].contains(&multiplier) {
+            return Err("Choose a bitrate multiplier of 1, 1.5, 2, 3 or 4.".into());
         }
         multiplier
     } else {
@@ -530,6 +530,7 @@ mod tests {
     fn custom_bitrate_and_quality_are_explicit() {
         let result = settings("custom", "maximum", 1.5).unwrap();
         assert_eq!(result.multiplier, 1.5);
+        assert_eq!(settings("custom","maximum",4.0).unwrap().multiplier,4.0);
         assert!(result.quality == Quality::Maximum);
         assert!(settings("custom", "high", 1.2).is_err());
         assert!(settings("native", "high", 1.0).is_err());

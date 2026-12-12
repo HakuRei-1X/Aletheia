@@ -169,6 +169,8 @@ pub enum OutputSize {
     P720,
     #[serde(rename = "1080p")]
     P1080,
+    #[serde(rename = "1440p")]
+    P1440,
     #[serde(rename = "9:16")]
     Portrait,
     #[serde(rename = "1:1")]
@@ -182,6 +184,7 @@ impl OutputSize {
         match self {
             Self::P720 => (1280, 720),
             Self::P1080 => (1920, 1080),
+            Self::P1440 => (2560, 1440),
             Self::Portrait => (1080, 1920),
             Self::Square => (1080, 1080),
             Self::PortraitFourFive => (1080, 1350),

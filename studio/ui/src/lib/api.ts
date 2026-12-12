@@ -253,6 +253,7 @@ export async function lyricCheck(match: LyricMatch): Promise<{ check: { correcti
 export const outputSizes = [
   { id: '720p', name: '720p', width: 1280, height: 720 },
   { id: '1080p', name: '1080p', width: 1920, height: 1080 },
+  { id: '1440p', name: '1440p', width: 2560, height: 1440 },
   { id: '9:16', name: 'Portrait 9:16', width: 1080, height: 1920 },
   { id: '1:1', name: 'Square 1:1', width: 1080, height: 1080 },
   { id: '4:5', name: 'Portrait 4:5', width: 1080, height: 1350 },

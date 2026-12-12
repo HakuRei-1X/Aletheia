@@ -26,7 +26,7 @@
     { id: 'high', name: 'High' },
     { id: 'maximum', name: 'Best' },
   ] as const;
-  const bitrates = [1, 1.5, 2, 3];
+  const bitrates = [1, 1.5, 2, 3, 4];
   const status: Record<ExportJob['status'], string> = {
     queued: 'Queued', running: 'Rendering', cancelling: 'Cancelling…',
     done: 'Saved', failed: 'Failed', cancelled: 'Cancelled',
@@ -111,6 +111,10 @@
     </div>
     {#if target === 'custom'}
       <h3>Bitrate</h3>
+      {@const base = quality === 'fast' ? 8 : quality === 'high' ? 18 : 30}
+      {@const pixels = Math.max(.35, Math.min(4, project.width*project.height/(1920*1080)))}
+      {@const peak = Math.min(240, base * multiplier * pixels ** .8 * Math.max(1,Math.min(2,project.fps/60)))}
+      <span class="note">Up to {Math.round(peak)} Mbps · variable bitrate</span>
       <div class="seg">
         {#each bitrates as rate (rate)}
           <button class:on={multiplier === rate} aria-pressed={multiplier === rate} onclick={() => (multiplier = rate)}>{rate === 1 ? 'Auto' : `${rate}×`}</button>
@@ -140,6 +144,10 @@
           onkeydown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
       </label>
     </div>
+    {#if target === 'custom'}
+      <button class="ghost high-rate" class:on={project.fps === 120 && project.width === 2560 && project.height === 1440}
+        onclick={() => changeOutput({ op:'output', fps:120, size:'1440p' })}>2560 × 1440 · 120 fps</button>
+    {/if}
     <div class="format" role="group" aria-label="Output sizes">
       {#each outputSizes as size (size.id)}
         {@const active = size.width === project.width && size.height === project.height}
@@ -199,7 +207,7 @@
   .targets button { display: flex; flex-direction: column; gap: 3px; align-items: flex-start; padding: 10px 12px; border-radius: 6px; border: 1px solid #2c2c31; background: #19191c; color: var(--soft); text-align: left; }
   .targets button span { font-size: 11px; color: var(--muted); }
   .targets button.on { border-color: var(--wine); background: rgba(110, 38, 61, .35); color: #fff; }
-  .seg { display: flex; gap: 4px; padding: 3px; border-radius: 4px; background: #141416; align-self: flex-start; }
+  .seg { display: flex; max-width:100%; flex-wrap:wrap; gap: 4px; padding: 3px; border-radius: 4px; background: #141416; align-self: flex-start; }
   .seg button { height: 28px; padding: 0 14px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); }
   .seg button.on { background: var(--wine); color: #fff; }
   .primary { align-self: flex-start; height: 36px; padding: 0 18px; border: 0; border-radius: 4px; background: var(--wine); color: #fff; font-weight: 600; }

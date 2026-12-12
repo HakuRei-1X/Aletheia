@@ -54,11 +54,13 @@ impl Settings {
         }
     }
 
-    fn rate(self,p:&Project)->f64 {
+    /// Peak video bitrate in megabits per second.
+    pub fn rate(self,p:&Project)->f64 {
         if self.platform==Platform::Custom {
             let base=match self.quality { Quality::Fast=>8.0, Quality::High=>18.0,Quality::Maximum=>30.0 };
             let pixels=p.export_height as f64*p.export_width as f64/(1920.0*1080.0);
-            return base*self.multiplier*pixels.clamp(0.35,4.0).powf(0.8);
+            let cadence = (p.fps / 60.0).clamp(1.0, 2.0);
+            return (base*self.multiplier*pixels.clamp(0.35,4.0).powf(0.8)*cadence).min(240.0);
         }
         let (low,high,size):(f64,f64,f64)=match self.platform {
             Platform::TikTok=>(12.0,15.0,287.0),Platform::Android=>(12.0,15.0,72.0),
@@ -110,6 +112,18 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn custom_1440p120_scales_rate_but_platforms_keep_their_limits() {
+        let mut p=Project{export_width:2560, export_height:1440, fps:120.0,..Project::default()};
+        let mut settings=Settings::default();
+        assert!((94.0..96.0).contains(&settings.rate(&p)));
+        settings.multiplier=4.0;
+        assert_eq!(settings.rate(&p),240.0);
+        settings.platform=Platform::Reel;
+        settings.apply_dimensions(&mut p);
+        assert_eq!((p.export_width,p.export_height,p.fps),(1920,1080,60.0));
+        assert!(settings.rate(&p)<=15.0);
+    }
     #[test]
     fn automatic_choices_use_distinct_h264_options_and_always_end_in_cpu() {
         use Encoder::*;
