@@ -3,13 +3,13 @@
 Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which includes
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
-[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.37.
+[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.38.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
 are outstanding. **Missing** means Studio has no corresponding workflow.
 These are source-level findings. Windows runtime results are tracked below.
-Studio is still a preview build.
+Studio 0.9.38 is ready to become the default Windows editor. Classic remains available.
 
 ## Shell and project files
 
@@ -194,8 +194,41 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | Smooth scrubbing and native decoding | Done | Studio shares Classic's Media Foundation source decoder for eligible Windows scrub drafts. Composited frames and settled previews use the shared render graph. Windows tested pointer scrubbing, portrait letterboxing and independent caches. Warm draft latency was 14 ms versus 1,060 ms for the same stills through Exact on the 720p test clip. |
 | One-file Windows release and install | Done | The x64 MSVC app launches without a loader DLL. The single-file Tauri NSIS installer passed a temporary per-user install and uninstall on Windows. |
 | Every page and shortcut on Windows | Done | All six pages and the listed key bindings were exercised in Windows WebView2. See 0.9.35 checks below for methods and scope. |
-| Undo/redo, timing, stutter and memory | Partial | Windows verified caption position undo/redo, typed timecode and keyboard seeking. A 144-seek cache test passed with 81 KiB retained in the WebView JS heap after collection. A one-minute playback test and ten repeated project reopens passed. Longer sessions with multiple high-resolution sources still need coverage. |
+| Undo/redo, timing, stutter and memory | Done | The release passed the empty-project and mixed-history checks, 144 cached seeks, three-source playback and ten project reopens. Measurements are below. |
 | LRCLIB, Whisper and Céline with real data | Done | Live LRCLIB, local Whisper and the installed Céline model were exercised in Studio on Windows. |
+
+### Windows checks for 0.9.38
+
+[Empty monitor](tests/studio-empty-monitor.mjs) covers Save while playing,
+Delete, Undo of the only import, Redo, New, ignored key repeats and an
+unchanged save. [History stress](tests/studio-history-stress.mjs) checked
+all 150 individual transitions over 75 Undo/Redo pairs on a silent clip.
+The last restore loaded a full picture. Ctrl+S saves and Ctrl+Z undoes.
+
+[Long playback](tests/studio-long-playback.mjs) sampled three 48-second
+1080p sources. WebView2 now paints the Exact MJPEG stream onto one reusable
+canvas. All 13 picture samples differed. Between seconds 5.08 and 128.63
+Studio published 2,965 frames with zero gaps at 24 fps. Private memory
+across the process tree fell 94,146,560 bytes, compared with growth of
+417,492,992 on 0.9.37. After warmup, ten reopens added 62,517,248 private
+bytes and 182,720 bytes of collected JS heap, below the 96 MiB and 8 MiB
+limits. The separate 144-seek cache test retained 48,892 JS heap bytes.
+
+[Scrub latency](tests/studio-scrub-latency.mjs) measures the time to a
+native draft event when a different Exact frame started 45 ms earlier.
+In consecutive release runs, the six-sample median on the 720p fixture
+fell from 1,111.35 ms on 0.9.37 to 13.2 ms on 0.9.38. An earlier baseline
+was 199.25 ms. Timings depend on load. Settling at a new Exact position
+took 1,547 ms and a cached repeat took 2.5 ms. This measures one operation.
+
+One earlier candidate timed out restarting from End. The final executable
+passed four video transport runs plus audio-only and stacked effects at
+150 frames each. Windows also passed the six-page editor suite, keyboard
+and file-dialog routes, all 119 help targets, live LRCLIB lookup and a
+local model request with a draft. Whisper used the correct main song and
+selected track on speech mixed with music. No song produced guidance and
+no draft. This does not measure transcription accuracy on sung vocals.
+The installer matched the portable build and uninstalled cleanly.
 
 ### Windows checks for 0.9.37
 

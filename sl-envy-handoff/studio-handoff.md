@@ -1,5 +1,22 @@
 # Sl-Envy Studio handoff
 
+## Studio 0.9.38 · 2026-12-12
+
+Ready to become the default Windows editor. All 101 parity rows are done.
+This designation leaves Classic installed and file associations unchanged.
+The new version rejects stale edit and save replies, stops invalid playback,
+avoids redundant save renders and ignores repeated dialog shortcuts.
+Native drafts can bypass busy Exact renders. Exact playback reuses one
+canvas and keeps the existing monitor dimensions and color scheme.
+
+273 default tests passed. The Windows release passed the three-clip memory
+and motion checks, ten reopens, 150 Undo/Redo actions, 144 cached seeks,
+all six pages, 119 guidance targets, real model, Whisper and LRCLIB tests.
+See PARITY.md for the timing data and limits. New uncached Exact seeks still
+take over a second in some runs. Keep profiling them. The unsigned x64 NSIS
+setup and portable executable use a static WebView2 loader. Install FFmpeg
+separately. Speech and local chat also need their own models.
+
 ## Studio 0.9.37 · 2026-12-12
 
 Exact is the only timeline player at the user's request. The fixed Exact
