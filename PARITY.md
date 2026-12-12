@@ -3,7 +3,7 @@
 Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which includes
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
-[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.32.
+[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.33.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -56,8 +56,8 @@ Studio: [Library](studio/ui/src/lib/Library.svelte), [Viewer](studio/ui/src/lib/
 | Clip/source properties: speed, source range, timeline position, audio mute | Done | The Inspector edits speed, source in/out, pinning, timeline start, track and mute. Source trims respect known media bounds and clamp fades. |
 | Duration/speed ramps, velocity ramp, local slow motion and frame blending | Partial | Existing timed slow ranges display on the effects lane. Classic creation and detailed editing controls are outstanding. |
 | Gap hover/seek, double-click and close gaps | Done | Double-click a hatched gap to close it. Shift also moves later audio, unlocked lyrics, images and slow ranges. Close gaps moves video only. |
-| Waveform, video filmstrip and visual fade handles | Partial | Waveforms and thumbnails are present. Per-item fades are numeric; validate filmstrip sampling and add Classic fade gestures. |
-| Ruler, overview, zoom/fit and follow | Partial | Ruler, scrolling, zoom and fit shortcuts are wired. Classic's overview and a dedicated follow control remain. |
+| Waveform, video filmstrip and visual fade handles | Done | Classic and Studio share a 12-frame sampler. The Windows test checked a silent trimmed clip at 2×, both video fade handles, an audio fade and undo/redo. |
+| Ruler, overview, zoom/fit and follow | Done | Toggle Overview in the ruler corner to seek at fit or pan when zoomed. Follow can be switched off. The existing monitor stays visible instead of adding another viewer. |
 | Snap edges/playhead, bypass, beats | Done | Timeline snap, Alt bypass, beat markers and snap-to-beat. |
 | Detect beats, cut on 1/2/4 beats and snap existing cuts | Done | Tools and shared project edits. Windows worker smoke test is outstanding. |
 | Show tracks, mute video/audio, lock lyrics, mix game audio | Done | Tools checkboxes and shared project flags. |
@@ -196,6 +196,16 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | Every page and shortcut on Windows | Partial | Windows tests navigated all six pages and verified split, undo/redo, save, fullscreen and timeline tool shortcuts. Windows Save As, Save export and saving after undo passed. Remaining shortcuts and other native dialogs still need coverage. |
 | Undo/redo, timing, stutter and memory | Partial | Windows verified caption position undo/redo, typed timecode and keyboard seeking. A 144-seek cache test passed with 81 KiB retained in the WebView JS heap after collection. Long playback and process-wide memory checks remain. |
 | LRCLIB, Whisper and Céline with real data | Done | Live LRCLIB, local Whisper and the installed Céline model were exercised in Studio on Windows. |
+
+### Windows checks for 0.9.33
+
+[Timeline media checks](tests/studio-timeline-media.mjs) sampled the Windows
+canvas on a silent 6 s source trimmed to 1–5 s at 2×. Red, green and blue
+dominated the expected samples. Pointer input changed the clip fades to
+0.5 s and 1 s, adjusted an audio fade to 1 s and tested undo/redo. A trim
+released without an intermediate pointer move advanced the source by 0.5 s
+for a 0.25 s timeline move. Overview seek, pan and Follow passed.
+The existing timeline and six-page regression tests passed.
 
 ### Windows checks for 0.9.32
 

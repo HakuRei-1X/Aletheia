@@ -1,5 +1,31 @@
 # Sl-Envy Studio handoff
 
+## Studio 0.9.33 · 2026-12-12
+
+Studio and Classic use the same filmstrip sampler. Short clips use one decode
+when practical. A portrait FFmpeg fixture took 3.66 s after the change and
+13.61 s before it on this PC. Long recordings use sparse seeks. Studio
+serializes requests per media type and caps the timeline caches at 48 strips
+and 128 waveforms. On very dense timelines some sources may need zooming in
+to show their previews. Switching projects discards old results.
+
+Drag the top squares on clips and audio tracks to fade. Trim grips remain
+on the outer edges. The final pointer position now determines even a very
+quick trim. Overview uses the existing ruler space to preserve the layout.
+Drag to seek when fitted, or pan the visible window after zooming. Follow
+can be disabled. A second live viewer was skipped to keep the layout intact.
+
+Default suites passed 203 Classic/engine, 31 Studio and 20 frontend tests.
+The FFmpeg portrait test also passed separately. Svelte check was clean.
+The Windows media, timeline and six-page tests passed, as did the temporary
+NSIS install, binary comparison and uninstall. Setup still requires FFmpeg
+for normal editing. Installed import now names the editor folder correctly
+if it is unavailable. The same MP4 imported with FFmpeg on PATH.
+
+Parity is 82 done, 19 partial and zero missing. Continue with lyric selection
+across the timeline and Lyrics panel, staged track settings, playback effects
+and the remaining checks in PARITY.md. Studio remains a preview.
+
 ## Studio 0.9.32 · 2026-12-12
 
 The timeline menu and blade target the clicked layer. Use Ctrl+C and Ctrl+V
