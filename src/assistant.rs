@@ -292,6 +292,7 @@ impl NativeEditor {
                         let region = match edit {
                             Edit::AddLyric { .. }
                             | Edit::LyricTiming { .. }
+                            | Edit::ReflowLyrics { .. }
                             | Edit::LyricBatch { .. }
                             | Edit::CaptionText { .. }
                             | Edit::Split { .. }

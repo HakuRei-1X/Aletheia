@@ -474,6 +474,15 @@
                 {
                   "type": "object",
                   "properties": {
+                    "kind": { "const": "reflow_lyrics" },
+                    "max_words": { "type": "integer", "minimum": 1, "maximum": 8 }
+                  },
+                  "required": ["kind","max_words"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
                     "kind": {
                       "const": "lyric_batch"
                     },

@@ -21,6 +21,7 @@ pub fn tc(t: f64) -> String {
 pub enum Step {
     /// Lyrics from the music itself: Whisper on the song or music track.
     MusicLyrics,
+    ReflowLyrics(usize),
     NeedMedia,
     Transcript { why: &'static str },
     FindQuote,
@@ -261,6 +262,9 @@ pub fn recorded_lyrics(text: &str) -> bool {
 
 /// Return a sequence of editing steps for a supported request.
 pub fn plan(t: &str, project: &Project, playhead: f64) -> Option<(Vec<Step>, f64, String)> {
+    if let Some(limit) = crate::reflow::requested(t) {
+        return Some((vec![Step::ReflowLyrics(limit)],0.0,"shorter lyric lines".into()));
+    }
     let mut steps = Vec::new();
     let ts = times(t);
     let count = project.clips.len();
@@ -432,8 +436,12 @@ pub fn plan(t: &str, project: &Project, playhead: f64) -> Option<(Vec<Step>, f64
         steps.push(Step::Look("Clean")); summary.push("clean grade".into());
     }
     let beaty = has(t, &["on the beat", "on every beat", "on beat", "each beat", "to the beat", "with the beat"]);
+    let terms = words(t);
+    let text_or_negation = terms.iter().any(|s| matches!(s.as_str(),
+        "text"|"caption"|"captions"|"subtitle"|"subtitles"|"lyric"|"lyrics"|"line"|"lines"|"font"|
+        "no"|"not"|"don't"|"dont"|"never"|"without"|"remove"|"undo"|"instead"));
     for (keys, name) in [(&["impact", "hit effect"][..], "Impact hit"), (&["flash"][..], "Flash"), (&["zoom punch", "punch zoom", "punch in", "zoom hit"][..], "Zoom punch"), (&["camera shake", "shake effect", "add shake", "screen shake"][..], "Shake")] {
-        if has(t, keys) && !has(t, &["text", "caption"]) {
+        if has(t, keys) && !text_or_negation && (name != "Impact hit" || terms.iter().any(|w| w == "impact") || t.contains("hit effect")) {
             if beaty { steps.push(Step::NeedBeats); }
             steps.push(Step::Impact(name, beaty)); summary.push(format!("{}{}", name.to_lowercase(), if beaty { " on the beat" } else { "" }));
         }
@@ -617,7 +625,7 @@ pub enum Intent {
 
 pub const OFF_TOPIC: &str = "I can help with editing and tools in this app.";
 
-const EDIT_WORDS: &[&str] = &["clip", "video", "caption", "subtitle", "lyric", "music", "audio", "sound", "cut", "trim",
+const EDIT_WORDS: &[&str] = &["impact", "line", "clip", "video", "caption", "subtitle", "lyric", "music", "audio", "sound", "cut", "trim",
     "edit", "timeline", "scene", "shot", "color", "colour", "style", "font", "text", "fade", "speed", "volume",
     "frame", "export", "render", "transition", "effect", "zoom", "crop", "promo", "intro", "outro", "title", "quote",
     "interview", "footage", "voice", "dialogue", "track", "song", "beat", "overlay", "image", "logo", "filter", "grade", "whisper", "transcribe"];
@@ -660,7 +668,7 @@ pub fn understand(text: &str, project: &Project, playhead: f64) -> Intent {
             if matches!(steps.last(), Some(Step::Search(_))) { return Intent::Plan(steps, seconds, summary); }
         }
     }
-    if !question || has(&t, &["can you", "could you", "would you", "will you"]) && !has(&t, &["what can you", "how can you"]) {
+    if !question || has(&t, &["can you", "can u", "could you", "would you", "will you"]) && !has(&t, &["what can you", "how can you"]) {
         if let Some((steps, seconds, summary)) = plan(&t, project, playhead) { return Intent::Plan(steps, seconds, summary); }
     }
     if EDIT_WORDS.iter().any(|k| w.iter().any(|x| x.starts_with(k))) { return Intent::Llm; }
@@ -765,6 +773,7 @@ fn clips_do(run: &mut Run, target: Option<usize>, change: impl Fn(&mut Clip)) ->
 /// Err is why the step couldn't run, in plain words.
 pub fn execute(step: &Step, run: &mut Run, playhead: f64, tools: &mut dyn Tools) -> Result<String, String> {
     match step {
+        Step::ReflowLyrics(limit) => crate::reflow::apply(&mut run.draft, *limit),
         Step::NeedMedia => {
             if run.draft.clips.is_empty() { return Err("there is no footage on the timeline. Import a video first".into()); }
             let n = run.draft.clips.len();
@@ -1190,6 +1199,56 @@ mod request_tests {
             timeline_start: None, track: 0, uid: 1, timeline_color: None, fade_in: 0.0, fade_out: 0.0, speed: 1.0, muted: false });
         p.lyrics.push(Lyric { start: 1.0, end: 3.0, text: "line".into(), confidence: None, reviewed: false, color: None, keyframes: vec![], look: None, look_overrides: Default::default() });
         p
+    }
+
+    #[test]
+    fn lyric_impact_never_adds_a_video_hit() {
+        let mut p=project();
+        let line=&mut p.lyrics[0];
+        line.text="Keep these original words, café and all!".into();
+        line.color=Some("#112233".into());
+        for ask in ["can u make it impact the lines are too long","not that impact lyric impact i want it to be shorter each line","Can u make these captions shorter?"] {
+            let Intent::Plan(steps,_,_)=understand(ask,&p,0.0) else {panic!("{ask}")};
+            assert_eq!(steps,[Step::ReflowLyrics(3)]);
+            let mut run=Run::new(&p,0.0);
+            execute(&steps[0],&mut run,0.0,&mut Quiet).unwrap();
+            let cues=&run.draft.lyrics;
+            assert_eq!(cues.len(),3);
+            assert_eq!(cues.first().unwrap().start,1.0);
+            assert_eq!(cues.last().unwrap().end,3.0);
+            assert!(cues.windows(2).all(|pair|pair[0].end==pair[1].start));
+            assert!(cues.iter().all(|l|l.color==p.lyrics[0].color && l.text.split_whitespace().count()<=3));
+            assert_eq!(cues.iter().map(|l|l.text.as_str()).collect::<Vec<_>>().join(" "),p.lyrics[0].text);
+            assert_eq!(p.lyrics.len(),1);
+        }
+        for ask in ["not that impact","don't add an impact","remove impact","impactful colors","impact font on lyrics","don't shorten my lyrics"] {
+            if let Intent::Plan(steps,_,_)=understand(ask,&p,0.0) {
+                assert!(!steps.iter().any(|s|matches!(s,Step::Impact(..)|Step::ReflowLyrics(_))),"{ask}");
+            }
+        }
+        assert!(matches!(understand("add an impact hit",&p,0.0),Intent::Plan(s,_,_) if s.contains(&Step::Impact("Impact hit",false))));
+    }
+
+    #[test]
+    fn validated_lyric_tool_rejects_invalid_or_lossy_changes() {
+        let mut p=project();
+        p.lyrics[0].text="one two three four five six".into();
+        let draft:crate::assistant::Draft=serde_json::from_str(r#"{"title":"Pairs","edits":[{"kind":"reflow_lyrics","max_words":2}]}"#).unwrap();
+        let (changed,_)=draft.preview(&p).unwrap();
+        assert_eq!(changed.lyrics.len(),3);
+        assert_eq!(changed.lyrics[1].text,"three four");
+        assert!(crate::reflow::apply(&mut p,0).is_err());
+        assert!(crate::reflow::apply(&mut p,9).is_err());
+        p.lock_lyrics=true;
+        assert!(draft.preview(&p).is_err());
+        p.lock_lyrics=false;
+        p.lyrics[0].keyframes.push(Default::default());
+        assert!(draft.preview(&p).is_err());
+        p.lyrics[0].keyframes.clear();
+        p.lyrics[0].end=1.01;
+        assert!(draft.preview(&p).is_err());
+        p.lyrics.clear();
+        assert!(draft.preview(&p).is_err());
     }
 
     struct Quiet;

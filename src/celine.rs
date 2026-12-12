@@ -831,6 +831,7 @@ impl NativeEditor {
             Step::Fades(..) => (Worker::Timeline, "adding fades".into(), Target::None),
             Step::Format(w, h) => (Worker::Captions, format!("setting {w}×{h}"), Target::None),
             Step::Grade { .. } => (Worker::Captions, "adjusting the color grade".into(), Target::Control(Inspector::VideoFx, "Saturation")),
+            Step::ReflowLyrics(_) => (Worker::Captions, "shortening lyric lines".into(), Target::Control(Inspector::Style, "Font size")),
             Step::CaptionStyle(_) => (Worker::Captions, "restyling captions".into(), Target::Control(Inspector::Style, "Font size")),
             Step::MusicVolume(v) => (Worker::Audio, format!("setting music to {:.0}%", v * 100.0), Target::None),
             Step::CloseGaps => (Worker::Timeline, "closing video gaps".into(), Target::None),
