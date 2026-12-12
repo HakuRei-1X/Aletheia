@@ -27,6 +27,14 @@ export async function checkEmptyMonitor({evaluate, wait, fixture}) {
     assert.equal(await evaluate(blank),true);
     assert.equal(await evaluate("window.__TAURI_INTERNALS__.invoke('pause')"),null);
   };
+  await wait(ready);
+  const previous = await evaluate(image+'.src');
+  await key('s', true);
+  await wait("document.body.innerText.includes('Project saved')");
+  await delay(450);
+  assert.equal(await evaluate(image+'.src'),previous,'Save rerendered an unchanged frame');
+  await evaluate("document.body.dispatchEvent(new KeyboardEvent('keydown',{key:' ',repeat:true,bubbles:true}))");
+  assert.equal(await evaluate(playing),false,'Repeated Space started playback');
   await start();
   await key('s',true);
   await wait("document.body.innerText.includes('Project saved')");
@@ -46,5 +54,16 @@ export async function checkEmptyMonitor({evaluate, wait, fixture}) {
   await start();
   await key('n',true);
   await empty();
-  return 'Save while playing, delete last clip, save empty, undo, redo during playback and New';
+  // Recreate undoing the only import while its picture and sound are live.
+  const drop={event:'tauri://drag-drop',payload:{paths:[fixture.replace(/empty-monitor-test\.json$/, 'video.mp4')],position:{x:150,y:250}}};
+  await evaluate("window.__TAURI_INTERNALS__.invoke('plugin:event|emit',"+JSON.stringify(drop)+")");
+  await wait("!!document.querySelector('dialog[aria-label=\"Open video\"]')");
+  await evaluate("[...document.querySelectorAll('dialog button')].find(b=>b.textContent.trim()==='Add to current').click()");
+  await start();
+  await key('z',true);
+  await empty();
+  await key('y',true);
+  await wait(ready);
+  assert.equal(await evaluate(count),1);
+  return 'Undo last import, restore, held key, unchanged save, Save while playing, delete last clip, save empty, undo, redo during playback and New';
 }

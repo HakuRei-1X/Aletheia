@@ -93,10 +93,20 @@
   let viewerSize = $state({ w: 0, h: 0 });
 
   let seekVersion = 0;
+  // A background import or assistant edit can replace the project after
+  // the user pressed Play. Retire that run even if its worker has stopped.
+  let playingRevision = $state<{ session: number; revision: number } | null>(null);
+  $effect(() => {
+    if (playing && playingRevision && (playingRevision.session !== current?.session_id ||
+        playingRevision.revision !== current?.revision || !project?.duration)) {
+      void stop(true);
+    }
+  });
   async function play() {
     if (backendPause) await backendPause;
-    if (!project || project.duration <= 0 || playing || backendStart || page === 'Media') return;
+    if (!current || !project || project.duration <= 0 || playing || backendStart || page === 'Media') return;
     if (playhead >= project.duration - 0.05) playhead = 0;
+    playingRevision = { session:current.session_id, revision:current.revision };
     playing = true;
     backendStart = startPlayback(playhead, viewerSize.w || 960, viewerSize.h || 540, previewMuted, previewVolume)
       .then((started) => {
@@ -485,6 +495,7 @@
   }
 
   async function addPaths(paths: string[], at = playhead) {
+    await stop();
     try {
       const result = await importPaths(paths, at);
       current = result.update;
@@ -498,7 +509,7 @@
   async function srt(out: boolean) {
     try {
       if (out) { const path = await exportSrt(); if (path) say(`Saved lyrics to ${path}`); }
-      else { const next = await importSrt(); if (next) { current = next; selected = null; refresh++; say('Lyrics imported. Undo brings the old ones back.'); } }
+      else { await stop(); const next = await importSrt(); if (next) { current = next; selected = null; refresh++; say('Lyrics imported. Undo brings the old ones back.'); } }
     } catch (error) {
       say(String(error));
     }
@@ -556,11 +567,13 @@
 
   async function change(edit: Edit) {
     if (!current) return false;
-    if (backendStart || backendRun !== null) await stop();
+    const session = current.session_id;
+    if (backendStart || backendRun !== null || backendPause) await stop();
+    if (current?.session_id !== session) return false;
     try {
       const previous = current.project;
       const next = await applyEdit(edit.op === 'split' ? { ...edit, beat_track: beatTrack } : edit);
-      if (!next) return false;
+      if (!next || next.session_id !== current?.session_id || next.revision < current.revision) return false;
       current = next;
       playhead = Math.min(playhead, next.project.full_duration);
       if (edit.op === 'lyrics' && (edit.action.kind === 'shift' || edit.action.kind === 'stretch') &&
@@ -590,7 +603,15 @@
     if (!current) return;
     try {
       const next = await saveProject(saveAs);
-      if (next) { current = next; say('Project saved'); }
+      if (!next || next.session_id !== current?.session_id || next.revision < current.revision) return;
+      // Saving to the same file only updates history. Keep the current
+      // timeline and viewer alive without requesting a redundant frame.
+      if (next.revision === current.revision && next.project.path === current.project.path) {
+        current.status = next.status;
+        current.can_undo = next.can_undo;
+        current.can_redo = next.can_redo;
+      } else current = next;
+      say('Project saved');
     } catch (error) {
       say(`Save failed: ${error}`);
     }
@@ -642,6 +663,10 @@
     }
     const frame = 1 / (project?.fps || 30);
     const k = event.key.toLowerCase();
+    if (event.repeat && (k === ' ' || (event.ctrlKey && ['s','n','o','i'].includes(k)))) {
+      event.preventDefault();
+      return;
+    }
     if (event.ctrlKey && k === 'k') { event.preventDefault(); searching = true; return; }
     if (event.key === 'F11') { event.preventDefault(); if (!event.repeat) void fullscreen(); return; }
     if (event.altKey && k === 'p') { event.preventDefault(); toggleFocusViewer(); return; }
@@ -897,7 +922,7 @@
     <button class="ib" aria-label="Redo" title="Redo (Ctrl+Y)" onclick={() => change({ op: 'redo' })} disabled={!current?.can_redo}>↷</button>
     <span class="status" data-tauri-drag-region>{current?.status ?? ''}</span>
     <div class="title" data-tauri-drag-region>{project?.name ?? 'Sl-Envy Studio'}</div>
-    <span class="badge" title="Sl-Envy Studio">Studio 0.9.37</span>
+    <span class="badge" title="Sl-Envy Studio">Studio 0.9.38</span>
     <button class="ib" title="Search actions (Ctrl+K)" onclick={() => (searching = true)}>Search</button>
     <button class="ib" class:on={side === 'inspector'} aria-pressed={side === 'inspector'} title="Inspector (I)" onclick={() => showSide('inspector')}>Inspector</button>
     <button class="celine-toggle" class:on={side === 'celine'} onclick={() => showSide('celine')} aria-pressed={side === 'celine'}>
