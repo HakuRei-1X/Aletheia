@@ -16,7 +16,7 @@
   // Title bar colour: light (default) stands out from the dark panels; dark is the old look.
   let topbar = $state(localStorage.getItem('topbar2') ?? 'dark');
   $effect(() => localStorage.setItem('topbar2', topbar));
-  import { onMount, tick, untrack } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { copyClip, type TimelineAction, windowAction, edit as applyEdit, importMedia, importSong, inTauri, newProject, onFrame, onNotice, onStopped, openProject, pause as pausePlayback, play as startPlayback, save as saveProject, startupProject, type Edit, type ItemId, type ProjectView, type Stopped, type Update } from './lib/api';
   import Viewer from './lib/Viewer.svelte';
   import Timeline from './lib/Timeline.svelte';
@@ -75,7 +75,6 @@
   let snap = $state(true);
   let snapBeats = $state(false);
   let playing = $state(false);
-  let nativeRun = $state(false);
   let prefs = $state<Prefs | null>(null);
   let previewMuted = $state(false);
   let previewVolume = $state(0.9);
@@ -93,30 +92,15 @@
   let pendingStop: Stopped | null = null;
   let viewerSize = $state({ w: 0, h: 0 });
 
-  // Fast playback (the WebView decodes the clips itself) unless the person
-  // asks for the exact rendered picture while playing.
-  let exactPlayback = $state(localStorage.getItem('exactPlayback') === '1');
-  let spatialFailed = $state(false);
-  const pictureReason = $derived(project?.exact_picture_reason || (spatialFailed && project?.fast_spatial ? 'Spatial effects' : null));
-  const canPlayNative = $derived(!exactPlayback && !pictureReason &&
-    (inTauri || !!(globalThis as { __demoPlan?: unknown }).__demoPlan));
-  $effect(() => {
-    if (playing && nativeRun && pictureReason) {
-      untrack(() => void stop().then(play));
-    }
-  });
-  $effect(() => localStorage.setItem('exactPlayback', exactPlayback ? '1' : '0'));
+  let seekVersion = 0;
   async function play() {
     if (backendPause) await backendPause;
     if (!project || project.duration <= 0 || playing || backendStart || page === 'Media') return;
-    nativeRun = canPlayNative;
-    if (nativeRun) { playing = true; return; }
-    if (!exactPlayback && pictureReason) say(`${pictureReason} use Exact rendering.`);
+    if (playhead >= project.duration - 0.05) playhead = 0;
     playing = true;
     backendStart = startPlayback(playhead, viewerSize.w || 960, viewerSize.h || 540, previewMuted, previewVolume)
       .then((started) => {
         backendRun = started.run_id;
-        if (started.note) say(started.note);
         if (pendingStop?.run_id === backendRun) backendStopped(pendingStop);
       })
       .catch((error) => { playing = false; say(String(error)); })
@@ -124,18 +108,19 @@
     await backendStart;
   }
 
-  async function stop() {
+  async function stop(keepTarget = false) {
+    const version = seekVersion;
+    if (backendPause) await backendPause;
     auditionEnd = null;
     if (backendStart) await backendStart;
     if (!playing) return;
     playing = false;
-    nativeRun = false;
     if (backendRun !== null) {
       backendRun = null;
       backendPause = pausePlayback()
-        .then((at) => { if (at !== null && project) playhead = Math.min(at, project.duration); })
+        .then((at) => { if (!keepTarget && seekVersion === version && at !== null && project) playhead = Math.min(at, project.duration); })
         .catch((error) => { say(String(error)); })
-        .finally(() => { backendPause = null; });
+        .finally(() => { backendPause = null; refresh++; });
       await backendPause;
     }
   }
@@ -243,7 +228,7 @@
       ] : []),
       { label: 'Delete', keys: 'Del', enabled: !!info.item, run: () => info.item && deleteItem(info.item) },
       { separator: true, label: '' },
-      { label: 'Move playhead here', run: () => (playhead = info.at) },
+      { label: 'Move playhead here', run: () => (seekTo(info.at)) },
       { label: 'Add cinematic bars here', run: tool('bars') },
       { label: 'Close gaps', enabled: !!project?.clips.length, run: tool('close_gaps') },
       { separator: true, label: '' },
@@ -252,7 +237,7 @@
       { label: 'Snap cuts to beats', enabled: !!project?.beats.length, run: tool('snap_cuts') },
       { separator: true, label: '' },
       { label: 'Generate captions', enabled: !busy, run: makeCaptions },
-      { label: 'Import media here…', run: () => { playhead = info.at; void addMedia(); } },
+      { label: 'Import media here…', run: () => { seekTo(info.at); void addMedia(); } },
       { label: 'Undo', keys: 'Ctrl+Z', enabled: !!current?.can_undo, run: () => change({ op: 'undo' }) },
       { label: 'Redo', keys: 'Ctrl+Y', enabled: !!current?.can_redo, run: () => change({ op: 'redo' }) },
     ] };
@@ -571,7 +556,6 @@
 
   async function change(edit: Edit) {
     if (!current) return false;
-    // Fast playback keeps running through an edit; only the exact player has to stop.
     if (backendStart || backendRun !== null) await stop();
     try {
       const previous = current.project;
@@ -622,9 +606,18 @@
     if (target) pick(target);
   }
 
+  // Manual timeline changes take precedence over frames and pause replies
+  // still in flight from the previous playback run.
+  function seekTo(target: number) {
+    if (!project) return;
+    seekVersion++;
+    if (playing) void stop(true);
+    playhead = Math.min(project.full_duration, Math.max(0, target));
+  }
+
   function step(seconds: number) {
     if (!project) return;
-    playhead = Math.min(project.full_duration, Math.max(0, playhead + seconds));
+    seekTo(playhead + seconds);
   }
 
   function key(event: KeyboardEvent) {
@@ -689,8 +682,8 @@
     else if (!event.ctrlKey && k === 'i') { showSide('inspector'); }
     else if (event.key === 'ArrowLeft') { event.preventDefault(); step(-seek); }
     else if (event.key === 'ArrowRight') { event.preventDefault(); step(seek); }
-    else if (event.key === 'Home') { playhead = 0; }
-    else if (event.key === 'End' && project) { playhead = project.duration; }
+    else if (event.key === 'Home') { seekTo(0); }
+    else if (event.key === 'End' && project) { seekTo(project.duration); }
   }
 
   onMount(() => editorConversation.connect({
@@ -843,7 +836,7 @@
 
   const actions = $derived<Action[]>([
     { name: 'New project', detail: 'Start an empty project', run: fresh },
-    { name: exactPlayback ? 'Fast playback' : 'Exact playback', detail: exactPlayback ? 'Play with the video decoder: smooth and sharp' : 'Play the rendered picture with every effect (slower)', run: () => (exactPlayback = !exactPlayback) },
+
     { name: topbar === 'light' ? 'Dark title bar' : 'Light title bar', detail: 'Switch the colour of the bar at the top', run: () => (topbar = topbar === 'light' ? 'dark' : 'light') },
     { name: 'Open project', detail: 'Load a saved project', keys: 'Ctrl+O', run: () => open() },
     { name: 'Import media', detail: 'Add videos, sounds or pictures', keys: 'Ctrl+I', run: () => addMedia() },
@@ -855,8 +848,8 @@
     { name: 'Select all lyrics', detail: 'Select every cue on the timeline', keys: 'Ctrl+A', enabled: !!project?.lyrics.length, run: selectAllLyrics },
     { name: 'Delete selected', detail: 'Remove the selected item', keys: 'Del', enabled: !!selected, run: () => selected && deleteItem(selected) },
     { name: playing ? 'Pause' : 'Play', detail: 'Playback with sound', keys: 'Space', enabled: !!project, run: toggle },
-    { name: 'Go to start', detail: 'Move the playhead to 0', keys: 'Home', enabled: !!project, run: () => (playhead = 0) },
-    { name: 'Go to end', detail: 'Move the playhead to the end', keys: 'End', enabled: !!project, run: () => project && (playhead = project.duration) },
+    { name: 'Go to start', detail: 'Move the playhead to 0', keys: 'Home', enabled: !!project, run: () => seekTo(0) },
+    { name: 'Go to end', detail: 'Move the playhead to the end', keys: 'End', enabled: !!project, run: () => project && (seekTo(project.duration)) },
     { name: 'Fit timeline', detail: 'Show the full timeline', keys: '0', enabled: !!project, run: () => timeline?.zoomBy(0) },
     { name: 'Reset caption position', detail: 'Restore caption alignment across the project', enabled: !!project?.lyrics.length && !project?.tracks?.lock_lyrics, run: resetCaptionPositions },
     { name: 'Select tool', detail: 'Move and trim items', keys: 'A', run: () => (tool = 'select') },
@@ -904,7 +897,7 @@
     <button class="ib" aria-label="Redo" title="Redo (Ctrl+Y)" onclick={() => change({ op: 'redo' })} disabled={!current?.can_redo}>↷</button>
     <span class="status" data-tauri-drag-region>{current?.status ?? ''}</span>
     <div class="title" data-tauri-drag-region>{project?.name ?? 'Sl-Envy Studio'}</div>
-    <span class="badge" title="Sl-Envy Studio">Studio 0.9.36</span>
+    <span class="badge" title="Sl-Envy Studio">Studio 0.9.37</span>
     <button class="ib" title="Search actions (Ctrl+K)" onclick={() => (searching = true)}>Search</button>
     <button class="ib" class:on={side === 'inspector'} aria-pressed={side === 'inspector'} title="Inspector (I)" onclick={() => showSide('inspector')}>Inspector</button>
     <button class="celine-toggle" class:on={side === 'celine'} onclick={() => showSide('celine')} aria-pressed={side === 'celine'}>
@@ -933,7 +926,7 @@
     </section>
     {/if}
     {:else if page === 'Lyrics' && project}
-    <Lyrics bind:this={lyricsPanel} {project} bind:playhead bind:selected bind:chosenLines bind:anchor={lyricAnchor} onedit={change} onaudition={audition}
+    <Lyrics bind:this={lyricsPanel} {project} bind:playhead={() => playhead, seekTo} bind:selected bind:chosenLines bind:anchor={lyricAnchor} onedit={change} onaudition={audition}
       onprefs={() => (prefsOpen = true)} onapply={applyTranscript} />
     {:else if page === 'Look' && project}
     <Look bind:this={lookPanel} {project} {selected} {playhead} onedit={change} onselect={(item) => (selected = item)} onimport={() => addMedia()}
@@ -1003,11 +996,10 @@
           onfocus={(event) => { timeDraft = event.currentTarget.value; event.currentTarget.select(); }}
           oninput={(event) => (timeDraft = event.currentTarget.value)} onblur={() => (timeDraft = null)} onkeydown={submitTimecode} />
       </div>
-      <Viewer {project} sessionId={current?.session_id ?? 0} onspatialerror={() => spatialFailed = true} bind:playhead {playing} {scrubbing} fast={playing ? nativeRun : canPlayNative}
-        lite={prefs?.lite_preview} muted={previewMuted} volume={previewVolume}
+      <Viewer {project} sessionId={current?.session_id ?? 0} {playhead} {playing} {scrubbing} lite={prefs?.lite_preview}
         previewScale={previewFull ? 1 : previewScale} ambient={animateAmbient}
         oncaptionedit={editCaption} oncaptioncontext={captionMenu} oncaptionmove={placeCaption}
-        onend={() => (playing = false)} {refresh} bind:size={viewerSize} />
+        {refresh} bind:size={viewerSize} />
       <div class="transport">
         <button class="ib" aria-label="Back one second" onclick={() => step(-1)} disabled={!project}>⏮</button>
         <button class="play" class:live={playing} aria-label={playing ? 'Pause' : 'Play'} title="Play or pause (Space). J back, K stop, L play" onclick={toggle} disabled={!project}>{playing ? '❚❚' : '▶'}</button>
@@ -1017,11 +1009,7 @@
             onclick={() => mutePreview(!previewMuted)}>{previewMuted ? 'Muted' : 'Sound'}</button>
           <PreviewSettings volume={previewVolume} scale={previewScale} onvolume={changePreviewVolume} onscale={value => previewScale = value} />
         </div>
-        <button class="ib mode" class:on={exactPlayback || !!pictureReason} disabled={playing}
-          title={exactPlayback ? 'Exact: use the project renderer' : pictureReason
-            ? `Fast selected · ${pictureReason} use Exact rendering`
-            : 'Fast: use the WebView video decoder'}
-          onclick={() => (exactPlayback = !exactPlayback)}>{exactPlayback ? 'Exact' : 'Fast'}</button>
+        <span class="ib mode on" title="Preview uses the project renderer">Exact</span>
       </div>
     </section>
     {/if}
@@ -1042,7 +1030,7 @@
       <ToolsMenu ontracks={openTracks} {project} {playhead} {busy} onedit={change} onbeats={findBeats} oncaptions={makeCaptions} onprefs={() => (prefsOpen = true)} />
       <span class="beats">{grid?.length ? `${grid.length} beats` : ''}</span>
     </div>
-    <Timeline bind:this={timeline} {project} sessionId={current?.session_id ?? 0} {playing} bind:playhead bind:selected bind:scrubbing
+    <Timeline bind:this={timeline} {project} sessionId={current?.session_id ?? 0} {playing} bind:playhead={() => playhead, seekTo} bind:selected bind:scrubbing
       bind:chosenLines bind:lyricAnchor onselectlyrics={(open) => { if (open) pick('Lyrics'); lyricsPanel?.revealSelection(); }} oncontext={timelineMenu} {tool} {snap} {snapBeats}
       videoHeight={prefs?.video_lane_height} audioHeight={prefs?.audio_lane_height}
       onedit={change} ondropfiles={(paths, at) => addPaths(paths, at)} />
@@ -1084,7 +1072,7 @@
   .row { display: flex; align-items: center; height: 30px; padding: 0 10px; border: 0; border-radius: 6px; background: rgba(255, 255, 255, .04); color: var(--soft); text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .row:hover { background: rgba(255, 255, 255, .09); color: #fff; }
   .row span { margin-left: auto; padding-left: 10px; color: var(--muted); font-size: 11px; }
-  .mode { position: absolute; right: 10px; font-size: 11px; height: 24px; }
+  .mode { pointer-events: none; position: absolute; right: 10px; font-size: 11px; height: 24px; }
   .win { display: flex; align-self: stretch; margin: -1px -10px -1px 8px; }
   .win button { width: 46px; border: 0; background: transparent; color: #b5b2b8; display: grid; place-items: center; }
   .win button:hover { background: rgba(255, 255, 255, .08); color: #fff; }

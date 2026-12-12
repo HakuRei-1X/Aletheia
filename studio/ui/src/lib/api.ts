@@ -74,8 +74,6 @@ export interface ProjectView {
   slow_ranges?: { start: number; end: number; speed: number }[];
   slow_mode?: string;
   text_looks?: string[];
-  fast_spatial?: boolean;
-  exact_picture_reason?: string | null;
   tracks?: Record<string, boolean>;
   mixer: Mixer;
 }
@@ -338,7 +336,7 @@ export async function drag(request: DragRequest): Promise<DragResult> {
   return invoke<DragResult>('drag', { request });
 }
 
-export interface Started { run_id: number; sound: boolean; note: string | null }
+export interface Started { run_id: number }
 export interface Stopped { run_id: number; at: number; error: string | null }
 
 let demoTimer: ReturnType<typeof setInterval> | undefined;
@@ -357,7 +355,7 @@ export async function play(at: number, width: number, height: number, muted = fa
     if (demoAt >= end) { clearInterval(demoTimer); demoStopped.forEach((f) => f({ run_id, at: end, error: null })); return; }
     demoListeners.forEach((f) => f({ id: ++demoId, run_id, at: demoAt, ms: 0, error: null }));
   }, 1000 / 30);
-  return { run_id, sound: false, note: null };
+  return { run_id };
 }
 
 export async function pause(): Promise<number | null> {
@@ -837,7 +835,7 @@ export async function streamUrl(): Promise<string> {
   return invoke<string>('stream_url');
 }
 
-// ---- Fast (native) playback ----
+// Original decoder plan types retained for regression fixtures.
 export interface NativeSegment { start: number; end: number; path: string; source: number; speed: number; height?: number }
 export interface NativeSound {
   id: string; path: string; start: number; end: number; source: number; speed: number; volume: number;
@@ -864,11 +862,6 @@ export interface NativeColorGrade {
 export interface NativeAdjust { start: number; end: number; brightness: number; contrast: number; saturation: number; hue: number; blur: number; shake: number; flash: number; punch: number }
 export interface NativeImage { path: string; start: number; end: number; x: number; y: number; width: number; opacity: number; rotation: number; fade: number; blur: number; keys: number[][] }
 export interface NativeBars { start: number; end: number; height: number; mode: string; enter: number; exit: number }
-export async function nativePlan(): Promise<NativePlan | null> {
-  if (!inTauri) return (globalThis as { __demoPlan?: NativePlan }).__demoPlan ?? null;
-  return invoke<NativePlan>('native_plan');
-}
-
 // ---- Classic's tools: preferences, Whisper captions, beat detection, fullscreen ----
 export interface Prefs {
   ui_scale: number;
