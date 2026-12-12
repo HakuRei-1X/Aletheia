@@ -8,10 +8,9 @@
 //! changed parts into the project through `modified()`, so every approval is
 //! one normal undo step and stays editable on the timeline.
 
-use crate::{model::{AudioTrack, Project}, workspace_ui, Inspector, NativeEditor,
+use crate::{model::Project, workspace_ui, Inspector, NativeEditor,
     BORDER, HEADER, PANEL, SEAM, TEXT, TEXT_DIM, accent, accent_ink};
 use eframe::egui::{self, Color32, RichText};
-use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -98,62 +97,7 @@ impl State {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Target { None, Time(f64), Range(f64, f64), Clip(usize), Lyric(usize), Control(Inspector, &'static str), Prefs(&'static str, &'static str) }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Part { Clips, Lyrics, Style, Format, Effects, Ducking, Audio, Beats, Ramps, Adjustments }
-
-const PARTS: [Part; 10] = [Part::Clips, Part::Lyrics, Part::Style, Part::Format, Part::Effects, Part::Ducking, Part::Audio, Part::Beats, Part::Ramps, Part::Adjustments];
-
-#[derive(Serialize, Deserialize)]
-struct AudioPart {
-    song: Option<std::path::PathBuf>,
-    song_duration: Option<f64>,
-    song_volume: f32,
-    audio_tracks: Vec<AudioTrack>,
-    mix_game_audio: bool,
-    end_at_audio: bool,
-}
-
-/// A part of the project as bytes. Timeline colors are left out: the editor
-/// reassigns them on every change, and they are not an edit.
-fn read_part(p: &Project, part: Part) -> Vec<u8> {
-    let uncolored_clips = || p.clips.iter().cloned().map(|mut c| { c.timeline_color = None; c }).collect::<Vec<_>>();
-    let uncolored_tracks = || p.audio_tracks.iter().cloned().map(|mut a| { a.timeline_color = None; a }).collect::<Vec<_>>();
-    match part {
-        Part::Clips => serde_json::to_vec(&uncolored_clips()),
-        Part::Lyrics => serde_json::to_vec(&(&p.lyrics, p.show_lyrics)),
-        Part::Beats => serde_json::to_vec(&p.detected_beats),
-        Part::Ramps => serde_json::to_vec(&p.slows),
-        Part::Adjustments => serde_json::to_vec(&(&p.adjustments, p.show_adjustments)),
-        Part::Style => serde_json::to_vec(&p.style),
-        Part::Format => serde_json::to_vec(&(p.export_width, p.export_height)),
-        Part::Effects => serde_json::to_vec(&p.video_effects),
-        Part::Ducking => serde_json::to_vec(&p.ducking),
-        Part::Audio => serde_json::to_vec(&AudioPart { song: p.song.clone(), song_duration: p.song_duration,
-            song_volume: p.song_volume, audio_tracks: uncolored_tracks(), mix_game_audio: p.mix_game_audio,
-            end_at_audio: p.end_at_audio }),
-    }.unwrap_or_default()
-}
-
-fn write_part(p: &mut Project, part: Part, bytes: &[u8]) -> Result<(), String> {
-    let bad = |e: serde_json::Error| e.to_string();
-    match part {
-        Part::Clips => p.clips = serde_json::from_slice(bytes).map_err(bad)?,
-        Part::Lyrics => (p.lyrics, p.show_lyrics) = serde_json::from_slice(bytes).map_err(bad)?,
-        Part::Beats => p.detected_beats = serde_json::from_slice(bytes).map_err(bad)?,
-        Part::Ramps => p.slows = serde_json::from_slice(bytes).map_err(bad)?,
-        Part::Adjustments => (p.adjustments, p.show_adjustments) = serde_json::from_slice(bytes).map_err(bad)?,
-        Part::Style => p.style = serde_json::from_slice(bytes).map_err(bad)?,
-        Part::Format => (p.export_width, p.export_height) = serde_json::from_slice(bytes).map_err(bad)?,
-        Part::Effects => p.video_effects = serde_json::from_slice(bytes).map_err(bad)?,
-        Part::Ducking => p.ducking = serde_json::from_slice(bytes).map_err(bad)?,
-        Part::Audio => {
-            let a: AudioPart = serde_json::from_slice(bytes).map_err(bad)?;
-            p.song = a.song; p.song_duration = a.song_duration; p.song_volume = a.song_volume;
-            p.audio_tracks = a.audio_tracks; p.mix_game_audio = a.mix_game_audio; p.end_at_audio = a.end_at_audio;
-        }
-    }
-    Ok(())
-}
+use sl_envy_engine::project_parts::{read_part,write_part,Part,PARTS};
 
 /// Paths (JSON pointers) where `a` and `b` differ. Arrays of different
 /// length count as one change at the array.

@@ -83,8 +83,14 @@ const initialState = (): ConversationState => ({
   previewing: null, undoable: null, turnId: null, thinking: false, busy: false, ready: false,
 });
 
-const expireDrafts = (messages: Message[]) => messages.map((message) =>
-  message.drafts && message.kept === undefined ? { ...message, kept: null } : message);
+// Only Rust knows which sections a proposal needs. Keep the controls until
+// the bounded backend queue evicts the ID. Timeline review targets, however,
+// are only valid on the revision they were checked against.
+function retainDrafts(messages: Message[], newest: number) {
+  return messages.map(message => message.kept === undefined && message.drafts?.some(d => newest - d.id >= 16)
+    ? { ...message, drafts: message.drafts.filter(d => newest - d.id < 16) }
+    : message);
+}
 
 export function createEditorConversation(transport: ChatTransport, backend: ChatBackend) {
   let state = initialState();
@@ -121,7 +127,8 @@ export function createEditorConversation(transport: ChatTransport, backend: Chat
     if (state.sessionId !== sessionId) {
       update({ ...initialState(), sessionId, revision, busy: job !== null, ready: state.ready });
     } else if (revision > state.revision) {
-      update({ revision, previewing: null, undoable: null, messages: expireDrafts(state.messages) });
+      update({ revision, previewing: null, undoable: null, messages: state.messages.map(message => message.kept === undefined && message.drafts
+        ? { ...message, drafts: message.drafts.map(d => ({ ...d, review: undefined })) } : message) });
     }
   }
 
@@ -234,17 +241,18 @@ export function createEditorConversation(transport: ChatTransport, backend: Chat
           const turnId = ++nextTurn;
           update({
             steps: [], thinking: true, turnId, previewing: null,
-            messages: [...expireDrafts(state.messages), { from: 'you', text: request, id: ++nextMessage }],
+            messages: [...state.messages, { from: 'you', text: request, id: ++nextMessage }],
           });
           const answer = await backend.ask(request, past, actions.playhead(), selection, turnId);
           if (!isCurrent()) return;
           update({ turnId: null });
           const drafts = answer.drafts.length ? answer.drafts : undefined;
+          if (drafts) update({ messages: retainDrafts(state.messages, Math.max(...drafts.map(d => d.id))) });
           append({
             from: 'celine',
             text: answer.reply || (drafts ? 'Here are some drafts.' : 'I can help with editing and tools in this app.'),
             matches: answer.matches, matchRevision: answer.matches ? startingRevision : undefined,
-            drafts, kept: stillCurrent() ? undefined : null,
+            drafts,
           });
           if (!stillCurrent()) break;
           if (answer.seek !== undefined && Number.isFinite(answer.seek)) {
@@ -273,7 +281,7 @@ export function createEditorConversation(transport: ChatTransport, backend: Chat
           update({
             previewing: null,
             undoable: latest ? intent.id : null,
-            messages: state.messages.map((current) => current.id === message.id ? { ...current, kept: intent.id } : current),
+            messages: state.messages.map((current) => current.id === message.id ? { ...message, kept: intent.id } : current),
           });
           if (latest) await actions.onkept(kept);
           break;

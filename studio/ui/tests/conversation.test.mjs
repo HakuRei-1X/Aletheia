@@ -187,3 +187,30 @@ test('either chat can stop a turn, reject late effects and immediately restart',
     assert.deepEqual(get(popped).messages.map(m=>m.text), ['draft','Stopped.','again','Stopped.']);
   } finally { close(); disconnect(); }
 });
+
+test('manual revisions preserve proposals across sends, pop-out and delayed responses', async () => {
+  let finish;
+  const {editor, transport, calls, disconnect} = setup(async request => request === 'later'
+    ? new Promise(resolve => { finish = resolve; })
+    : {reply:'First',drafts:[{id:1,title:'First',lines:[]}]});
+  const popped = createPoppedConversation(transport,'drafts');
+  const close = popped.connect();
+  try {
+    await settle();
+    await editor.dispatch({type:'send',text:'first'});
+    const job = editor.dispatch({type:'send',text:'later'});
+    await settle();
+    editor.setProject(1,1);
+    finish({reply:'Next',drafts:[{id:2,title:'Next',lines:[]}]});
+    await job;
+    await settle();
+    popped.dispatch({type:'preview',id:1});
+    await settle();
+    await editor.dispatch({type:'keep',id:2});
+    assert.deepEqual(calls,[['preview',1],['keep',2]]);
+    editor.setProject(2,0);
+    await editor.dispatch({type:'preview',id:1});
+    assert.equal(calls.length,2);
+    assert.equal(get(editor).messages.length,0);
+  } finally {close();disconnect();}
+});

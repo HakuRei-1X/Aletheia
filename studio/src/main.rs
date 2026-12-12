@@ -511,21 +511,30 @@ async fn celine(handle: tauri::AppHandle, app: State<'_, App>, request: String, 
         Ok((drafts::Base::from(&*s),s.project.clone(),app.drafts.lock().unwrap().context(selection)))
     })?;
     let stop = active.stop.clone();
-    let mut turn = tauri::async_runtime::spawn_blocking(move ||
+    let (mut turn, patches) = tauri::async_runtime::spawn_blocking(move ||
         sl_envy_engine::assistant::with_turn(active.id, active.stop, || {
             sl_envy_engine::assistant::check_turn()?;
             celine::step(&handle, "Reading your project");
-            celine::ask(&handle, &active.speech, &request, &history, &project, playhead, &context)
+            let turn = celine::ask(&handle, &active.speech, &request, &history, &project, playhead, &context)?;
+            let patches = turn.drafts.iter().map(|d| drafts::Patch::between(&project, &d.project, &turn.steps))
+                .collect::<Result<Vec<_>,String>>()?;
+            Ok::<_,String>((turn, patches))
         })
     ).await.map_err(|e| e.to_string())??;
     let _publish = app.chat.lock().unwrap();
     if stop.load(std::sync::atomic::Ordering::Acquire) { return Err("Request cancelled.".into()); }
     with_session(&app, |s| {
-        if drafts::Base::from(&*s) != base { return Err("The project changed while Céline was working. Ask again.".into()); }
+        if s.id() != base.session { return Err("The open project changed. Ask again.".into()); }
+        if s.revision() != base.revision {
+            if patches.is_empty() { return Err("The project changed while Céline was working. Ask again.".into()); }
+            for patch in &patches { patch.check(&s.project)?; }
+            // Review targets refer to the old timeline.
+            turn.review.clear();
+        }
         let mut held = app.drafts.lock().unwrap();
-        let views = turn.drafts.into_iter().map(|draft| {
-            let id = held.store(base, draft.project);
-            held.describe(id,&draft.title,&draft.lines);
+        let group = held.next_group();
+        let views = turn.drafts.into_iter().zip(patches).map(|(draft,patch)| {
+            let id = held.store(s.id(),group,patch,&draft.title,&draft.lines);
             celine::DraftView { id, title: draft.title, lines: draft.lines, review: std::mem::take(&mut turn.review) }
         }).collect();
         Ok(celine::Answer { reply: turn.reply, drafts: views, action: turn.action, spotlight: turn.spotlight,
@@ -538,7 +547,7 @@ async fn celine(handle: tauri::AppHandle, app: State<'_, App>, request: String, 
 fn preview_draft(app: State<'_, App>, id: Option<u32>) -> Result<(), String> {
     with_session(&app, |session| {
         let project = match id {
-            Some(id) => app.drafts.lock().unwrap().get(drafts::Base::from(&*session), id)?.clone(),
+            Some(id) => app.drafts.lock().unwrap().get(session, id)?,
             None => session.project.clone(),
         };
         app.player.pause();
@@ -553,7 +562,7 @@ fn preview_draft(app: State<'_, App>, id: Option<u32>) -> Result<(), String> {
 #[tauri::command]
 fn keep_draft(app: State<'_, App>, id: u32) -> Result<Update, String> {
     with_session(&app, |session| {
-        let project = app.drafts.lock().unwrap().get(drafts::Base::from(&*session), id)?.clone();
+        let project = app.drafts.lock().unwrap().get(session, id)?;
         session.adopt(project);
         app.drafts.lock().unwrap().kept(id);
         refresh_project(&app, session);

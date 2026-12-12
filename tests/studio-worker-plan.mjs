@@ -49,11 +49,12 @@ export async function checkWorkerPlan({ evaluate, runtime }) {
   console.log('Local model muted only the selected middle clip.');
 
   // Exercise the transport with deliberately invalid worker responses.
-  let steps, seen;
+  let steps, seen, duringTurn;
   const server = createServer(async (req,res) => {
     let data = '';
     for await(const chunk of req) data += chunk;
     seen = JSON.parse(data);
+    if (duringTurn) { const edit=duringTurn; duringTurn=null; await edit(); }
     const content = JSON.stringify({steps,seconds:30,summary:'Proposed changes'});
     res.end(JSON.stringify({choices:[{message:{content}}]}));
   });
@@ -81,6 +82,36 @@ export async function checkWorkerPlan({ evaluate, runtime }) {
     assert.deepEqual(kept.project.clip_mutes,[true]);
     await undo();
     assert.deepEqual(await invoke('native_plan'),baseline);
+    // Change the live project while the server holds the reply. Change it
+    // again after Preview. Keep and Undo must both preserve the manual work.
+    const manual = edit => invoke('edit',{edit});
+    const split = () => manual({op:'split',at:2,snap_beats:false});
+    duringTurn = () => manual({op:'output',name:'Manual rename'});
+    const pending = (await plan()).drafts[0].id;
+    await invoke('preview_draft',{id:pending});
+    await manual({op:'output',fps:48});
+    const merged = (await invoke('keep_draft',{id:pending})).project;
+    assert.equal(merged.name,'Manual rename');
+    assert.equal(merged.fps,48);
+    assert.deepEqual(merged.clip_mutes,[true]);
+    await assert.rejects(invoke('keep_draft',{id:pending}),/expired/);
+    const manualOnly = (await undo()).project;
+    assert.deepEqual(manualOnly.clip_mutes,[false]);
+    assert.equal(manualOnly.name,'Manual rename');
+    assert.equal(manualOnly.fps,48);
+    await undo();
+    await undo();
+    duringTurn=split;
+    await assert.rejects(plan(),/Video clips changed/);
+    await undo();
+    const conflict = (await plan()).drafts[0].id;
+    await invoke('preview_draft',{id:conflict});
+    await split();
+    await assert.rejects(invoke('preview_draft',{id:conflict}),/Video clips changed/);
+    await assert.rejects(invoke('keep_draft',{id:conflict}),/Video clips changed/);
+    await undo();
+    assert.deepEqual(await invoke('native_plan'),baseline);
+    console.log('Compatible changes, Keep, Undo and conflicts during and after inference passed.');
     // The model may return "all" or a neighbor even for a specific selection.
     for (const at of [1,3]) await invoke('edit',{edit:{op:'split',at,snap_beats:false}});
     await assert.rejects(selected(9),/Select the item again/);

@@ -69,6 +69,7 @@ impl swarm::Tools for Hands<'_> {
 
 /// The outcome of one chat turn.
 pub struct Turn {
+    pub steps: Vec<swarm::Step>,
     pub reply: String,
     pub drafts: Vec<assistant::Drafted>,
     pub action: Option<String>,
@@ -79,7 +80,7 @@ pub struct Turn {
 }
 
 fn plain(reply: impl Into<String>) -> Turn {
-    Turn { reply: reply.into(), drafts: Vec::new(), action: None, spotlight: None, review: Vec::new(), seek: None, matches: Vec::new() }
+    Turn { steps: Vec::new(), reply: reply.into(), drafts: Vec::new(), action: None, spotlight: None, review: Vec::new(), seek: None, matches: Vec::new() }
 }
 
 fn guidance(request: &str) -> Option<Turn> {
@@ -206,7 +207,7 @@ fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seco
         let drafts = if changed {
             vec![assistant::Drafted {title:capitalise(summary),lines,project:run.draft}]
         } else {vec![]};
-        return Ok(Turn { drafts, review:run.review, ..plain(reply) });
+        return Ok(Turn { steps, drafts, review:run.review, ..plain(reply) });
     }
     let music = matches!(steps.as_slice(), [swarm::Step::MusicLyrics]);
     let reply = match (&failure, changed) {
@@ -237,7 +238,7 @@ fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seco
         (Some(why), false) => format!("I couldn't do that: {why}."),
     };
     let drafts = if changed { vec![assistant::Drafted { title: if music { "Whisper · recorded lyrics".into() } else { capitalise(summary) }, lines, project: run.draft }] } else { Vec::new() };
-    Ok(Turn { drafts, review: run.review, ..plain(reply) })
+    Ok(Turn { steps, drafts, review: run.review, ..plain(reply) })
 }
 
 fn capitalise(text: &str) -> String {
@@ -272,12 +273,14 @@ fn ask_model(app: &AppHandle, request: &str, history: &[String], project: &Proje
         step(app,"Checking the plan against your project");
         return work(app,job,plan.steps,plan.seconds,&plan.summary,project,playhead,Some(origin),context.audio(),context.targets(request)?);
     }
+    let mut steps = Vec::new();
     let answer = assistant::chat_with_context(request, history, project, playhead, Some(&dir), context, &mut |p,o| {
         step(app,&format!("Whisper · {}",o.description()));
+        steps.push(swarm::Step::MusicLyrics);
         crate::speech::planned(p,job,context.audio(),o)
     })?;
     step(app, "Checking the drafts against your project");
-    Ok(Turn { drafts:answer.1, ..plain(format!("{origin} · {}",answer.0)) })
+    Ok(Turn { steps, drafts:answer.1, ..plain(format!("{origin} · {}",answer.0)) })
 }
 
 #[cfg(test)]

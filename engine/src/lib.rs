@@ -2,6 +2,7 @@
 //! uses it today and a Tauri app can use it the same way.
 pub mod assistant;
 pub mod assistant_context;
+pub mod project_parts;
 #[cfg(feature = "audio")]
 pub mod audio;
 pub mod beats;
