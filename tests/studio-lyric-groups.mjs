@@ -110,5 +110,12 @@ export async function checkLyricGroups({ evaluate, wait, cdp }) {
   assert.equal(await evaluate(checkbox('Mute Video') + '.checked'),true);
   assert.equal(await evaluate(dialog + '.querySelector(".lock input").checked'),true);
   await closeTracks('Cancel');
+  // Lane heights persist outside the project. Leave the disposable profile
+  // at the documented defaults for the next run of this test.
+  await openTracks();
+  await input('dialog input[aria-label="Video track height"]',176);
+  await input('dialog input[aria-label="Audio track height"]',48);
+  await closeTracks('Apply');
+  assert.deepEqual(await evaluate(heights),[176,48]);
   return 'Marquee, crossing cues, selection, stretch, alignment, batch delete, locks, staging, heights and undo/redo passed.';
 }

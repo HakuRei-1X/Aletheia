@@ -70,3 +70,25 @@ export async function checkProjectTools({evaluate,wait,click,undo,legacy}) {
   await wait(one('input[aria-label="Speed range 2 speed"]')+'?.value', 40);
   return 'Project rename, undo, Deliver, recovery rename/reopen/protection, speed edit, frame blend, remove/undo and velocity ramp';
 }
+
+// Seed only a disposable test profile with qa-remove.json.
+export async function checkRecoveryQuit({evaluate,wait,click}) {
+  const file = "document.querySelector('.filemenu > button').click()";
+  await evaluate(file);
+  await click('Autosaves…');
+  const item = "document.querySelector('dialog form:has(small[title$=\"qa-remove.json\"])')";
+  await wait('!!' + item);
+  await evaluate(item + ".querySelector('button:last-of-type').click()");
+  await wait('!!' + item + ".querySelector('button.primary')", 40);
+  await click('Keep');
+  assert.ok(await evaluate('!!' + item));
+  await evaluate(item + ".querySelector('button:last-of-type').click()");
+  await wait('!!' + item + ".querySelector('button.primary')", 40);
+  await evaluate(item + ".querySelector('button.primary').click()");
+  await wait('!' + item, 40);
+  await evaluate("document.querySelector('dialog header button').click()");
+  await evaluate(file);
+  await wait("!!document.querySelector('.filemenu .menu')");
+  await evaluate("setTimeout(() => document.querySelector('.filemenu [role=menuitem]:last-child').click(), 50)");
+  return 'Kept and removed an isolated autosave and requested File → Quit';
+}

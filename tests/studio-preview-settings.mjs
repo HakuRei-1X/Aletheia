@@ -11,6 +11,9 @@ export async function checkPreviewSettings({ evaluate, wait, cdp }) {
     input.value = ${value};
     input.dispatchEvent(new Event('input', { bubbles: true }));
   })()`);
+  const exact = "document.querySelector('button.mode')?.textContent.trim() === 'Exact'";
+  const initiallyExact = await evaluate(exact);
+  if (initiallyExact) await click('button.mode');
   const frame = "document.querySelector('.monitor .frame')";
   const width = () => evaluate(frame + '?.clientWidth');
   const initialWidth = await width();
@@ -55,6 +58,10 @@ export async function checkPreviewSettings({ evaluate, wait, cdp }) {
   await click('button[aria-label="Preview settings"]');
   await click('button[aria-label=Pause]');
 
+  if (!initiallyExact) {
+    await wait("!document.querySelector('button.mode').disabled");
+    await click('button.mode');
+  }
   const page = name => wait("document.querySelector('.pages [aria-current=step]')?.textContent.trim()===" + JSON.stringify(name));
   await click('.workflow.back');
   await page('Media');
