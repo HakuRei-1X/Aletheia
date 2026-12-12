@@ -324,15 +324,21 @@ pub fn transcribe(source: AudioSource, job: &Job, line_mode: bool) -> Result<Vec
     result
 }
 
-/// Lyrics from the music itself: the main song, or the first music track.
-pub fn music_lyrics(project: &Project, job: &Job) -> Result<Vec<Lyric>, String> {
-    let (path, selected) = match (&project.song, project.audio_tracks.first()) {
-        (Some(song), _) => (song.clone(), None),
-        (None, Some(track)) => (track.path.clone(), Some(0)),
-        _ => return Err("There's no music on the timeline.".into()),
+/// Use the same timing as the Lyrics panel, even if a trimmed track uses
+/// the main song's file. Never guess between multiple unrelated tracks.
+fn music_input(project: &Project, selected: Option<usize>) -> Result<AudioSource, String> {
+    let source = match selected {
+        Some(index) => Source::Track { index },
+        None if project.song.is_some() => Source::Music,
+        None if project.audio_tracks.len() == 1 => Source::Track { index: 0 },
+        None if project.audio_tracks.is_empty() => return Err("Add a main song or audio track first.".into()),
+        None => return Err("Select the music track in Audio, then ask me again.".into()),
     };
-    let source = transcribe::external_source(path, project, selected)?;
-    transcribe(source, job, true)
+    source.input(project)
+}
+
+pub fn music_lyrics(project: &Project, job: &Job, selected: Option<usize>) -> Result<Vec<Lyric>, String> {
+    transcribe(music_input(project, selected)?, job, true)
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -570,6 +576,14 @@ mod tests {
             panic!("Expected the audio track");
         };
         assert_eq!((start, end, clip.source_start, clip.speed), (7.0, 11.0, 3.0, 1.5));
+        assert!(matches!(music_input(&project, None), Ok(AudioSource::Track { start, .. }) if start == 0.0));
+        assert!(matches!(music_input(&project, Some(1)), Ok(AudioSource::Track { start, .. }) if start == 7.0));
+        assert!(music_input(&project, Some(2)).is_err());
+        let mut tracks_only = project.clone();
+        tracks_only.song = None;
+        assert!(music_input(&tracks_only, None).is_err());
+        tracks_only.audio_tracks.truncate(1);
+        assert!(music_input(&tracks_only, None).is_ok());
         assert!(Source::Track { index: 2 }.input(&project).is_err());
         assert!(matches!(Source::Timeline.input(&project), Ok(AudioSource::Timeline(_))));
     }

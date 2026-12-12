@@ -359,12 +359,12 @@ async fn waveform(app: State<'_, App>, path: String) -> Result<Option<serde_json
 /// One chat turn with Céline. Drafts stay here until kept or dropped.
 #[tauri::command]
 async fn celine(handle: tauri::AppHandle, app: State<'_, App>, request: String, history: Vec<String>, playhead: f64,
-    selected_clip: Option<usize>) -> Result<celine::Answer, String> {
+    selected_clip: Option<usize>, selected_audio: Option<usize>) -> Result<celine::Answer, String> {
     let (base, project) = with_session(&app, |s| Ok((drafts::Base::from(&*s), s.project.clone())))?;
     celine::step(&handle, "Reading your project");
     let worker = handle.clone();
     let job = app.captions.clone();
-    let mut turn = tauri::async_runtime::spawn_blocking(move || celine::ask(&worker, &job, &request, &history, &project, playhead, selected_clip))
+    let mut turn = tauri::async_runtime::spawn_blocking(move || celine::ask(&worker, &job, &request, &history, &project, playhead, selected_clip, selected_audio))
         .await.map_err(|e| e.to_string())??;
     with_session(&app, |s| {
         if drafts::Base::from(&*s) != base { return Err("The project changed while Céline was working. Ask again.".into()); }

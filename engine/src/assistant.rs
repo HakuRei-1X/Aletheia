@@ -757,7 +757,7 @@ pub fn infer_with_progress(
     .any(|w| has_word(w));
     if !asks_about
         && !negated
-        && (has_word("transcribe") || (audio_source && caption_goal && request_action))
+        && (crate::swarm::recorded_lyrics(request) || has_word("transcribe") || (audio_source && caption_goal && request_action))
     {
         let mut options = crate::speech::SpeechOptions::default();
         let model = if phrase.contains("large v3 turbo") || phrase.contains("large v 3 turbo") {

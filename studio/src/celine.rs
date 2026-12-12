@@ -49,13 +49,13 @@ pub fn say(app: &AppHandle, text: &str) {
 }
 
 /// The workers' hands: Whisper and beat detection on this PC.
-struct Hands<'a> { app: &'a AppHandle, job: &'a crate::speech::Job }
+struct Hands<'a> { app: &'a AppHandle, job: &'a crate::speech::Job, selected_audio: Option<usize> }
 
 impl swarm::Tools for Hands<'_> {
     fn dialogue(&mut self, project: &Project) -> Result<Vec<sl_envy_engine::model::Lyric>, String> {
         crate::speech::transcribe(sl_envy_engine::transcribe::AudioSource::Timeline(project.clone()), self.job, false)
     }
-    fn music(&mut self, project: &Project) -> Result<Vec<sl_envy_engine::model::Lyric>, String> { crate::speech::music_lyrics(project, self.job) }
+    fn music(&mut self, project: &Project) -> Result<Vec<sl_envy_engine::model::Lyric>, String> { crate::speech::music_lyrics(project, self.job, self.selected_audio) }
     fn beats(&mut self, project: &Project) -> Result<Vec<f64>, String> {
         let path = sl_envy_engine::beats::Source::active(project, None).map(|s| s.path.to_path_buf()).ok_or("There's no music to find beats in.")?;
         sl_envy_engine::beats::detect(&path)
@@ -85,7 +85,7 @@ fn guidance(request: &str) -> Option<Turn> {
 /// One chat turn. Requests the workers understand (transcribe the music,
 /// caption the video, cut to the beat, change the look…) run for real; the
 /// rest goes to the language model.
-pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[String], project: &Project, playhead: f64, selected_clip: Option<usize>) -> Result<Turn, String> {
+pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[String], project: &Project, playhead: f64, selected_clip: Option<usize>, selected_audio: Option<usize>) -> Result<Turn, String> {
     if let Some(concern) = safety::screen_request(request) { return Ok(plain(concern.message())); }
     if let Some(answer) = swarm::answer_clip_question(request, project, playhead, selected_clip) {
         return Ok(plain(answer));
@@ -110,7 +110,8 @@ pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[
         swarm::Intent::Project(_) => unreachable!("project questions handled before feature guidance"),
         swarm::Intent::OffTopic => return Ok(plain(swarm::OFF_TOPIC)),
         swarm::Intent::Refused(concern) => return Ok(plain(concern.message())),
-        swarm::Intent::Plan(steps, seconds, summary) => return work(app, job, steps, seconds, &summary, project, playhead),
+        swarm::Intent::Plan(steps, seconds, summary) => return work(app, job, steps, seconds, &summary, project, playhead,
+            if request.to_lowercase().contains("main song") { None } else { selected_audio }),
         swarm::Intent::Llm => {}
     }
     let (reply, drafts) = ask_model(app, request, history, project, playhead)?;
@@ -148,10 +149,10 @@ fn abilities() -> &'static str {
 }
 
 /// Tells the user what is about to happen, then does it step by step.
-fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seconds: f64, summary: &str, project: &Project, playhead: f64) -> Result<Turn, String> {
+fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seconds: f64, summary: &str, project: &Project, playhead: f64, selected_audio: Option<usize>) -> Result<Turn, String> {
     say(app, &format!("On it: {summary}. I'll show you a draft to preview before anything changes."));
     let mut run = swarm::Run::new(project, seconds);
-    let mut hands = Hands { app, job };
+    let mut hands = Hands { app, job, selected_audio };
     let mut lines = Vec::new();
     let mut failure: Option<String> = None;
     for step in &steps {

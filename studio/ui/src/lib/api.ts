@@ -170,7 +170,7 @@ export interface CelineAnswer { reply: string; drafts: CelineDraft[]; action?: s
 let demoDraftId = 0;
 
 /** One chat turn with Céline; `history` holds "You · …" / "Envy · …" lines. */
-export async function askCeline(request: string, history: string[], playhead: number, selectedClip: number | null = null): Promise<CelineAnswer> {
+export async function askCeline(request: string, history: string[], playhead: number, selectedClip: number | null = null, selectedAudio: number | null = null): Promise<CelineAnswer> {
   if (!inTauri) {
     demoSteps.forEach((text, i) => setTimeout(() => celineListeners.forEach((f) => f(text)), 300 + i * 500));
     await new Promise((r) => setTimeout(r, 1800));
@@ -179,7 +179,7 @@ export async function askCeline(request: string, history: string[], playhead: nu
       { id: ++demoDraftId, title: 'Clean uppercase', lines: ['Uppercase on'] }] };
     return { reply: "Hi! I can trim, retime and style your edit. Tell me what you'd like and I'll show a draft first.", drafts: [] };
   }
-  return invoke<CelineAnswer>('celine', { request, history, playhead, selectedClip });
+  return invoke<CelineAnswer>('celine', { request, history, playhead, selectedClip, selectedAudio });
 }
 const demoSteps = ['Reading your project', 'Asking my local model', 'Checking the drafts against your project'];
 const celineListeners: ((text: string) => void)[] = [];

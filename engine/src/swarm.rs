@@ -243,7 +243,24 @@ fn speech_ranges(lines: &[Lyric]) -> Vec<[f64; 2]> {
     lines.iter().filter(|l| l.end > l.start).map(|l| [l.start, l.end]).collect()
 }
 
-/// request is not an edit it understands.
+/// "Write down the lyrics from my song" asks for recorded words, even
+/// before a source is loaded. Never let that request become songwriting.
+pub fn recorded_lyrics(text: &str) -> bool {
+    let words = words(text);
+    let any = |terms: &[&str]| words.iter().any(|w| terms.contains(&w.as_str()));
+    let phrase = words.join(" ");
+    let source = any(&["music", "song", "track", "audio", "soundtrack", "vocals", "singing", "recording", "whisper"]);
+    let words_requested = any(&["lyrics", "lyric", "words", "transcript", "subtitles", "captions"]);
+    let creative = any(&["compose", "invent", "rewrite", "about", "inspired"])
+        || has(&phrase, &["new lyrics", "original lyrics", "make up", "new song", "original song"]);
+    let action = any(&["write", "generate", "extract", "create", "pull", "make", "get", "copy", "find", "give", "add", "type"]);
+    source && !creative && !any(&["bigger", "smaller", "font", "bold", "italic", "style", "color", "colour", "louder", "quieter"])
+        && !has(&phrase, &["don't ", "do not ", "never ", "instead of ", "without "])
+        && (any(&["transcribe"]) || (words_requested && action &&
+            (any(&["from", "in", "whisper"]) || has(&phrase, &["write down", "write out", "my song lyrics", "my music lyrics"]))))
+}
+
+/// Return a sequence of editing steps for a supported request.
 pub fn plan(t: &str, project: &Project, playhead: f64) -> Option<(Vec<Step>, f64, String)> {
     let mut steps = Vec::new();
     let ts = times(t);
@@ -257,11 +274,11 @@ pub fn plan(t: &str, project: &Project, playhead: f64) -> Option<(Vec<Step>, f64
     let sung = has(t, &["music", "song", "track", "audio", "soundtrack", "vocals", "singing"]);
     let lyric_word = has(t, &["lyric", "transcribe", "transcript", "caption", "subtitle", "words", "whisper"]);
     let writing = has(t, &["write", "original", "about ", "make up", "compose", "invent", "new lyrics", "bigger", "smaller", "bold", "italic", "color", "colour", "font", "style", "volume", "quieter", "louder", "under dialogue", "duck", "lower the", "turn down", "turn up"]);
-    if has_music && lyric_word && !writing
+    if recorded_lyrics(t) || has_music && lyric_word && !writing
         && ((sung && has(t, &["lyric", "transcribe", "transcript", "words", "whisper", "caption", "subtitle"]))
             || (has(t, &["lyric"]) && has(t, &["generate", "get", "create", "extract", "pull", "grab", "add", "make", "from", "for"]))
             || (has(t, &["whisper"]) && has(t, &["use", "run", "try", "with"]))) {
-        return Some((vec![Step::MusicLyrics], 0.0, "write the lyrics from your music with Whisper".into()));
+        return Some((vec![Step::MusicLyrics], 0.0, "transcribe your music with Whisper".into()));
     }
     let promo = has(t, &["promo", "highlight", "teaser", "trailer", "reel", "recap", "short version", "sizzle", "best moments", "-second", " second cut", "second edit"])
         && has(t, &["make", "create", "build", "cut", "turn", "edit"]);
@@ -1005,12 +1022,23 @@ mod tests {
     #[test]
     fn music_lyrics_requests_run_whisper_instead_of_inventing_words() {
         let p = with_music();
-        for ask in ["can u generate lyrics from the timeline music", "can u transcribe the music audio", "use the whisper engine", "get the lyrics from my song"] {
+        for ask in ["Write the lyrics from my music", "Write down the words in my song", "Can you write out the lyrics from my audio?", "can u generate lyrics from the timeline music", "can u transcribe the music audio", "use the whisper engine", "get the lyrics from my song"] {
             match understand(ask, &p, 0.0) {
                 Intent::Plan(steps, _, _) => assert_eq!(steps, vec![Step::MusicLyrics], "{ask}"),
                 other => panic!("{ask}: {other:?}"),
             }
         }
+        let empty = Project::default();
+        let Intent::Plan(steps, _, _) = understand("Write the lyrics from my music", &empty, 0.0) else {
+            panic!("A missing source must not turn a transcription request into songwriting");
+        };
+        assert_eq!(steps, [Step::MusicLyrics]);
+        let mut run = Run::new(&empty, 0.0);
+        assert!(execute(&steps[0], &mut run, 0.0, &mut Fake).is_err());
+        assert!(run.draft.lyrics.is_empty());
+        assert!(!recorded_lyrics("write original lyrics inspired by my music"));
+        assert!(!recorded_lyrics("write a song about music"));
+        assert!(!recorded_lyrics("make the lyrics in my song bigger"));
         // Original songwriting still goes to the model.
         assert_eq!(understand("write original lyrics about the sea", &p, 0.0), Intent::Llm);
     }
