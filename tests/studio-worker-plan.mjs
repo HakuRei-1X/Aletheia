@@ -33,6 +33,21 @@ export async function checkWorkerPlan({ evaluate, runtime }) {
   assert.equal(restored.mixer.song_volume,1);
   assert.deepEqual(await invoke('native_plan'),baseline);
 
+  for (const at of [1,3]) await invoke('edit',{edit:{op:'split',at,snap_beats:false}});
+  const selected = (index=1) => invoke('celine',{
+    request:'AI: plan: mute the selected clip', history:[], playhead:0, selection:{kind:'clip',index}
+  });
+  const localTarget = await selected();
+  assert.match(localTarget.reply,/Local model/);
+  assert.equal(localTarget.drafts.length,1);
+  const localKept = await invoke('keep_draft',{id:localTarget.drafts[0].id});
+  assert.deepEqual(localKept.project.clip_mutes,[false,true,false]);
+  assert.deepEqual((await undo()).project.clip_mutes,[false,false,false]);
+  await undo();
+  await undo();
+  assert.deepEqual(await invoke('native_plan'),baseline);
+  console.log('Local model muted only the selected middle clip.');
+
   // Exercise the transport with deliberately invalid worker responses.
   let steps, seen;
   const server = createServer(async (req,res) => {
@@ -64,6 +79,33 @@ export async function checkWorkerPlan({ evaluate, runtime }) {
     const kept = await invoke('keep_draft',{id:result.drafts[0].id});
     assert.deepEqual(kept.project.clip_fades,[[0.5,0.3]]);
     assert.deepEqual(kept.project.clip_mutes,[true]);
+    await undo();
+    assert.deepEqual(await invoke('native_plan'),baseline);
+    // The model may return "all" or a neighbor even for a specific selection.
+    for (const at of [1,3]) await invoke('edit',{edit:{op:'split',at,snap_beats:false}});
+    await assert.rejects(selected(9),/Select the item again/);
+    steps = [{action:'mute',clip:1,muted:true}];
+    await assert.rejects(selected(),/different clip/);
+    const choices = seen.response_format.json_schema.schema.properties.steps.items.oneOf;
+    assert.deepEqual(choices.map(c=>c.properties.action.enum),[['mute']]);
+    steps = [{action:'mute',clip:2,muted:false}];
+    await assert.rejects(selected(),/does not match/);
+    steps = [{action:'music_volume',volume:0.2}];
+    await assert.rejects(selected(),/does not match/);
+    steps = [{action:'mute',clip:0,muted:true}];
+    const targeted = await selected();
+    const context = JSON.parse(seen.messages.at(-1).content);
+    assert.equal(context.selected_clip,2);
+    assert.equal(context.selection.start,1);
+    assert.equal(context.selection.duration,2);
+    const targetId = targeted.drafts[0].id;
+    const changed = await invoke('keep_draft',{id:targetId});
+    assert.deepEqual(changed.project.clip_mutes,[false,true,false]);
+    await selected(2);
+    const next = JSON.parse(seen.messages.at(-1).content);
+    assert.ok(next.previous_drafts.some(d=>d.id===targetId && d.status==='kept'));
+    assert.deepEqual((await undo()).project.clip_mutes,[false,false,false]);
+    await undo();
     await undo();
     assert.deepEqual(await invoke('native_plan'),baseline);
     console.log('Server schema, context, rejection, atomic keep and undo passed.');

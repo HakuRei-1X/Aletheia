@@ -11,6 +11,22 @@ fn count(s: &str) -> Option<usize> {
     .or_else(|| s.parse().ok())
 }
 
+pub(crate) fn explicit_limit(request: &str) -> Option<usize> {
+    let w = crate::swarm::words(request);
+    w.windows(2).find_map(|pair| {
+        matches!(pair[1].as_str(), "word" | "words")
+            .then(|| count(&pair[0]))
+            .flatten()
+    }).or_else(|| w.windows(3).any(|t| t == ["pairs", "of", "words"]).then_some(2))
+}
+
+#[test]
+fn explicit_phrase_lengths() {
+    assert_eq!(requested("Regroup my captions into pairs of words"), Some(2));
+    assert_eq!(explicit_limit("four words per line"), Some(4));
+    assert_eq!(explicit_limit("shorter lines"), None);
+}
+
 /// An explicit request to regroup existing text takes precedence over
 /// "impact" in the video effects list. A question or a negation is not an edit.
 pub fn requested(t: &str) -> Option<usize> {
@@ -82,11 +98,7 @@ pub fn requested(t: &str) -> Option<usize> {
     {
         return None;
     }
-    let limit = w.windows(2).find_map(|pair| {
-        matches!(pair[1].as_str(), "word" | "words")
-            .then(|| count(&pair[0]))
-            .flatten()
-    });
+    let limit = explicit_limit(t);
     let short = mentions(&["shorter", "shorten", "reflow", "regroup"])
         || crate::swarm::has(
             t,
