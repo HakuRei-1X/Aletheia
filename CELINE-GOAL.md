@@ -6,6 +6,17 @@ using every user-facing Studio feature in natural language, including on
 low-spec PCs. Preserve the existing editor layout, colors and type. Retain
 the Exact-only timeline and the performance work already requested.
 
+## Reference checks and safety reports · added for 0.9.40
+
+Preserve [the reference and reporting controls](CELINE-REFERENCES.md) in both
+chat windows when extending the model. The user must approve the destination
+and actual input for each lookup. Keep sources out of executable plans and
+model history. Keep reporting voluntary, previewable and separate from Undo.
+The private inbox client and receiver require an operator-controlled host to
+verify live delivery. Do not assume any reporting relationship with Microsoft.
+Test wider web search with a configured key when available. Continue the
+shared model plan work at step 2 below.
+
 ## What the audit established
 
 On the saved five-second project with video, music and a separate track,

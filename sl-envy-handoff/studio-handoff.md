@@ -14,6 +14,27 @@ portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
 
+## Studio 0.9.40 · 2026-12-12
+
+The user asked for permission-based internet references and reports of
+unintended or harmful AI behavior. Both chat windows now have a globe and
+a flag on Céline replies. Read [the guide](../CELINE-REFERENCES.md).
+Reference lookups are explicit, read-only and excluded from model history.
+Do not give the model access to the lookup or reporting commands. Keep
+the user approval prompts in place when adding automation or follow-ups.
+
+Public HTTPS articles and Wikipedia work without keys. The optional Brave
+provider requires BRAVE_SEARCH_API_KEY. No live key or report inbox was
+configured. The report destination is a fixed build-time SL_ENVY_REPORT_HOST.
+The default copy-only release never posts to a public tracker. See the
+[receiver notes](../tools/celine-inbox/README.md) before configuring it.
+
+Continue step 2 in CELINE-GOAL.md. The expanded checklist has 103 done,
+seven partial and four missing. See [checks](../PARITY.md#windows-checks-for-0940).
+This release keeps the existing editor design and Exact playback.
+Local outputs are Sl-Envy-Studio-0.9.40.exe and installer/Sl-Envy-Studio-0.9.40-Setup.exe. Both are unsigned.
+FFmpeg and local AI runtimes are still separate.
+
 ## Studio 0.9.39 · 2026-12-12
 
 Classic now delegates to the shared engine planner and workers, with

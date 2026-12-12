@@ -3,7 +3,7 @@
 Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which includes
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
-[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.39.
+[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.40.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -218,6 +218,31 @@ pass. Run the implementation from that file in order.
 | Every user-facing Studio command and feature | Partial | Audit and test execution of each action, including controls outside the planner and help table. |
 | Portable AI for low-spec Windows PCs | Partial | Package and test offline CPU operation, resource limits and model discovery on a clean PC. |
 | Editing quality against Sol and Sonnet | Missing | Compare equivalent editing tasks and actual results against identified references. |
+| Reference searches and public links with consent | Done | Live Wikipedia and public page checks, one approval per lookup, no automatic edits. Optional Brave integration tested with fixtures only. |
+| Report potentially harmful Céline behavior | Partial | Report review and copy work. Private receiver tested locally. No live inbox is configured for automatic delivery after approval. |
+
+### Windows checks for 0.9.40
+
+See [user guide](CELINE-REFERENCES.md) and [desktop test](tests/studio-references.mjs).
+Live “film editing” search and public HTML title extraction worked. Tested
+rejection without permission, Cancel, repeat consent, local IP rejection,
+preserved Preview, Keep and Undo, and mirrored results. Verified the exact
+fields passed to a test clipboard in an isolated WebView. No real report
+was sent. The [optional private inbox](tools/celine-inbox/README.md) passed
+its local synthetic submission, field validation and read-denial test.
+
+288 default checks passed (134 engine, 80 Classic, 45 Studio, 29 UI).
+The opt-in network test and Node receiver test passed separately. Svelte
+reported no errors or warnings. No Brave key was available for a live test.
+
+The new globe initially intercepted the model settings spotlight. Targeting
+the settings button by its accessible name fixed it. All 119 help targets
+and the dedicated no-dialog regression passed on the rebuilt executable.
+Checked six pages, interview drafts, pop-out continuity and the matching
+installed binary. The installer test verified import with and without FFmpeg
+and removed the temporary install. The local model returned one original
+lyrics draft. Whisper produced three timed cues from the selected audio
+track on a speech-over-music fixture.
 
 ### Windows checks for 0.9.39
 

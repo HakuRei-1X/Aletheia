@@ -17,6 +17,11 @@ export async function checkReferences({ evaluate, wait, until, listViews, connec
   await wait("!!document.querySelector('#ask:enabled')");
   assert.match(await evaluate("window.__TAURI_INTERNALS__.invoke('lookup_reference', {source:'wiki', input:'film editing',allowOnce:false}).catch(String)"),/Approve this lookup/);
   assert.equal(await evaluate("window.__TAURI_INTERNALS__.invoke('report_host')"),null);
+  await send('Show me where AI model for Céline is');
+  await wait("document.querySelector('aside.celine label.celine-spotlight')?.innerText.includes('Model')");
+  assert.equal(await evaluate('!!'+modal),false);
+  await evaluate("document.querySelector('button[aria-label=\"Céline settings\"]').click()");
+  await wait("!!document.querySelector('#ask:enabled')");
   await send('Make it black and white');
   await wait("!!document.querySelector('.celine .draft .keep:enabled')");
   await evaluate("document.querySelector('.celine .draft .acts button').click()");
