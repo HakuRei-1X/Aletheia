@@ -113,6 +113,16 @@ export function dragFade(fades: Fades, side: 0 | 1, delta: number, length: numbe
   return next;
 }
 
+export function overviewWindow(at: number, grab: number, duration: number, visible: number) {
+  return Math.max(0, Math.min(duration - visible, at - grab));
+}
+
+export function followPosition(at: number, scroll: number, visible: number, maxScroll: number) {
+  if (at < scroll) return Math.max(0, at - visible * 0.1);
+  if (at > scroll + visible) return Math.min(maxScroll, at - visible * 0.9);
+  return scroll;
+}
+
 export function paintFades(g: CanvasRenderingContext2D, b: Bounds, length: number, fades: Fades, active?: 0 | 1) {
   const handles = fadeHandles(b, length, fades);
   if (!handles) return;

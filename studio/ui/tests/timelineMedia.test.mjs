@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as settle } from 'node:timers/promises';
-import { SourceQueue, sourceStart, frameIndex, paintStrip, fadeHandles, hitFade, dragFade } from '../src/lib/timelineMedia.ts';
+import { overviewWindow, followPosition, SourceQueue, sourceStart, frameIndex, paintStrip, fadeHandles, hitFade, dragFade } from '../src/lib/timelineMedia.ts';
 
 test('visible split sources decode once, evict old media and reject stale results', async () => {
   const calls = [];
@@ -28,6 +28,15 @@ test('visible split sources decode once, evict old media and reject stale result
   assert.equal(queue.get('c'), undefined);
   assert.deepEqual(calls, ['a','a','c','d']);
   assert.equal(paints, 3);
+});
+
+test('overview pans within the project and follow leaves visible positions alone', () => {
+  assert.equal(overviewWindow(7,1,10,4), 6);
+  assert.equal(overviewWindow(9,1,10,4), 6);
+  assert.equal(overviewWindow(0,1,10,4), 0);
+  assert.equal(followPosition(3,1,4,6), 1);
+  assert.equal(followPosition(0,3,4,6), 0);
+  assert.equal(followPosition(10,0,4,6), 6);
 });
 
 test('failed samples stay cached without retry loops', async () => {

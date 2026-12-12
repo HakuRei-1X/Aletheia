@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
-  import { SourceQueue, decodeStrip, dragFade, fadeHandles, hitFade, paintFades, paintStrip, sourceStart, type Fades } from './timelineMedia';
+  import { overviewWindow, followPosition, SourceQueue, decodeStrip, dragFade, fadeHandles, hitFade, paintFades, paintStrip, sourceStart, type Fades } from './timelineMedia';
   import { inTauri, filmstrip, drag as dragTo, waveform, type Edit, type Handle, type Item, type ItemId, type ProjectView } from './api';
   import { shortTime, timecode } from './time';
 
   let {
     project,
     sessionId,
+    playing,
     playhead = $bindable(0),
     selected = $bindable(null),
     scrubbing = $bindable(false),
@@ -21,6 +22,7 @@
   }: {
     project: ProjectView | null;
     sessionId: number;
+    playing: boolean;
     playhead: number;
     selected: ItemId | null;
     scrubbing?: boolean;
@@ -37,6 +39,10 @@
   const dragged = (e: DragEvent) => e.dataTransfer?.types.includes('application/x-slenvy-paths');
 
   const RULER = 24;
+  let overview = $state(false);
+  let follow = $state(true);
+  let holdUntil = 0;
+  const holdFollow = () => { holdUntil = performance.now() + 1800; };
   type Placed = { item: Item; row: number };
   type Lane = { id: string; name: string; top: number; height: number; rowHeight: number; placed: Placed[]; fill: string; text: string };
 
@@ -102,6 +108,9 @@
       const ref = item.id && project?.clip_sources?.[item.id.index];
       return ref && (item.end - item.start) * pps >= 12 ? [ref.path] : [];
     });
+    if (overview && project?.clip_sources) {
+      for (const source of project.clip_sources) video.push(source.path);
+    }
     const audio = [...clips, ...(project?.audio.filter(visible) ?? [])].flatMap(i => i.wave ? [i.wave.path] : []);
     strips.update(sessionId, video);
     waves.update(sessionId, audio);
@@ -144,7 +153,9 @@
   const duration = $derived(Math.max(project?.full_duration ?? 0, 1));
   const fitZoom = $derived(width > 16 ? (width - 16) / duration : 10);
   const pps = $derived(zoom > 0 ? zoom : fitZoom);
-  const maxScroll = $derived(Math.max(0, duration + 10 - (width - 16) / pps));
+  const visibleSeconds = $derived(Math.max(0, width - 16) / pps);
+  const maxScroll = $derived(Math.max(0, duration - visibleSeconds));
+  const overviewAt = (px: number) => Math.max(0, Math.min(duration, px / fitZoom));
 
   const x = (t: number) => (t - scroll) * pps;
   const timeAt = (px: number) => Math.max(0, px / pps + scroll);
@@ -284,6 +295,35 @@
     g.fillRect(0, 0, width, RULER);
     g.fillStyle = 'rgba(255, 255, 255, .06)';
     g.fillRect(0, RULER - 1, width, 1);
+    if (overview) {
+      if (project.tracks?.show_video !== false) {
+        for (const {item} of lanes[0].placed) {
+          const source = item.id && project.clip_sources?.[item.id.index];
+          const strip = source && strips.get(source.path);
+          const x0 = item.start * fitZoom, x1 = item.end * fitZoom;
+          g.fillStyle = lanes[0].fill;
+          g.fillRect(x0, 2, x1 - x0, RULER - 6);
+          if (source && strip && x1 > x0) {
+            g.globalAlpha = 0.7;
+            paintStrip(g, strip, source.from, (item.end - item.start) * source.rate, { x0, x1, top: 2, h: RULER - 8 });
+            g.globalAlpha = 1;
+          }
+        }
+      }
+      if (project.tracks?.show_audio !== false && !project.tracks?.mute_audio) {
+        g.fillStyle = lanes[lanes.length - 1].fill;
+        for (const audio of project.audio) {
+          if (audio.id && project.audio_mutes?.[audio.id.index]) continue;
+          g.fillRect(audio.start * fitZoom, RULER - 4, (audio.end - audio.start) * fitZoom, 3);
+        }
+      }
+      const left = scroll * fitZoom, span = Math.min(duration, visibleSeconds) * fitZoom;
+      g.fillStyle = 'rgba(255,255,255,.1)';
+      g.fillRect(left, 0, span, RULER);
+      g.strokeStyle = '#a7a4ab'; g.lineWidth = 1;
+      g.strokeRect(left + 0.5, 0.5, Math.max(0, span - 1), RULER - 1);
+      return;
+    }
     const step = tickStep();
     g.font = '10px "Cascadia Mono", Consolas, monospace';
     g.textBaseline = 'middle';
@@ -333,8 +373,9 @@
 
   type Gesture =
     | { kind: 'scrub' }
+    | { kind: 'pan'; grab: number }
     | { kind: 'fade'; id: ItemId; originX: number; hit: FadeHit; project: ProjectView }
-    | { kind: 'drag'; id: ItemId; handle: Handle; originX: number; moved: boolean; seq: number };
+    | { kind: 'drag'; id: ItemId; handle: Handle; originX: number; moved: boolean; seq: number; project: ProjectView };
   let gesture: Gesture | null = null;
   let seq = 0;
 
@@ -359,6 +400,14 @@
     if (event.button !== 0 || !project) return;
     const { px, py } = local(event);
     canvas!.setPointerCapture(event.pointerId);
+    if (overview && py < RULER && zoom) {
+      const at = overviewAt(px);
+      const grab = at >= scroll && at <= scroll + visibleSeconds ? at - scroll : visibleSeconds / 2;
+      gesture = { kind: 'pan', grab };
+      scroll = overviewWindow(at, grab, duration, visibleSeconds);
+      holdFollow();
+      return;
+    }
     const found = hit(px, py);
     if (tool === 'blade' && found?.item.id && ['clip', 'audio', 'cinema'].includes(found.item.id.kind)) {
       if (inTauri) onedit({ op: 'timeline', item: found.item.id, action: { kind: 'cut', at: timeAt(px) } });
@@ -372,7 +421,7 @@
         hoverTip = '';
         return;
       }
-      gesture = { kind: 'drag', id: found.item.id, handle: found.handle, originX: px, moved: false, seq: 0 };
+      gesture = { kind: 'drag', id: found.item.id, handle: found.handle, originX: px, moved: false, seq: 0, project };
       return;
     }
     if (found) return;
@@ -388,12 +437,20 @@
     if (!gesture) {
       const found = hit(px, py);
       hoverTip = '';
-      if (found?.fade) {
+      if (overview && py < RULER) {
+        hoverTip = zoom ? 'Drag the visible window to pan' : 'Drag to seek across the project';
+        hoverCursor = zoom ? 'grab' : 'ew-resize';
+      } else if (found?.fade) {
         hoverTip = (found.fade.side ? 'Fade out' : 'Fade in') + ' · drag to adjust ' + found.fade.values[found.fade.side].toFixed(2) + 's';
         hoverCursor = 'ew-resize';
       } else if (!found) hoverCursor = inGap(px, py) ? 'pointer' : 'default';
       else hoverCursor = tool === 'blade' && found.item.id && ['clip', 'audio', 'cinema'].includes(found.item.id.kind)
         ? 'crosshair' : !found.item.id ? 'default' : found.handle === 'body' ? 'grab' : 'ew-resize';
+      return;
+    }
+    if (gesture.kind === 'pan') {
+      scroll = overviewWindow(overviewAt(px), gesture.grab, duration, visibleSeconds);
+      holdFollow();
       return;
     }
     if (gesture.kind === 'scrub') { tipX = px; playhead = Math.min(duration, timeAt(px)); return; }
@@ -407,13 +464,17 @@
     const mine = (gesture.seq = ++seq);
     const g = gesture;
     try {
-      const result = await dragTo({ item: g.id, handle: g.handle, delta: (px - g.originX) / pps, scale: pps,
-        snap, snap_beats: snapBeats, beat_track: selected?.kind === 'audio' ? selected.index : undefined, playhead, bypass: event.altKey });
+      const result = await dragResult(g, px, event.altKey);
       if (gesture === g && g.seq === mine) override = { id: g.id, start: result.start, end: result.end, snapped: result.snapped };
     } catch { /* the item went away; the release ignores it */ }
   }
 
-  function up(event: PointerEvent) {
+  function dragResult(g: Extract<Gesture, {kind: 'drag'}>, px: number, bypass: boolean) {
+    return dragTo({ item: g.id, handle: g.handle, delta: (px - g.originX) / pps, scale: pps,
+      snap, snap_beats: snapBeats, beat_track: selected?.kind === 'audio' ? selected.index : undefined, playhead, bypass });
+  }
+
+  async function up(event: PointerEvent) {
     const g = gesture;
     gesture = null;
     scrubbing = false;
@@ -425,10 +486,14 @@
       const seconds = dragFade(values, side, delta / scale, length)[side];
       if (Math.abs(delta) >= 1 && seconds !== values[side]) onedit({ op: 'fade', item: g.id, incoming: !side, seconds });
     }
-    if (g?.kind === 'drag' && g.moved && override && same(override.id, g.id)) {
-      onedit({ op: 'times', item: g.id, start: override.start, end: override.end });
-    }
     override = null;
+    if (g?.kind === 'drag' && g.project === project && Math.abs(local(event).px - g.originX) >= 3) {
+      // The last asynchronous move can arrive after pointerup. Resolve the actual release position.
+      try {
+        const { start, end } = await dragResult(g, local(event).px, event.altKey);
+        if (g.project === project) onedit({ op: 'times', item: g.id, start, end });
+      } catch { /* project closed during release */ }
+    }
   }
 
   function context(event: MouseEvent) {
@@ -437,14 +502,15 @@
     const { px, py } = local(event);
     const found = hit(px, py);
     if (found?.item.id) selected = found.item.id;
-    oncontext?.({ x: event.clientX, y: event.clientY, at: timeAt(px), item: found?.item.id ?? null });
+    oncontext?.({ x: event.clientX, y: event.clientY, at: overview && py < RULER ? overviewAt(px) : timeAt(px), item: found?.item.id ?? null });
   }
 
   function zoomAt(multiplier: number, at: number, px: number) {
+    holdFollow();
     const limit = Math.max(400, fitZoom * 60);
     const next = Math.min(limit, Math.max(fitZoom, pps * multiplier));
     zoom = next <= fitZoom * 1.001 ? 0 : next;
-    scroll = zoom ? Math.min(Math.max(0, at - px / next), Math.max(0, duration + 10 - (width - 16) / next)) : 0;
+    scroll = zoom ? Math.min(Math.max(0, at - px / next), Math.max(0, duration - (width - 16) / next)) : 0;
   }
 
   export function zoomBy(direction: -1 | 0 | 1) {
@@ -465,22 +531,32 @@
       zoomAt(Math.exp(-event.deltaY * 0.0015), timeAt(px), px);
     } else {
       const delta = (Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY) / pps;
+      holdFollow();
       scroll = Math.min(maxScroll, Math.max(0, scroll + delta));
     }
   }
 
   // Keep the playhead in view when it moves off screen (arrow keys, edits).
   $effect(() => {
-    if (!project || width === 0 || gesture) return;
-    const visible = (width - 16) / pps;
-    if (playhead < scroll) scroll = Math.max(0, playhead - visible * 0.1);
-    else if (playhead > scroll + visible) scroll = Math.min(maxScroll, playhead - visible * 0.9);
+    const at = playhead;
+    if (!follow || !project || width <= 16 || gesture || (playing && performance.now() < holdUntil)) return;
+    scroll = followPosition(at, untrack(() => scroll), visibleSeconds, maxScroll);
+  });
+  $effect(() => {
+    if (width <= 16) return;
+    if (zoom && zoom <= fitZoom) zoom = 0;
+    if (scroll > maxScroll) scroll = maxScroll;
   });
 </script>
 
 <div class="timeline" bind:this={timeline}>
   <div class="heads">
-    <div style:height="{RULER}px"></div>
+    <div class="ruler-tools" style:height="{RULER}px">
+      <button aria-pressed={overview} disabled={!project} title="Switch between ruler and project overview"
+        onclick={() => overview = !overview}>Overview</button>
+      <button aria-pressed={follow} disabled={!project} title="Keep the playhead in view"
+        onclick={() => { holdUntil = 0; follow = !follow; }}>Follow</button>
+    </div>
     {#each lanes as lane (lane.id)}
       <div class="head" style:height="{lane.height}px" style:--lane={lane.fill}><b>{lane.id}</b><span>{lane.name}</span></div>
     {/each}
@@ -504,7 +580,8 @@
       oncontextmenu={context}
     ></canvas>
     {#if scrubbing && project}<div class="tip mono" style:left="{Math.min(Math.max(tipX, 48), Math.max(48, width - 48))}px">{timecode(playhead, project.fps)}</div>{/if}
-    {#if project}<div class="playhead" style:transform="translateX({Math.round(x(playhead))}px)"></div>{/if}
+    {#if overview && project}<div class="overview-position" style:left="{playhead * fitZoom}px"></div>{/if}
+    {#if project}<div class="playhead" class:overview style:transform="translateX({Math.round(x(playhead))}px)"></div>{/if}
     {#if project && project.duration + 0.01 < project.full_duration && x(project.duration) >= 0 && x(project.duration) < width}
       <div class="export-end" style:left="{x(project.duration)}px"><span>Export end</span></div>
     {/if}
@@ -518,6 +595,12 @@
   .playhead { position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: #e9a2bb; box-shadow: 0 0 8px rgba(233, 162, 187, .8); pointer-events: none; will-change: transform; }
   .export-end { position: absolute; top: 0; bottom: 0; border-left: 1px dashed var(--muted); color: var(--muted); pointer-events: none; }
   .export-end span { display: block; margin-left: 4px; padding: 1px 4px; background: #121215; white-space: nowrap; font-size: 10px; }
+  .ruler-tools { display: flex; align-items: center; justify-content: space-evenly; }
+  .ruler-tools button { background: transparent; border: 0; padding: 2px; font: inherit; font-size: 10px; color: var(--muted); border-radius: 3px; }
+  .ruler-tools button[aria-pressed="true"] { color: var(--rose); }
+  .ruler-tools button:hover:not(:disabled) { background: var(--wine); color: #fff; }
+  .overview-position { position: absolute; top: 0; height: 24px; width: 2px; background: #fff; pointer-events: none; }
+  .playhead.overview { top: 24px; }
   .playhead::before { content: ''; position: absolute; top: 0; left: -5px; border: 6px solid transparent; border-top: 8px solid #e9a2bb; border-bottom: 0; }
   .drop { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--rose); box-shadow: 0 0 0 3px rgba(233, 162, 187, .25); pointer-events: none; }
   .timeline { flex: 1; min-height: 0; display: flex; overflow-x: hidden; overflow-y: auto; }

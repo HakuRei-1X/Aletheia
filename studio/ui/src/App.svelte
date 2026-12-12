@@ -837,7 +837,7 @@
       <ToolsMenu {project} {playhead} {busy} onedit={change} onbeats={findBeats} oncaptions={makeCaptions} onprefs={() => (prefsOpen = true)} />
       <span class="beats">{grid?.length ? `${grid.length} beats` : ''}</span>
     </div>
-    <Timeline bind:this={timeline} {project} sessionId={current?.session_id ?? 0} bind:playhead bind:selected bind:scrubbing oncontext={timelineMenu} {tool} {snap} {snapBeats}
+    <Timeline bind:this={timeline} {project} sessionId={current?.session_id ?? 0} {playing} bind:playhead bind:selected bind:scrubbing oncontext={timelineMenu} {tool} {snap} {snapBeats}
       videoHeight={prefs?.video_lane_height} audioHeight={prefs?.audio_lane_height}
       onedit={change} ondropfiles={(paths, at) => addPaths(paths, at)} />
     <nav class="pages" aria-label="Pages">
