@@ -6,6 +6,10 @@ import assert from 'node:assert/strict';
 
 export async function measurePlayback({evaluate,wait},mode) {
   await wait("document.querySelector('.monitor img.live')?.naturalWidth > 0",300);
+  if(mode==='warm'){
+    // Separate ongoing playback from work on the first app launch.
+    await evaluate("new Promise(resolve=>setTimeout(()=>resolve(true),2000))");
+  }
   if(mode==='prepare') {
     await evaluate("document.querySelector('.preview-settings').click()");
     await wait("!!document.querySelector('.prepare-exact:enabled')");
@@ -39,14 +43,18 @@ export async function measurePlayback({evaluate,wait},mode) {
     if(video)video.requestVideoFrameCallback(frame);
     const quality=()=>video?.getVideoPlaybackQuality();
     const atStart=quality(), time=performance.now(), pos=video?.currentTime;
+    const drops=[];
     draws=0;
-    await sleep(3500);
+    for(let i=1;i<=7;i++){
+      await sleep(Math.max(0,time+500*i-performance.now()));
+      if(video)drops.push(quality().droppedVideoFrames-atStart.droppedVideoFrames);
+    }
     const dt=(performance.now()-time)/1000, end=quality();
     active=false;
     const result={startMs:time-t,seconds:dt,refresh:ticks/dt,submissions:draws/dt,callbacks:callbacks/dt,
       width:video?.videoWidth ?? q('.playback')?.width,height:video?.videoHeight ?? q('.playback')?.height,
       videoSeconds:video?.currentTime-pos, total:end?.totalVideoFrames-atStart?.totalVideoFrames,
-      dropped:end?.droppedVideoFrames-atStart?.droppedVideoFrames, presented};
+      dropped:end?.droppedVideoFrames-atStart?.droppedVideoFrames, drops, presented};
     if(video) result.url=video.currentSrc;
     proto.drawImage=old;
     if(q('.play.live'))q('.play').click();

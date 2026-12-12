@@ -3475,7 +3475,7 @@ dependencies = [
 
 [[package]]
 name = "sl-envy-studio"
-version = "0.9.43"
+version = "0.9.44"
 dependencies = [
  "dom_query",
  "image",

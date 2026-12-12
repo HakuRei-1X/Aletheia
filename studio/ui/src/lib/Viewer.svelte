@@ -125,13 +125,14 @@
     lastSession = sessionId;
     lastChange = now;
     waiting = true;
+    const scrubScale = lite ? 0.5 : Math.min(1, 640 / Math.max(w,h));
     if (scrubbing) {
       const fps = Math.max(1, project.fps || 30);
       const draftAt = Math.floor(at * fps + 1e-8) / fps;
-      requestFrame(draftAt, w / 2, h / 2, true);
+      requestFrame(draftAt, w * scrubScale, h * scrubScale, true);
     } else if (quick) {
-      requestFrame(at, w / 2, h / 2, true);
-      settle = setTimeout(() => requestFrame(at, w, h), 160);
+      requestFrame(at, w * scrubScale, h * scrubScale, true);
+      settle = setTimeout(() => requestFrame(at, w, h), 48);
     } else {
       requestFrame(at, w, h);
     }
