@@ -3,7 +3,11 @@
 //! page plays the source files directly and draws captions on top; the exact
 //! FFmpeg picture comes back whenever playback pauses.
 use serde::Serialize;
-use sl_envy_engine::model::{Project, VerticalPosition};
+use sl_envy_engine::{
+    beats::timeline_beats,
+    effects::{neon_settings, Neon},
+    model::{Project, VerticalPosition},
+};
 
 #[derive(Serialize)]
 pub struct Segment { pub start: f64, pub end: f64, pub path: String, pub source: f64, pub speed: f64, pub height: u32 }
@@ -42,7 +46,8 @@ pub struct Plan { pub duration: f64, pub segments: Vec<Segment>, pub sounds: Vec
 #[derive(Serialize, Default)]
 pub struct Grade { pub brightness: f64, pub contrast: f64, pub saturation: f64, pub hue: f64, pub grayscale: f64, pub sepia: f64,
     pub invert: f64, pub blur: f64, pub vignette: f64, pub zoom: f64, pub rotation: f64, pub flip_h: bool, pub flip_v: bool,
-    pub shake: f64, pub shake_speed: f64, pub pixel_size: u32, pub channel_shift: i32, pub grain_levels: u32, pub color: ColorGrade }
+    pub shake: f64, pub shake_speed: f64, pub pixel_size: u32, pub channel_shift: i32, pub grain_levels: u32,
+    pub neon: Option<Neon>, pub color: ColorGrade }
 
 #[derive(Serialize, Default)]
 pub struct ColorGrade {
@@ -68,6 +73,7 @@ pub struct Bars { pub start: f64, pub end: f64, pub height: f64, pub mode: Strin
 pub fn spatial_effects(project: &Project) -> bool {
     let fx = &project.video_effects;
     fx.pixel_size() >= 2 || fx.channel_shift(project.export_height).is_some() || fx.grain_strength().is_some()
+        || fx.edge_outline
 }
 
 /// Route effects that the WebView cannot reproduce through the renderer that
@@ -87,7 +93,7 @@ pub fn exact_picture_reason(project: &Project) -> Option<&'static str> {
         || video.flip_horizontally || video.flip_vertically || video.shake > 0.05;
     if (grade_after_transform && resamples) || (video.posterize_levels().is_some() && before_posterize)
         || (spatial && order_matters)
-        || video.edge_outline || video.grain_strength().is_some_and(|n| n > 100.0)
+        || video.grain_strength().is_some_and(|n| n > 100.0)
         || video.split_tone != 0.0 || video.isolate || video.sharpen != 0.0
         || video.vibrance != 0.0 || video.flicker != 0.0 || project.motion_blur
     {
@@ -95,6 +101,9 @@ pub fn exact_picture_reason(project: &Project) -> Option<&'static str> {
     }
     if project.show_video && project.clips.iter().any(|clip| clip.chroma_key.is_some()) {
         return Some("Foreground masks");
+    }
+    if sl_envy_engine::slow::affects_picture(project) {
+        return Some("Timed speed");
     }
     if project.show_lyrics && project.lyrics.iter().any(|lyric| {
         if lyric.text.trim().is_empty() { return false; }
@@ -164,6 +173,7 @@ pub fn plan(p: &Project) -> Plan {
         // FFmpeg receives one decimal place, then converts alls to an integer.
         grain_levels: fx.grain_strength().map(|n| ((n * 10.0).round_ties_even() / 10.0).round_ties_even() as u32).unwrap_or(0),
         pixel_size: fx.pixel_size(), channel_shift: fx.channel_shift(p.export_height).unwrap_or(0),
+        neon: fx.edge_outline.then(|| neon_settings(fx, p.export_height, &timeline_beats(p))),
         color: ColorGrade { gains: fx.temperature_tint_gains(), gamma: fx.luminance_gamma(),
             posterize: fx.posterize_levels(), duotone: fx.duotone_colors() } };
     let adjustments = if p.show_adjustments { p.adjustments.iter().filter_map(|a| {
@@ -286,7 +296,7 @@ mod tests {
         assert_eq!(exact_picture_reason(&project), None);
         for patch in [
             json!({ "post": 6, "tRot": 19 }), json!({ "post": 6, "cGamma": 155 }), json!({ "pix": 40, "post": 4 }),
-            json!({ "edge": true }), json!({ "grain": 18, "cGamma": 155 }), json!({ "rgbs": 10, "tRot": 12 }),
+            json!({ "edge": true, "cGamma": 155 }), json!({ "grain": 18, "cGamma": 155 }), json!({ "rgbs": 10, "tRot": 12 }),
         ] {
             project.video_effects = serde_json::from_value(patch).unwrap();
             assert_eq!(exact_picture_reason(&project), Some("Picture effects"));
@@ -298,6 +308,22 @@ mod tests {
         assert_eq!(exact_picture_reason(&project), Some("Caption effects"));
         project.show_lyrics = false;
         assert_eq!(exact_picture_reason(&project), None);
+    }
+
+    #[test]
+    fn neon_uses_the_same_thresholds_glow_and_timing_as_exact() {
+        let mut project = Project::default();
+        project.export_height = 720;
+        project.video_effects.edge_outline = true;
+        project.video_effects.neon_rainbow = true;
+        project.video_effects.neon_pulse = 80.0;
+        assert!(spatial_effects(&project));
+        assert_eq!(exact_picture_reason(&project), None);
+        let neon = plan(&project).grade.neon.unwrap();
+        assert_eq!(neon, neon_settings(&project.video_effects, 720, &[]));
+        assert_eq!(neon.sigma, [8.27, 2.6, 0.47]);
+        assert!(neon.rainbow);
+        assert_eq!(neon_settings(&project.video_effects, 720, &[0.1, 0.6, 1.1]).pulse, Some([0.5, 0.1, 1.2]));
     }
 
     #[test]

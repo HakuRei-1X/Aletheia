@@ -18,6 +18,8 @@
     fast = false,
     lite = false,
     muted = false,
+    volume = 0.9,
+    previewScale = 1,
     ambient = true,
     onspatialerror,
     onend,
@@ -28,7 +30,7 @@
     size = $bindable({ w: 0, h: 0 }),
   }: {
     project: ProjectView | null; playhead: number; playing?: boolean; scrubbing?: boolean; fast?: boolean;
-    lite?: boolean; muted?: boolean; ambient?: boolean; onend?: () => void; refresh?: number; size?: { w: number; h: number };
+    lite?: boolean; muted?: boolean; volume?: number; previewScale?: number; ambient?: boolean; onend?: () => void; refresh?: number; size?: { w: number; h: number };
     onspatialerror: () => void;
     oncaptionedit: (item: ItemId, at: number) => void;
     oncaptioncontext: (item: ItemId, at: number, x: number, y: number) => void;
@@ -72,12 +74,13 @@
   const pixel = $derived(plan?.grade?.pixel_size ?? 0);
   const shift = $derived(plan?.grade?.channel_shift ?? 0);
   const grain = $derived(plan?.grade?.grain_levels ?? 0);
-  const spatial = $derived(canNative && (pixel >= 2 || shift > 0 || grain > 1));
+  const neon = $derived(plan?.grade?.neon ?? null);
+  const spatial = $derived(canNative && (pixel >= 2 || shift > 0 || grain > 1 || !!neon));
   $effect(() => {
     if (!surface || !project || !spatial) return;
     const target = surface;
     try {
-      const pass = spatialRenderer(target, project.width, project.height, pixel, shift, grain);
+      const pass = spatialRenderer(target, project.width, project.height, pixel, shift, grain, neon);
       renderer = pass;
       target.addEventListener('webglcontextlost', onspatialerror);
       return () => {
@@ -93,7 +96,11 @@
     let id = 0;
     const draw = (time: number) => {
       if (video.readyState < 2) return;
-      try { pass.draw(video, time); } catch { onspatialerror(); }
+      const timelineTime = untrack(() => {
+        const segment = plan && plan.segments[segAt(plan, playhead)];
+        return segment ? segment.start + (time - segment.source) / segment.speed : playhead;
+      });
+      try { pass.draw(video, time, timelineTime); } catch { onspatialerror(); }
     };
     const next: VideoFrameRequestCallback = (_, frame) => {
       draw(frame.mediaTime);
@@ -243,7 +250,7 @@
       if (!advanced && stall > 0.4) t += dt;
       if (t >= plan.duration) { playhead = plan.duration; stopNative(); onend?.(); return; }
       playhead = t; written = t;
-      audio.tick(plan, urls, t, seek, muted);
+      audio.tick(plan, urls, t, seek, muted, volume);
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
@@ -298,8 +305,8 @@
 
   const aspect = $derived(project && project.width > 0 && project.height > 0 ? project.width / project.height : 16 / 9);
   const fit = $derived.by(() => {
-    const w = Math.max(0, boxWidth - 24);
-    const h = Math.max(0, boxHeight - 24);
+    const w = Math.max(0, boxWidth - 24) * previewScale;
+    const h = Math.max(0, boxHeight - 24) * previewScale;
     return w / h > aspect ? { w: h * aspect, h } : { w, h: w / aspect };
   });
   const renderSize = $derived.by(() => {

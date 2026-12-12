@@ -216,31 +216,56 @@ fn hex_rgb(hex: &str, fallback: [u8; 3]) -> [f64; 3] {
 /// Neon edges as one self-contained branch of the effect chain: edges are
 /// traced from the luma, tinted, stacked as a wide, a medium and a bright
 /// core glow, and screened over the darkened picture.
-fn neon_edges(fx: &VideoEffects, height: u32, beats: &[f64]) -> String {
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Neon {
+    pub color: [f64; 3],
+    pub low: f64,
+    pub high: f64,
+    pub keep: f64,
+    pub sigma: [f64; 3],
+    pub gain: [f64; 2],
+    pub rainbow: bool,
+    /// Beat interval, first beat, and maximum gain above baseline.
+    pub pulse: Option<[f64; 3]>,
+}
+
+pub fn neon_settings(fx: &VideoEffects, height: u32, beats: &[f64]) -> Neon {
     let scale = height as f64 / 1080.0;
-    let [r, g, b] = hex_rgb(&fx.neon_color, [255, 47, 208]);
+    let round = |v: f64, digits: f64| (v * digits).round_ties_even() / digits;
     let detail = fx.neon_detail.clamp(0.0, 100.0) / 100.0;
-    let (low, high) = (0.14 - 0.11 * detail, 0.34 - 0.24 * detail);
     let glow = fx.neon_glow.clamp(0.0, 100.0) / 100.0;
-    let keep = 1.0 - fx.neon_dim.clamp(0.0, 100.0) / 100.0 * 0.85;
-    let rainbow = if fx.neon_rainbow { ",format=yuv444p,hue=h='t*90',format=gbrp" } else { "" };
-    let wide = 1.0 + 1.4 * glow;
-    let mid = 1.0 + 0.9 * glow;
-    let mix = match beat_grid(beats).filter(|_| fx.neon_pulse > 0.5) {
-        Some((period, phase)) => {
-            let depth = fx.neon_pulse.clamp(0.0, 100.0) / 100.0 * 1.5;
+    let pulse = beat_grid(beats).filter(|_| fx.neon_pulse > 0.5).map(|(period, phase)| {
+        [round(period, 10000.0), round(phase, 10000.0), round(fx.neon_pulse.clamp(0.0, 100.0) * 0.015, 1000.0)]
+    });
+    Neon {
+        color: hex_rgb(&fx.neon_color, [255, 47, 208]).map(|v| round(v, 1000.0)),
+        low: round(0.14 - 0.11 * detail, 1000.0),
+        high: round(0.34 - 0.24 * detail, 1000.0),
+        keep: round(1.0 - fx.neon_dim.clamp(0.0, 100.0) / 100.0 * 0.85, 1000.0),
+        sigma: [4.0 + 14.0 * glow, 1.5 + 4.0 * glow, 0.7].map(|v| round(v * scale, 100.0)),
+        gain: [1.0 + 1.4 * glow, 1.0 + 0.9 * glow].map(|v| round(v, 1000.0)),
+        rainbow: fx.neon_rainbow,
+        pulse,
+    }
+}
+
+fn neon_edges(fx: &VideoEffects, height: u32, beats: &[f64]) -> String {
+    let Neon { color: [r, g, b], low, high, keep, sigma: [sigma_wide, sigma_mid, sigma_core],
+        gain: [wide, mid], rainbow, pulse } = neon_settings(fx, height, beats);
+    let rainbow = if rainbow { ",format=yuv444p,hue=h='t*90',format=gbrp" } else { "" };
+    let mix = match pulse {
+        Some([period, phase, depth]) => {
             format!("blend=all_expr='255-(255-A)*(255-min(255,B*(1+{depth:.3}*exp(-mod(T-{phase:.4}+{period:.4}*100,{period:.4})*7))))/255'")
         }
         None => "blend=all_mode=screen".into(),
     };
     format!("split=2[nzb][nze];[nze]format=gray,edgedetect=low={low:.3}:high={high:.3},format=gbrp,\
 colorchannelmixer=rr={r:.3}:gg={g:.3}:bb={b:.3}{rainbow},split=3[nz1][nz2][nz3];\
-[nz1]gblur=sigma={:.2},colorchannelmixer=rr={wide:.3}:gg={wide:.3}:bb={wide:.3}[nzw];\
-[nz2]gblur=sigma={:.2},colorchannelmixer=rr={mid:.3}:gg={mid:.3}:bb={mid:.3}[nzm];\
-[nz3]gblur=sigma={:.2},lutrgb=r='min(255,val*1.7+40*gt(val,30))':g='min(255,val*1.7+40*gt(val,30))':b='min(255,val*1.7+40*gt(val,30))'[nzc];\
+[nz1]gblur=sigma={sigma_wide:.2},colorchannelmixer=rr={wide:.3}:gg={wide:.3}:bb={wide:.3}[nzw];\
+[nz2]gblur=sigma={sigma_mid:.2},colorchannelmixer=rr={mid:.3}:gg={mid:.3}:bb={mid:.3}[nzm];\
+[nz3]gblur=sigma={sigma_core:.2},lutrgb=r='min(255,val*1.7+40*gt(val,30))':g='min(255,val*1.7+40*gt(val,30))':b='min(255,val*1.7+40*gt(val,30))'[nzc];\
 [nzw][nzm]blend=all_mode=addition[nzwm];[nzwm][nzc]blend=all_mode=addition[nzg];\
-[nzb]format=gbrp,colorchannelmixer=rr={keep:.3}:gg={keep:.3}:bb={keep:.3}[nzd];[nzd][nzg]{mix},format=yuv420p",
-        (4.0 + 14.0 * glow) * scale, (1.5 + 4.0 * glow) * scale, 0.7 * scale)
+[nzb]format=gbrp,colorchannelmixer=rr={keep:.3}:gg={keep:.3}:bb={keep:.3}[nzd];[nzd][nzg]{mix},format=yuv420p")
 }
 
 impl VideoEffects {
