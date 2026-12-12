@@ -11,9 +11,8 @@ export async function checkPreviewSettings({ evaluate, wait, cdp }) {
     input.value = ${value};
     input.dispatchEvent(new Event('input', { bubbles: true }));
   })()`);
-  const exact = "document.querySelector('button.mode')?.textContent.trim() === 'Exact'";
-  const initiallyExact = await evaluate(exact);
-  if (initiallyExact) await click('button.mode');
+  assert.equal(await evaluate("document.querySelector('.monitor .mode')?.textContent.trim()"), 'Exact');
+  assert.equal(await evaluate("!!document.querySelector('button.mode, .monitor video')"), false);
   const frame = "document.querySelector('.monitor .frame')";
   const width = () => evaluate(frame + '?.clientWidth');
   const initialWidth = await width();
@@ -27,41 +26,26 @@ export async function checkPreviewSettings({ evaluate, wait, cdp }) {
   await wait(`Math.abs(${frame}.clientWidth - ${initialWidth * 0.6}) <= 2`);
   await click('#preview-settings button');
   await wait(`${frame}.clientWidth === ${initialWidth}`);
-  await evaluate(`(() => {
-    const NativeAudio = window.Audio;
-    window.previewVoices = [];
-    window.Audio = class extends NativeAudio {
-      constructor(...args) { super(...args); window.previewVoices.push(this); }
-    };
-  })()`);
-  const song = "window.previewVoices.find(voice => decodeURIComponent(voice.src).endsWith('song.wav') && !voice.paused)";
+  // The Exact mixer runs on Studio's audio thread. Check values, live
+  // toggles and uninterrupted transport here and device behavior separately.
+  const volume = "document.querySelector('[aria-label=\"Preview volume\"]').value";
+  const time = "document.querySelector('.monitor .tc').value";
   await adjust('Preview volume',50);
+  await wait(volume+"==='50'");
   await click('button[aria-label="Preview settings"]');
   await click('button.play');
-  const half = await wait(song + '?.volume', 80);
-  await click('button[aria-label="Preview settings"]');
-  await adjust('Preview volume',100);
-  const full = await wait(`${song}?.volume > ${half * 1.8} && ${song}.volume`, 60);
-  assert.ok(Math.abs(full - half * 2) < 0.03, JSON.stringify({ half, full }));
-  await click('button[aria-label="Preview settings"]');
-  await click('button[aria-label="Mute preview"]');
-  await wait(`${song}?.volume === 0`);
-  await click('button[aria-label="Unmute preview"]');
-  await wait(`Math.abs(${song}?.volume - ${full}) < 0.03`);
-  await click('button.play');
-  await click('button.mode');
-  await click('button.play');
-  await wait("!!document.querySelector('button[aria-label=Pause]')", 40);
-  await click('button[aria-label="Preview settings"]');
-  await adjust('Preview volume',25);
   await wait("document.querySelector('.monitor .tc').value !== '00:00:00:00'");
   await click('button[aria-label="Preview settings"]');
+  await adjust('Preview volume',100);
+  await wait(volume+"==='100'");
+  await click('button[aria-label="Preview settings"]');
+  await click('button[aria-label="Mute preview"]');
+  await click('button[aria-label="Unmute preview"]');
+  await wait("!!document.querySelector('[aria-label=\"Mute preview\"]')");
+  const at = await evaluate(time);
+  await wait(time+"!=="+JSON.stringify(at),40);
   await click('button[aria-label=Pause]');
-
-  if (!initiallyExact) {
-    await wait("!document.querySelector('button.mode').disabled");
-    await click('button.mode');
-  }
+  await wait("!!document.querySelector('button[aria-label=Play]')");
   const page = name => wait("document.querySelector('.pages [aria-current=step]')?.textContent.trim()===" + JSON.stringify(name));
   await click('.workflow.back');
   await page('Media');
@@ -83,5 +67,5 @@ export async function checkPreviewSettings({ evaluate, wait, cdp }) {
     await click('.workflow.back');
     await page('Look');
   } finally { await cdp('Emulation.clearDeviceMetricsOverride'); }
-  return { half, full, checks: 'preview scale and reset, live gain, mute, Exact controls, and six-page Back and Next' };
+  return { checks: 'preview scale and reset, live volume controls, mute, Exact controls, and six-page Back and Next' };
 }

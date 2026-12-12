@@ -2,7 +2,7 @@
   import IdleGoo from './IdleGoo.svelte';
   import CaptionHandles from './CaptionHandles.svelte';
   import { onMount } from 'svelte';
-  import { inTauri, onFrame, requestFrame, streamUrl, type ItemId, type ProjectView } from './api';
+  import { frameUrl, inTauri, onFrame, requestFrame, streamUrl, type ItemId, type ProjectView } from './api';
   import type { Point } from './captionPose';
 
   let {
@@ -37,8 +37,11 @@
   let waiting = $state(false);
   let shownAt = $state(0);
 
-  // In the app, pictures arrive as an MJPEG stream the browser paints itself.
-  let stream = $state('');
+  // WebView2 may hold a multipart JPEG until the following part arrives.
+  // Use a single image for each paused request, including cached scrubs.
+  let stream = '';
+  let picture = $state('');
+  let listening = $state(false);
   // While the playhead moves fast (scrubbing), ask for a quicker half-size
   // draft; the full-size picture follows once it settles.
   let lastChange = 0;
@@ -58,6 +61,21 @@
     return { w: w * scale, h: h * scale };
   });
 
+  // The monitor survives New and Open. Never keep the previous project's
+  // final image or error while the next project is empty or loading.
+  $effect(() => {
+    void sessionId;
+    if (!project?.duration || lastSession !== sessionId) {
+      picture = '';
+      error = null;
+      waiting = false;
+      fromCache = false;
+      fromNativeDraft = false;
+      renderMs = null;
+      shownAt = 0;
+    }
+  });
+
   // Ask for a new picture whenever the time, the project or the viewer size changes.
   $effect(() => {
     size = renderSize;
@@ -66,7 +84,7 @@
   $effect(() => {
     void refresh;
     clearTimeout(settle);
-    if (!project || fit.w < 8 || playing) return;
+    if (!listening || !project?.duration || fit.w < 8 || playing) return;
     const at = playhead, { w, h } = renderSize;
     const now = performance.now();
     // A project switch can follow another render within 140 ms. It is
@@ -112,10 +130,10 @@
   }
 
   onMount(() => {
-    void streamUrl().then((url) => (stream = url));
+    const url = streamUrl();
     let latest = 0;
     const stop = onFrame((event) => {
-      if (event.id < latest) return;
+      if (event.id < latest || !project?.duration) return;
       latest = event.id;
       waiting = false;
       fromCache = event.cached ?? false;
@@ -125,7 +143,14 @@
       if (event.error) return;
       shownAt = event.at;
       if (!inTauri) draw(null, event.at);
+      else if (event.run_id === null) picture = frameUrl(event.id);
+      else if (playing) picture = stream || frameUrl(event.id);
     });
+    // A cache hit can arrive immediately. Register the listener first.
+    void Promise.all([url, stop]).then(([value]) => {
+      stream = value;
+      listening = true;
+    }).catch((reason) => error = String(reason));
     return () => {
       stop.then((f) => f());
       clearTimeout(settle);
@@ -136,7 +161,7 @@
 <div class="viewer" bind:clientWidth={boxWidth} bind:clientHeight={boxHeight}>
   {#if project}
     <div class="frame" style:width="{fit.w}px" style:height="{fit.h}px">
-      {#if stream}<img class="live" src={stream} alt="Program monitor" draggable="false" />
+      {#if picture}<img class="live" src={picture} alt="Program monitor" draggable="false" />
       {:else}<canvas bind:this={canvas} aria-label="Program monitor"></canvas>{/if}
       {#if project.tracks?.show_lyrics && !project.tracks.lock_lyrics && !scrubbing && !error && (!waiting || playing)}
         <CaptionHandles {project} at={shownAt} width={fit.w} height={fit.h} {playing}
@@ -144,7 +169,7 @@
       {/if}
       {#if error}<p class="error">{error}</p>{/if}
     </div>
-    {#if !playing}<span class="stat mono" class:busy={waiting}>{fromCache ? 'Cached' : fromNativeDraft ? `Native draft · ${renderMs ?? 0} ms` : renderMs === null ? 'Rendering…' : `${renderMs} ms`}</span>{/if}
+    {#if project.duration && !playing}<span class="stat mono" class:busy={waiting}>{fromCache ? 'Cached' : fromNativeDraft ? `Native draft · ${renderMs ?? 0} ms` : renderMs === null ? 'Rendering…' : `${renderMs} ms`}</span>{/if}
   {:else}
     <div class="idle">{#if ambient}<IdleGoo />{/if}<p class="empty">Open a project to see it here.</p></div>
   {/if}

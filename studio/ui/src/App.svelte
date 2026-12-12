@@ -88,7 +88,7 @@
   });
   let backendRun: number | null = null;
   let backendStart: Promise<void> | null = null;
-  let backendPause: Promise<void> | null = null;
+  let backendPause = $state.raw<Promise<void> | null>(null);
   let pendingStop: Stopped | null = null;
   let viewerSize = $state({ w: 0, h: 0 });
 
@@ -120,7 +120,7 @@
       backendPause = pausePlayback()
         .then((at) => { if (!keepTarget && seekVersion === version && at !== null && project) playhead = Math.min(at, project.duration); })
         .catch((error) => { say(String(error)); })
-        .finally(() => { backendPause = null; refresh++; });
+        .finally(() => { backendPause = null; });
       await backendPause;
     }
   }
@@ -996,13 +996,13 @@
           onfocus={(event) => { timeDraft = event.currentTarget.value; event.currentTarget.select(); }}
           oninput={(event) => (timeDraft = event.currentTarget.value)} onblur={() => (timeDraft = null)} onkeydown={submitTimecode} />
       </div>
-      <Viewer {project} sessionId={current?.session_id ?? 0} {playhead} {playing} {scrubbing} lite={prefs?.lite_preview}
+      <Viewer {project} sessionId={current?.session_id ?? 0} {playhead} playing={playing || !!backendPause} {scrubbing} lite={prefs?.lite_preview}
         previewScale={previewFull ? 1 : previewScale} ambient={animateAmbient}
         oncaptionedit={editCaption} oncaptioncontext={captionMenu} oncaptionmove={placeCaption}
         {refresh} bind:size={viewerSize} />
       <div class="transport">
         <button class="ib" aria-label="Back one second" onclick={() => step(-1)} disabled={!project}>⏮</button>
-        <button class="play" class:live={playing} aria-label={playing ? 'Pause' : 'Play'} title="Play or pause (Space). J back, K stop, L play" onclick={toggle} disabled={!project}>{playing ? '❚❚' : '▶'}</button>
+        <button class="play" class:live={playing} aria-label={playing ? 'Pause' : 'Play'} title="Play or pause (Space). J back, K stop, L play" onclick={toggle} disabled={!project?.duration}>{playing ? '❚❚' : '▶'}</button>
         <button class="ib" aria-label="Forward one second" onclick={() => step(1)} disabled={!project}>⏭</button>
         <div class="preview-audio">
           <button class="ib preview-mute" aria-label={previewMuted ? 'Unmute preview' : 'Mute preview'} aria-pressed={previewMuted}
@@ -1072,7 +1072,7 @@
   .row { display: flex; align-items: center; height: 30px; padding: 0 10px; border: 0; border-radius: 6px; background: rgba(255, 255, 255, .04); color: var(--soft); text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .row:hover { background: rgba(255, 255, 255, .09); color: #fff; }
   .row span { margin-left: auto; padding-left: 10px; color: var(--muted); font-size: 11px; }
-  .mode { pointer-events: none; position: absolute; right: 10px; font-size: 11px; height: 24px; }
+  .mode { display: inline-flex; align-items: center; pointer-events: none; position: absolute; right: 10px; font-size: 11px; height: 24px; }
   .win { display: flex; align-self: stretch; margin: -1px -10px -1px 8px; }
   .win button { width: 46px; border: 0; background: transparent; color: #b5b2b8; display: grid; place-items: center; }
   .win button:hover { background: rgba(255, 255, 255, .08); color: #fff; }
