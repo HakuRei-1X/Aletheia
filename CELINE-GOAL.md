@@ -1,0 +1,135 @@
+# Céline goal for Studio
+
+**Active extension to the [Studio goal](PARITY.md#active-goal-extension-for-céline--2026-12-12).**
+Baseline 0.9.38, branch `studio-0.9`, commit `1066dde`. Make Céline capable of
+using every user-facing Studio feature in natural language, including on
+low-spec PCs. Preserve the existing editor layout, colors and type. Retain
+the Exact-only timeline and the performance work already requested.
+
+## What the audit established
+
+On the saved five-second project with video, music and a separate track,
+a direct run of [the shared planner](engine/src/swarm.rs) produced these
+results. This checks routing before Studio's UI overrides and model calls.
+
+| Request | Result in 0.9.38 |
+| --- | --- |
+| “Make it pop”, “more energy”, “make it hype”, “give it a moody look” | OffTopic |
+| “Make it bigger”, “undo the second one”, “try another” | OffTopic |
+| “Sync the cuts to the drop” | Llm. No beat-cut worker in the model schema. |
+| “Sync cuts to the beat and add captions” | Dialogue transcription, captions, beat detection, cuts and review already planned. |
+| “Transcribe the song”, “write the lyrics from my music” | MusicLyrics already planned. |
+| “Undo”, “hey” | Direct history and greeting routes already work. |
+
+The [model schema](engine/src/assistant.schema.json) accepts 19 edit kinds.
+The shared planner has 33 step variants. These sets overlap. The counts
+do not measure feature coverage. Studio has 14 short UI command mappings.
+The 119 tested help destinations show users where controls are. Executing
+those commands requires separate tests.
+
+Keep the working music shortcut, selected audio routing, dialogue captions,
+clip questions, help highlights, progress, per-check Review, Preview, Keep,
+Undo, mirrored chat, GGUF and server options. Preserve the live LRCLIB,
+Whisper and local-model checks in PARITY.md. Do not rebuild these from
+scratch. Do not treat a successful speech test as proof of singing accuracy.
+
+## Implementation order
+
+1. **Share the planner.** [Classic](src/celine.rs) still defines Step,
+   plan and its own workers. Use [swarm](engine/src/swarm.rs) through a
+   Classic Tools adapter. Port the Classic plan fixtures first and run
+   them against both clients, including recorded music.
+2. **Connect model plans to workers.** Extend the schema and
+   [assistant](engine/src/assistant.rs) to return either legacy edits or
+   typed steps. Cover all worker steps, including their prerequisites.
+   Validate types, ranges, finite numbers, IDs, locks and ordering in Rust.
+   Reject unknown commands and invalid targets. Bound work per turn.
+   Run accepted plans through the same [worker path](studio/src/celine.rs)
+   with progress, review checks, one previewable draft and one Undo.
+3. **Run requested transcriptions.** A direct transcribe-only preview
+   returned a true job flag and an unchanged project. The shared chat
+   conversion discards the flag. Classic Céline uses that same conversion
+   through draft_projects. Its separate legacy chat already reads options.
+   Preserve source, model, language, mode, lead and alignment. Run the
+   requested dialogue or music job before offering timed results. Never
+   substitute original text for recorded words. Handle missing sources,
+   locked cues, failure, empty results and cancellation explicitly.
+4. **Recognize loose requests.** Keep direct routes for clear edits,
+   greetings, history, project facts, navigation and help. Replace the
+   EDIT_WORDS cutoff for unmatched nonempty requests with guarded model
+   routing. Ask a short clarification for ambiguous targets. If the local
+   model is unavailable, explain what can run and how to enable it.
+5. **Supply relevant project context.** Existing chat includes short
+   history, up to 24 clips and caption excerpts, look names and basic
+   style values. Include selected items even beyond that window, song and
+   tracks with names, starts, gain and mute, beats, ducking, aspect, format,
+   active looks and effects, and the last offered and kept changes. Budget
+   tokens for the reply. Treat all project and transcript content as data.
+6. **Add Stop inside the composer.** Mirror busy and Stop in both windows.
+   Scope cancel_celine to one turn. Cancel its Whisper job, kill and reap
+   its local inference process, or abort its server request. Do not stop
+   unrelated jobs. Ignore late callbacks. Show “Stopped.” and retain only
+   validated partial drafts for review. Test immediate restart.
+7. **Preserve compatible drafts.** [Studio](studio/src/drafts.rs) currently
+   binds entire projects to an exact revision. [Conversation state](studio/ui/src/lib/conversation.ts)
+   expires offers on revision changes and subsequent sends. Share Classic's
+   part comparisons for clips, lyrics, style, format, effects, ducking and
+   audio. Track dependencies as well as writes. Recheck at turn completion,
+   Preview and Keep. Merge only compatible changes into the same session.
+   Identify conflicts and preserve unrelated manual edits through Undo.
+8. **Handle follow-ups.** Replace empty previous_drafts with bounded,
+   structured proposals and stable IDs for edits, steps, status and targets.
+   Resolve “make it bigger”, “try another” and “undo the second one” in
+   both windows. Never undo an intervening manual change by mistake.
+9. **Cover every Studio command.** Build an inventory from menus, shortcuts,
+   action search, all six pages, timeline and context menus, inspector
+   properties, text, video and motion panels, preferences, file commands,
+   recovery and export queue. Include all controls beyond the 119 help
+   entries. Map each action to a typed handler, prerequisites, confirmation
+   behavior, result and test. Share the app's handlers and disabled states.
+   Let users navigate and inspect directly. Project edits require Preview
+   and Keep, including mutating shortcuts such as Join clips and cinematic
+   bars. Retain explicit history commands. For file writes, overwrites,
+   exports and destructive operations, use the app's normal dialogs and
+   confirmations. No raw shell, arbitrary backend calls or invented success.
+   Fail coverage checks when an editor action lacks a mapping or test.
+10. **Make local AI portable.** Provide a relocatable offline runtime and
+    compact quantized model option with relative discovery, version and
+    integrity checks, and documented redistribution rights. Include the
+    speech and media dependencies needed for the advertised offline tasks.
+    Retain the single NSIS installer and versioned portable exe. Document
+    any separate offline pack, its size and installation. No developer
+    paths, API key, discrete GPU or online service required for local use.
+    Keep server use opt-in. Detect available memory and CPU, adapt thread
+    count and context, retrieve only relevant commands, and avoid concurrent
+    heavy inference on constrained machines. Keep direct commands usable
+    without a loaded model. Handle low memory and missing files clearly.
+11. **Measure editing intelligence.** Use Sol and Sonnet as quality references
+    for editing. Identify the actual versions and access available before
+    reporting a comparison. Compare identical prompts and projects on
+    intent, tool choice, correct target and timing, visual results, helpful
+    clarification, revisions, recovery and undo. Check resulting projects
+    and exports alongside replies. Record wins and failures, including
+    unsupported actions. Keep comparisons pending without reference runs.
+    General intelligence equivalence is unverified.
+
+## Verification and release
+
+- Keep engine::safety on every model input and output, including fallbacks,
+  follow-ups, generated labels and text. Treat imported content as untrusted
+  data and keep credentials out of model context. Test malformed plans,
+  unsafe outputs, prompt-like lyrics, invalid numbers and all step round trips.
+- Run the 273 default checks from 0.9.38 and add regressions for every fix.
+  Preserve real-model Windows tests with “make it hype” on a populated
+  project, beat cuts with captions, song transcription, a follow-up, Stop
+  mid-Whisper, local and server cancellation, an unrelated edit during a
+  turn, a genuine conflict, a session change and pop-out continuity.
+  Verify a model-generated transcribe draft independently of the shortcut.
+- Test the portable build from a moved folder on clean Windows with network
+  disconnected. Proposed first low-spec test profile is 8 GB RAM, four CPU
+  threads and integrated graphics. Measure cold and warm response times,
+  memory peaks, CPU, disk footprint, cancellation and playback responsiveness.
+  Record actual hardware and distinguish measured support from targets.
+- Work in small commits on studio-0.9. Update PARITY.md and the handoff for
+  each version. Preserve one versioned app exe and its NSIS setup. Mark the
+  expanded goal complete only after all additional requirements are verified.

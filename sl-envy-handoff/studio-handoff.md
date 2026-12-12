@@ -1,5 +1,19 @@
 # Sl-Envy Studio handoff
 
+## Current goal · Céline extension · 2026-12-12
+
+The user expanded the Studio goal after 0.9.38. Continue from the
+[additional rows in PARITY.md](../PARITY.md#active-goal-extension-for-céline--2026-12-12)
+and [Céline plan and acceptance checks](../CELINE-GOAL.md). The original 101
+Classic checks passed. The expanded goal is open. The readiness entry
+below is historical. Keep Exact playback and the existing visual design.
+
+Start with the shared planner and keep the working music shortcut. Check
+model-driven Whisper separately. Cover every user-facing Studio command,
+portable CPU-only operation and editing quality against Sol and Sonnet.
+The plan records the measured routing failures, relevant files, remaining
+work and verification criteria. No version change for this planning update.
+
 ## Studio 0.9.38 · 2026-12-12
 
 Ready to become the default Windows editor. All 101 parity rows are done.

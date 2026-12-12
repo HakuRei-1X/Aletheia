@@ -9,7 +9,7 @@ handoff describes 0.9.3, so the audit also uses the current source and
 **Partial** means some behavior, controls, shortcuts, or required verification
 are outstanding. **Missing** means Studio has no corresponding workflow.
 These are source-level findings. Windows runtime results are tracked below.
-Studio 0.9.38 is ready to become the default Windows editor. Classic remains available.
+The 0.9.38 release passed the original Classic parity checks. The [expanded Céline goal](CELINE-GOAL.md) is active. Default promotion is pending the additional checks below.
 
 ## Shell and project files
 
@@ -196,6 +196,28 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | Every page and shortcut on Windows | Done | All six pages and the listed key bindings were exercised in Windows WebView2. See 0.9.35 checks below for methods and scope. |
 | Undo/redo, timing, stutter and memory | Done | The release passed the empty-project and mixed-history checks, 144 cached seeks, three-source playback and ten project reopens. Measurements are below. |
 | LRCLIB, Whisper and Céline with real data | Done | Live LRCLIB, local Whisper and the installed Céline model were exercised in Studio on Windows. |
+
+## Active goal extension for Céline · 2026-12-12
+
+The current Studio goal includes the work below. Preserve the original
+Classic parity requirements and the later decision to use Exact playback
+only. The 101 Classic rows describe 0.9.38. The expanded goal remains open
+until the rows below are done and the checks in [CELINE-GOAL.md](CELINE-GOAL.md)
+pass. Run the implementation from that file in order.
+
+| Additional requirement | Studio | What remains |
+| --- | --- | --- |
+| Shared Classic and Studio planner | Partial | Move Classic's separate planner and workers onto the shared engine and retain its tests. |
+| Model access to the editor workers | Missing | Add validated step plans with progress, review and a single undoable draft. |
+| Model-requested transcription | Missing | Dispatch the pending Whisper job with options in both Céline clients. |
+| Flexible editing language | Partial | Keep direct routes and send unmatched safe editing requests to the model. |
+| Project and selection context | Partial | Supply relevant audio, effects, beats, format, selection and recent changes within a token budget. |
+| Stop an active Céline turn | Missing | Stop local, server and Whisper jobs from either chat window without late updates. |
+| Drafts across unrelated edits | Partial | Reconcile changes by part and explain real conflicts without losing other edits. |
+| Draft-aware follow-ups | Partial | Retain structured choices and resolve revisions and targeted undo. |
+| Every user-facing Studio command and feature | Partial | Audit and test execution of each action, including controls outside the planner and help table. |
+| Portable AI for low-spec Windows PCs | Partial | Package and test offline CPU operation, resource limits and model discovery on a clean PC. |
+| Editing quality against Sol and Sonnet | Missing | Compare equivalent editing tasks and actual results against identified references. |
 
 ### Windows checks for 0.9.38
 
