@@ -3,7 +3,7 @@
 Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which includes
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
-[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.40.
+[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.41.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -220,6 +220,50 @@ pass. Run the implementation from that file in order.
 | Editing quality against Sol and Sonnet | Missing | Compare equivalent editing tasks and actual results against identified references. |
 | Reference searches and public links with consent | Done | Live Wikipedia and public page checks, one approval per lookup, no automatic edits. Optional Brave integration tested with fixtures only. |
 | Report potentially harmful Céline behavior | Partial | Report review and copy work. Private receiver tested locally. No live inbox is configured for automatic delivery after approval. |
+
+### Workspace refinement requested after 0.9.40
+
+| Additional requirement | Studio | Verification |
+| --- | --- | --- |
+| Quiet suggestions, slimmer frame and liquid page tabs with a choice of sides | Done | [Desktop gesture test](tests/studio-workspace.mjs) exercises all six pages on both sides, reordering, neutral release, keyboard and menu alternatives, restoring chat, 125% scale and reduced motion. |
+
+The latest request allows panel replacement when the user chooses it.
+Normal clicks still switch pages. Right-click a tab for placement or reset.
+The active drop target follows the receiving panel. The stretching tab uses
+one SVG path, with no full-window filter. Reference designs included
+[VS Code's side panels](https://code.visualstudio.com/docs/configure/custom-layout)
+and [Varun Vachhar's fluid shape examples](https://varun.ca/writing/metaballs/).
+
+The 0.9.41 release passed 292 default tests (134 engine, 80 Classic, 45 Studio
+and 33 UI). Svelte found zero warnings or errors. The desktop checks passed
+119 help targets, clip facts, interview drafts and Review, composer and chat
+continuity across pop-out, consent and live link checks, recorded speech with
+Whisper, missing music, preview settings and page navigation. Singing
+accuracy remains unmeasured. A Media duration check timed out while a second
+Studio instance was recording the gesture demo. It passed twice separately,
+including with the original timing. The cause was not established.
+
+The x64 NSIS install, launch, missing FFmpeg message, import with FFmpeg on
+PATH and uninstall passed. No separate WebView2Loader.dll was needed.
+The unsigned installer does not supply FFmpeg or AI runtimes.
+
+### Scrub latency in 0.9.41
+
+[Raw samples](tests/studio-scrub-041.json) from the [desktop test](tests/studio-scrub-latency.mjs).
+Three launches per build, six warm scrub requests per launch, 720p source,
+640 × 360 preview. Values are medians in milliseconds. The final two
+columns each have just three samples per build.
+
+| Studio | Drag | Change in 0.9.41 drag time | Uncached Exact | Cached Exact |
+| --- | ---: | ---: | ---: | ---: |
+| 0.9.38 | 13.75 | 17.5% less | 1630.2 | 2.8 |
+| 0.9.39 | 10.75 | 5.6% more | 1540.5 | 2.5 |
+| 0.9.40 | 12.70 | 10.6% less | 1552.9 | 1.8 |
+| 0.9.41 | 11.35 | current | 1539.0 | 0.9 |
+
+All four builds had slower third runs. The current build's round medians
+were 10.50, 10.30 and 14.25 ms. Differences are sensitive to system load.
+These results cannot establish a whole-app speed improvement.
 
 ### Windows checks for 0.9.40
 

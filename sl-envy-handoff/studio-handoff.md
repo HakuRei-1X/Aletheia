@@ -1,5 +1,14 @@
 # Sl-Envy Studio handoff
 
+## Status updates for Rei
+
+When asked for status, include the current version, completed checklist rows
+out of the total and the percentage, then speed compared with each of the
+previous three releases on identical tasks and the current AI abilities.
+Call out regressions, measurement variability and untested comparisons.
+Separate checklist completion from time or difficulty. Keep this format
+for future updates.
+
 ## Current goal · Céline extension · 2026-12-12
 
 The user expanded the Studio goal after 0.9.38. Continue from the
@@ -13,6 +22,31 @@ model-driven Whisper separately. Cover every user-facing Studio command,
 portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
+
+## Studio 0.9.41 · 2026-12-12
+
+Rei requested thinner framing, quieter Céline suggestions, and the ability to
+pull any bottom tab out like water and choose the left or right panel. This
+supersedes the old fixed-layout constraint for those interactions. Preserve
+the rest of the design. Open suggestions with the sparkle next to the input.
+Drag sideways to reorder or lift and drop on a side to open the page there.
+The center cancels when both sides are visible. Right-click a tab to choose
+a destination or reset the arrangement. Focus a tab and use Alt with an arrow
+to place it, Shift with an arrow to reorder it. Use the Céline toggle to
+restore the assistant. Placement and order are local preferences.
+
+[Workspace code](../studio/ui/src/lib/PageTabs.svelte) and
+[Windows checks](../tests/studio-workspace.mjs) cover both panels, all six
+pages, scaling, reduced motion and the closed suggestion menu. See
+[PARITY.md](../PARITY.md#workspace-refinement-requested-after-0940) for test
+results and timings. The expanded checklist has 104 of 115 done (90.4%),
+seven partial and four missing. Step 2 of CELINE-GOAL.md is next.
+The 119 help destinations are guidance, not full command coverage.
+
+The local outputs are Sl-Envy-Studio-0.9.41.exe and
+installer/Sl-Envy-Studio-0.9.41-Setup.exe. Both are unsigned.
+FFmpeg and AI runtimes are separate. Studio-0.9.41-docking.mp4 shows two
+scripted drags sampled from the release UI. Its playback rate is illustrative.
 
 ## Studio 0.9.40 · 2026-12-12
 
