@@ -192,12 +192,29 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | --- | --- | --- |
 | Exact preview plus smooth Fast playback | Partial | Both handle audio-only timelines and mixer routing. Fast lacks Exact's FFmpeg limiter. Compare picture and audio output against export. |
 | Fast temperature/tint and common spatial/color effects | Partial | Fast uses the shared RGB gains for temperature and tint. Windows SDR tests compared the WebView's output with Exact. Combined spatial effects and source color profiles still need wider coverage. |
-| Fast gamma, posterize, duotone, pixelate, neon edges, grain, RGB split and text effects | Partial | Fast renders luma gamma, standalone posterize and duotone. Exact handles pixelate, neon edges, grain, RGB split, text effects and posterization after another grade. Windows covered those Fast color modes and the RGB split fallback. |
+| Fast gamma, posterize, duotone, pixelate, neon edges, grain, RGB split and text effects | Partial | Fast renders luma gamma, standalone posterize and duotone. The development build also handles pixelation and RGB split, separately or together. Exact handles neon edges, grain, text effects and combinations where filter order differs. See the Windows checks below. |
 | Smooth scrubbing and native decoding | Done | Studio shares Classic's Media Foundation source decoder for eligible Windows scrub drafts. Composited frames and settled previews use the shared render graph. Windows tested pointer scrubbing, portrait letterboxing and independent caches. Warm draft latency was 14 ms versus 1,060 ms for the same stills through Exact on the 720p test clip. |
 | One-file Windows release and install | Done | The x64 MSVC app launches without a loader DLL. The single-file Tauri NSIS installer passed a temporary per-user install and uninstall on Windows. |
 | Every page and shortcut on Windows | Partial | Windows tests navigated all six pages and verified split, undo/redo, save, fullscreen and timeline tool shortcuts. Native file-dialog and remaining shortcut checks are outstanding. |
 | Undo/redo, timing, stutter and memory | Partial | Windows verified caption position undo/redo, typed timecode and keyboard seeking. A 144-seek cache test passed with 81 KiB retained in the WebView JS heap after collection. Long playback and process-wide memory checks remain. |
 | LRCLIB, Whisper and Céline with real data | Done | Live LRCLIB, local Whisper and the installed Céline model were exercised in Studio on Windows. |
+
+### Windows development checks after 0.9.29
+
+At 511c122, the WebView played a 1280 x 720 moving clip with pixel size 16
+and RGB split 15. The video decoder reported 53 frames and zero drops over
+2.22 seconds. This counter measures decoding only. Losing the WebGL context
+during playback switched the viewer to Exact and resumed playback.
+
+On a static 720p palette, two horizontal monitor rows provided 3,846 channel
+samples per comparison against settled Exact. Mean absolute differences on
+the 0-255 scale were 4.72 for pixel size 29, 3.97 for RGB split 24 and 5.18
+for both. Peak differences reached 122. Check edge alignment, chroma sampling
+and other source resolutions before claiming a match.
+
+The QA process entered a fresh MP4 destination in Save export. The dialog
+remained open after automation invoked Save. Interactive confirmation and
+verification of the resulting file are still outstanding.
 
 Work order: Audio, Deliver, Look, Lyrics, Preferences, Céline, Fast effects,
 scrubbing/native decoding, installer, then full regression and release checks.
