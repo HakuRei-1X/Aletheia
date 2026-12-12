@@ -2,6 +2,8 @@
   // Céline's panel: real chat through the engine's AI core. Drafts are
   // previewed in the viewer and only change the project when kept.
   import type { Conversation } from './conversation';
+  import ReferenceDialog from './ReferenceDialog.svelte';
+  import { referenceIntent, type Lookup } from './references';
   import SafetyReport from './SafetyReport.svelte';
   import CelineSettings from './CelineSettings.svelte';
   import { liquid } from './liquid';
@@ -16,6 +18,20 @@
     settingsRequest?: number;
   } = $props();
 
+  let lookup = $state<Lookup | null>(null);
+  let clearComposer = $state(false);
+  let lookupSession = $state<number | null>(null);
+  function checkReference(request: Lookup, clear = false) {
+    lookupSession = $conversation.sessionId;
+    clearComposer = clear;
+    lookup = request;
+  }
+  function submit(text: string) {
+    if (busy) return;
+    const request = referenceIntent(text);
+    if (request) checkReference(request, true);
+    else void conversation.dispatch({ type:'send', text });
+  }
   let reportId = $state<number | null>(null);
   const reported = $derived($conversation.messages.find(m => m.id === reportId && m.from === 'celine'));
   let settings = $state(false);
@@ -37,6 +53,10 @@
       <div class="orb" class:breathe={thinking} aria-hidden="true"><span></span></div>
       <strong>Céline</strong>
       <span class="status">{!$conversation.ready ? 'Connecting' : thinking ? 'Working' : 'Ready'}</span>
+      <button class="ib gear" title="Check a reference" aria-label="Check a reference" disabled={busy}
+        onclick={() => checkReference(referenceIntent($conversation.composer) ?? {source:'web', input:$conversation.composer}, !!$conversation.composer)}>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" /><ellipse cx="8" cy="8" rx="3" ry="6.5" /><path d="M1.5 8h13" /></svg>
+      </button>
       <button class="ib gear" class:on={settings} onclick={() => (settings = !settings)} aria-pressed={settings} aria-label="Céline settings" title="Céline settings">⚙</button>
       {#if popped}
         <button class="ib gear" onclick={onclose} aria-label="Close Céline's window" title="Close (Céline goes back into Studio)">✕</button>
@@ -56,6 +76,14 @@
             </button>
           {/if}
           {message.text}
+          {#each message.references ?? [] as ref}
+            <div class="reference">
+              <strong>{ref.title}</strong>
+              <div>{ref.excerpt}</div>
+              <button class="spoken" title="Check this link with permission" disabled={busy}
+                onclick={() => checkReference({ source:'link', input:ref.url })}>{ref.url}</button>
+            </div>
+          {/each}
           {#each message.matches ?? [] as match, index}
             <button class="spoken" disabled={busy || message.matchRevision !== $conversation.revision || $conversation.previewing !== null}
               title={message.matchRevision === $conversation.revision ? 'Jump to this line' : 'Search again after editing the timeline'}
@@ -122,7 +150,7 @@
       <div class="chips">
         {#each chips as chip}<button disabled={busy} onclick={() => conversation.dispatch({ type: 'send', text: chip })}>{chip}</button>{/each}
       </div>
-      <form class="ask" onsubmit={(e) => { e.preventDefault(); if (!busy) void conversation.dispatch({ type: 'send', text: $conversation.composer }); }}>
+      <form class="ask" onsubmit={(e) => { e.preventDefault(); submit($conversation.composer); }}>
         <label for="ask" class="sr">Ask Céline</label>
         <input id="ask" aria-label="Ask Céline" placeholder="Ask Céline to edit…" value={$conversation.composer} autocomplete="off" disabled={!$conversation.ready}
           oninput={(event) => conversation.dispatch({ type: 'compose', text: event.currentTarget.value })} />
@@ -132,6 +160,13 @@
     {/if}
   </div>
 </aside>
+
+{#if lookup && lookupSession === $conversation.sessionId}
+    <ReferenceDialog initial={lookup} onclose={() => lookup = null} onallow={(request) => {
+      lookup = null;
+      if (!busy) void conversation.dispatch({ type:'reference', lookup: request, clear:clearComposer });
+    }} />
+{/if}
 
 {#if reported}
   <SafetyReport message={reported} previewing={$conversation.previewing} onclose={() => reportId = null} />
@@ -163,7 +198,9 @@
   .breathe { animation: breathe 2.4s ease-in-out infinite; }
   @keyframes breathe { 0%, 100% { transform: scale(1) } 50% { transform: scale(1.12) } }
   .body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 14px; overflow-y: auto; }
-  .msg { max-width: 82%; padding: 9px 12px; border-radius: 10px; line-height: 1.45; user-select: text; }
+  .reference { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--hair); }
+  .reference .spoken { color: var(--rose); border: none; }
+  .msg { overflow-wrap: anywhere; max-width: 82%; padding: 9px 12px; border-radius: 10px; line-height: 1.45; user-select: text; }
   .spoken { display: block; width: 100%; text-align: left; font: inherit; padding: 6px 0; margin-top: 4px; color: inherit; background: none; border: 0; border-top: 1px solid var(--hair); overflow-wrap: anywhere; }
   .spoken .mono, .spoken:hover:enabled { color: var(--rose); }
   .spoken:disabled { opacity: .6; }
@@ -171,7 +208,7 @@
   .flag:hover, .flag:focus-visible { color: var(--text); background: var(--wine); }
   .flag svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
   .msg.you { align-self: flex-end; background: rgba(110, 38, 61, .85); border: 1px solid rgba(255, 255, 255, .12); }
-  .msg.celine { align-self: flex-start; background: rgba(18, 16, 22, .62); border: 1px solid rgba(255, 255, 255, .16); }
+  .msg.celine { display: block; align-self: flex-start; background: rgba(18, 16, 22, .62); border: 1px solid rgba(255, 255, 255, .16); }
   .card { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 10px; background: rgba(18, 16, 22, .62); border: 1px solid rgba(255, 255, 255, .12); }
   .row { display: flex; align-items: center; gap: 6px; }
   .dot { width: 4px; height: 4px; border-radius: 50%; background: #fff; animation: dots 1.2s infinite; }

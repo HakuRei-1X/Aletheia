@@ -1,3 +1,4 @@
+import type { Lookup, Reference } from './references';
 import { writable } from 'svelte/store';
 import type { CelineAnswer, CelineDraft, CelineReviewTarget, CelineSpotlight, ItemId, Update } from './api';
 
@@ -11,6 +12,8 @@ export interface Message {
   kept?: number | null;
   error?: boolean;
   setup?: boolean;
+  references?: Reference[];
+  lookup?: boolean;
 }
 
 export interface ConversationState {
@@ -27,6 +30,7 @@ export interface ConversationState {
 }
 
 export type Intent =
+  | { type: 'reference'; lookup: Lookup; clear: boolean }
   | { type: 'compose'; text: string }
   | { type: 'send'; text: string }
   | { type: 'preview'; id: number }
@@ -54,6 +58,7 @@ export interface ChatTransport {
 }
 
 export interface ChatBackend {
+  lookup: (lookup: Lookup) => Promise<Reference[]>;
   ask: (request: string, history: string[], time: number, selected: ItemId | null) => Promise<CelineAnswer>;
   preview: (id: number | null) => Promise<void>;
   keep: (id: number) => Promise<Update>;
@@ -165,6 +170,24 @@ export function createEditorConversation(transport: ChatTransport, backend: Chat
     let startingRevision = state.revision;
     const stillCurrent = () => isCurrent() && startingRevision === state.revision;
 
+    if (intent.type === 'reference') {
+      job = active;
+      const { source, input } = intent.lookup;
+      const provider = source === 'wiki' ? 'Wikipedia' : source === 'web' ? 'Brave Search' : 'Public page';
+      update({ busy:true, thinking:true, steps:['Checking ' + provider], ...(intent.clear ? {composer:''} : {}) });
+      append({ from:'you', text: provider + ' · ' + input, lookup:true });
+      try {
+        const references = await backend.lookup(intent.lookup);
+        if (isCurrent()) append({ from:'celine', lookup:true, references,
+          text: source === 'link' ? 'Page excerpt' : 'Sources from ' + provider });
+      } catch (error) {
+        if (isCurrent()) report(error);
+      } finally {
+        job = null;
+        update({ busy:false, thinking:false, steps:[] });
+      }
+      return;
+    }
     if (intent.type === 'send') {
       if (!intent.text.trim()) return;
     } else if (intent.type === 'undo') {
@@ -179,7 +202,7 @@ export function createEditorConversation(transport: ChatTransport, backend: Chat
       switch (intent.type) {
         case 'send': {
           const request = intent.text.trim();
-          const past = state.messages.filter((message) => !message.error)
+          const past = state.messages.filter((message) => !message.error && !message.lookup)
             .map((message) => `${message.from === 'you' ? 'You' : 'Envy'} · ${message.text}`);
           if (state.previewing !== null) {
             await backend.preview(null);

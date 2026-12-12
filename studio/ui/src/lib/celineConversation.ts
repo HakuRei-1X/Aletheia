@@ -1,3 +1,5 @@
+import { invoke } from '@tauri-apps/api/core';
+import type { Reference } from './references';
 import {
   askCeline, emitAll, keepDraft, listenAll, onCelineSay, onCelineStep, previewDraft, SETUP,
 } from './api';
@@ -6,6 +8,7 @@ import { createEditorConversation, createPoppedConversation } from './conversati
 const transport = { listen: listenAll, emit: emitAll };
 
 export const editorConversation = createEditorConversation(transport, {
+  lookup: ({ source, input }) => invoke<Reference[]>('lookup_reference', { source, input, allowOnce: true }),
   ask: (request, history, time, selected) =>
     askCeline(request, history, time, selected?.kind === 'clip' ? selected.index : null,
       selected?.kind === 'audio' ? selected.index : null),
