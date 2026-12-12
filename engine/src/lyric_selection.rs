@@ -84,6 +84,35 @@ impl Selection {
             lines[i].start += delta;
             lines[i].end += delta;
         }
+        self.reorder(lines);
+        true
+    }
+
+    /// Scale cue ranges and relative animation times around the first selected start.
+    pub fn stretch(&mut self, lines: &mut Vec<Lyric>, factor: f64) -> Result<bool, String> {
+        if !factor.is_finite() || factor <= 0.0 { return Err("Enter a positive timing scale.".into()); }
+        if self.indices.is_empty() || factor == 1.0 { return Ok(false); }
+        let first = self.indices.iter().map(|&i| lines[i].start).fold(f64::INFINITY, f64::min);
+        let scale = |time: f64| first + (time - first) * factor;
+        for &i in &self.indices {
+            let line = &lines[i];
+            let (a, b) = (scale(line.start), scale(line.end));
+            if !(a.is_finite() && b.is_finite() && a >= 0.0 && b - a >= 0.05 - 1e-9 && b <= 36000.0)
+                || line.keyframes.iter().any(|key| !(key.time * factor).is_finite()) {
+                return Err("Keep each line at least 0.05 s long and within the 10-hour timeline.".into());
+            }
+        }
+        for &i in &self.indices {
+            let line = &mut lines[i];
+            line.start = scale(line.start);
+            line.end = scale(line.end);
+            for key in &mut line.keyframes { key.time *= factor; }
+        }
+        self.reorder(lines);
+        Ok(true)
+    }
+
+    fn reorder(&mut self, lines: &mut Vec<Lyric>) {
         // Keep selection and its range anchor attached to the same cues after they cross.
         let mut ordered: Vec<_> = lines.drain(..).enumerate().collect();
         ordered.sort_by(|a,b| a.1.start.total_cmp(&b.1.start));
@@ -92,7 +121,6 @@ impl Selection {
         self.indices = self.indices.iter().map(|&i| remap[i]).collect();
         self.active = self.active.map(|i| remap[i]);
         self.anchor = self.anchor.map(|i| remap[i]);
-        true
     }
 }
 

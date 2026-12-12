@@ -157,6 +157,7 @@ pub enum LyricEdit {
     Merge { indices: Vec<usize> },
     Delete { indices: Vec<usize> },
     Shift { indices: Vec<usize>, seconds: f64 },
+    Stretch { indices: Vec<usize>, factor: f64 },
     Review { indices: Vec<usize>, reviewed: bool },
     AssignLook { indices: Vec<usize>, look: Option<usize> },
     MixLooks { indices: Vec<usize> },
@@ -547,7 +548,7 @@ fn edit_lyrics(project: &mut Project, action: LyricEdit) -> Result<bool, String>
             return Ok(true);
         }
         LyricEdit::Merge { indices } | LyricEdit::Delete { indices } | LyricEdit::Shift { indices, .. } |
-        LyricEdit::Review { indices, .. } | LyricEdit::AssignLook { indices, .. } | LyricEdit::MixLooks { indices } => indices,
+        LyricEdit::Stretch { indices, .. } | LyricEdit::Review { indices, .. } | LyricEdit::AssignLook { indices, .. } | LyricEdit::MixLooks { indices } => indices,
     };
     if indices.iter().any(|index| *index >= lines.len()) { return Err("A lyric line is gone.".into()); }
     selection.all(indices.iter().copied());
@@ -559,6 +560,7 @@ fn edit_lyrics(project: &mut Project, action: LyricEdit) -> Result<bool, String>
             selection.merge(lines);
         }
         LyricEdit::Delete { .. } => selection.delete(lines),
+        LyricEdit::Stretch { factor, .. } => return selection.stretch(lines, factor),
         LyricEdit::Shift { seconds, .. } => {
             if !seconds.is_finite() || seconds.abs() > 36000.0 { return Err("Enter a valid time shift.".into()); }
             return Ok(selection.shift(lines, seconds));
@@ -784,6 +786,33 @@ mod tests {
         assert!(!session.project.end_at_audio);
         assert!(session.apply(Edit::Undo).unwrap());
         assert!(session.project.end_at_audio);
+    }
+
+    #[test]
+    fn lyric_stretch_is_atomic_and_preserves_relative_motion_and_unselected_lines() {
+        let mut p = session().project;
+        p.lyrics = serde_json::from_str(r#"[
+            {"start":1,"end":2,"text":"One","keyframes":[{"time":0.5}]},
+            {"start":3,"end":3.5,"text":"Two"},
+            {"start":4,"end":5,"text":"Fixed"}
+        ]"#).unwrap();
+        let mut s = Session::from_project(p, None);
+        let stretch = |factor| Edit::Lyrics { action: LyricEdit::Stretch { indices: vec![1,0,1], factor } };
+        assert!(s.apply(stretch(0.08)).is_err());
+        assert!(s.apply(stretch(f64::NAN)).is_err());
+        assert_eq!(s.project.lyrics[0].end, 2.0);
+        assert!(!s.history.can_undo());
+        assert!(s.apply(stretch(2.0)).unwrap());
+        let lines = &s.project.lyrics;
+        assert_eq!((lines[0].start, lines[0].end, lines[0].keyframes[0].time), (1.0, 3.0, 1.0));
+        assert_eq!((lines[1].text.as_str(), lines[1].start), ("Fixed", 4.0));
+        assert_eq!((lines[2].start, lines[2].end), (5.0, 6.0));
+        assert!(s.apply(Edit::Undo).unwrap());
+        assert_eq!(s.project.lyrics[0].keyframes[0].time, 0.5);
+        assert!(s.apply(Edit::Redo).unwrap());
+        assert_eq!(s.project.lyrics[2].text, "Two");
+        s.project.lock_lyrics = true;
+        assert!(s.apply(stretch(1.25)).is_err());
     }
 
     #[test]
