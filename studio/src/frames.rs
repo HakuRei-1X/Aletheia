@@ -63,6 +63,7 @@ struct Shared {
     project: Option<Arc<Project>>,
     /// Bumped whenever the project changes, so the same time renders again.
     revision: u64,
+    reader_epoch: u64,
     wanted: Option<(Request, u64)>,
     next_request: u64,
     last_exact: u64,
@@ -75,6 +76,12 @@ struct Shared {
 }
 
 impl Shared {
+    fn retire_readers(&mut self) {
+        self.reader_epoch += 1;
+        self.revision += 1;
+        self.wanted = None;
+    }
+
     // Both workers share a single newest request. A slow Exact render
     // must never hold the native scrub reader or replace a newer draft.
     fn take_request(&mut self, draft: bool) -> Option<(Request, u64)> {
@@ -134,12 +141,20 @@ impl Frames {
         Self { app, shared, news }
     }
 
+    // WebView2 owns the source stream while playing a continuous movie.
+    // Release decoder surfaces on their owning worker threads and invalidate
+    // pending stills, including an FFmpeg render from before Play was pressed.
+    pub fn begin_movie(&self) {
+        let mut shared = self.shared.0.lock().unwrap();
+        shared.retire_readers();
+        self.shared.1.notify_all();
+    }
+
     pub fn start_playback(&self, run_id: u32) {
         let mut shared = self.shared.0.lock().unwrap();
         shared.playback = Some(run_id);
-        // Invalidate a still already rendering before playback began.
-        shared.revision += 1;
-        shared.wanted = None;
+        shared.retire_readers();
+        self.shared.1.notify_all();
     }
 
     pub fn stop_playback(&self, run_id: u32) {
@@ -215,10 +230,20 @@ fn run(app: AppHandle, shared: Arc<(Mutex<Shared>, Condvar)>, news: Arc<Condvar>
     let (lock, wake) = &*shared;
     #[cfg(windows)]
     let mut native = crate::native_draft::NativeDraft::default();
+    #[cfg(windows)]
+    let mut reader_epoch = 0;
     loop {
         let (request, ticket, project, revision) = {
             let mut state = lock.lock().unwrap();
             loop {
+                #[cfg(windows)]
+                if reader_epoch != state.reader_epoch {
+                    reader_epoch = state.reader_epoch;
+                    drop(state);
+                    native = Default::default();
+                    state = lock.lock().unwrap();
+                    continue;
+                }
                 match (state.take_request(draft), state.project.clone()) {
                     (Some((request, ticket)), Some(project)) => {
                         break (request, ticket, project, state.revision);
@@ -230,14 +255,12 @@ fn run(app: AppHandle, shared: Arc<(Mutex<Shared>, Condvar)>, news: Arc<Condvar>
         let began = Instant::now();
         let superseded = |state: &Shared| state.superseded(request, ticket, revision);
         #[cfg(windows)]
-        let native_jpeg = if request.draft {
-            native.jpeg(&project, request.at, request.width, request.height, || superseded(&lock.lock().unwrap()))
-        } else { None };
+        let native_jpeg = native.jpeg(&project, request.at, request.width, request.height, request.draft, || superseded(&lock.lock().unwrap()));
         #[cfg(not(windows))]
         let native_jpeg: Option<Vec<u8>> = None;
         if superseded(&lock.lock().unwrap()) { continue; }
-        let native_draft = native_jpeg.is_some();
-        let result = native_jpeg.map_or_else(|| preview::still_jpeg(&project, request.width, request.height, request.at), Ok);
+        let native_draft = request.draft && native_jpeg.is_some();
+        let result = native_jpeg.map_or_else(|| preview::still_jpeg_until(&project, request.width, request.height, request.at, || superseded(&lock.lock().unwrap())), Ok);
         let (id, error) = {
             let mut state = lock.lock().unwrap();
             if superseded(&state) { continue; }
@@ -288,6 +311,16 @@ mod tests {
         cache.insert(frame(1.0), picture(9));
         assert_eq!(cache.get(draft).unwrap().jpeg[0], 7);
         assert!(!cache.get(frame(1.0)).unwrap().native_draft);
+    }
+
+    #[test]
+    fn starting_movie_supersedes_stills_without_changing_the_project() {
+        let mut s=Shared::default();
+        let request=frame(1.0);
+        s.wanted=Some((request,1));
+        s.retire_readers();
+        assert!(s.wanted.is_none() && s.superseded(request,1,0));
+        assert_eq!(s.reader_epoch,1);
     }
 
     #[test]

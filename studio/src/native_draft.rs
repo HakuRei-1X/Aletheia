@@ -39,11 +39,32 @@ fn letterbox(pixels: Vec<[u8; 3]>, content: [usize; 2], output: [usize; 2]) -> V
     framed
 }
 
+// A settled still can use a decoded sample only if the exact output tick
+// is a clean, unambiguous frame on the source grid. Composites stay on FFmpeg.
+fn clean_tick(p:&Project, at:f64) -> Option<f64> {
+    if !p.fps.is_finite() || !(1.0..=240.0).contains(&p.fps) { return None; }
+    // On high-rate projects opening MF for the poster immediately before
+    // WebView2 starts its own decoder caused a repeatable burst of drops.
+    // Render the opening picture through the normal graph, which also warms
+    // the caption renderer. Subsequent seeks can use the source reader.
+    if p.fps > 60.0 && at < 1.0/p.fps { return None; }
+    let tick=((at*p.fps-0.0001).ceil()/p.fps).max(0.0);
+    let (a,_)=native_draft_source(p,at)?;
+    let (c,t)=native_draft_source(p,tick)?;
+    if !std::ptr::eq(a,c) || c.speed!=1.0 || c.fade_in!=0.0 || c.fade_out!=0.0
+        || (p.fps-c.fps).abs()>0.001 || !c.fps.is_finite()
+        || (t*c.fps-(t*c.fps).round()).abs()>0.001
+        || p.clip_starts().zip(&p.clips).filter(|(start,clip)| *start<=tick && tick<*start+clip.duration()).count()!=1
+    {return None;}
+    Some(tick)
+}
+
 impl NativeDraft {
-    pub fn jpeg(&mut self, project: &Project, at: f64, width: u32, height: u32,
+    pub fn jpeg(&mut self, project: &Project, at: f64, width: u32, height: u32, draft_request: bool,
                 cancelled: impl Fn() -> bool) -> Option<Vec<u8>> {
+        let at=if draft_request {at} else {clean_tick(project, at)?};
         let (clip, source_time) = native_draft_source(project, at)?;
-        if cancelled() || width > 1920 || height > 1080 || clip.width > 16384 || clip.height > 16384 { return None; }
+        if cancelled() || width.max(height) > 2560 || width.min(height) > 1440 || clip.width > 16384 || clip.height > 16384 { return None; }
         let metadata = std::fs::metadata(&clip.path).ok()?;
         let size = [clip.width as usize, clip.height as usize];
         let output = [width as usize, height as usize];
@@ -64,9 +85,10 @@ impl NativeDraft {
         }
         let (stamp, pixels) = frame?;
         if cancelled() || stamp + 0.000_001 < clip.source_start || stamp >= clip.source_end { return None; }
+        if !draft_request && (stamp-source_time).abs()>0.0005 { return None; }
         let pixels = letterbox(pixels, content, output);
         let mut jpeg = Vec::new();
-        JpegEncoder::new_with_quality(&mut jpeg, 92)
+        JpegEncoder::new_with_quality(&mut jpeg, if draft_request {92} else {97})
             .encode(pixels.as_flattened(), width, height, ExtendedColorType::Rgb8).ok()?;
         Some(jpeg)
     }
@@ -75,6 +97,28 @@ impl NativeDraft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clean_stills_require_the_correct_tick_and_no_composite() {
+        let mut p:Project=serde_json::from_value(serde_json::json!({
+            "fps":24,"export_width":1280,"export_height":720,
+            "clips":[{"path":"source.mp4","name":"A","source_start":0,"source_end":5,"width":1280,"height":720,"fps":24,"has_audio":false}],
+            "lyrics":[{"start":1,"end":2,"text":"Visible"}]
+        })).unwrap();
+        assert_eq!(clean_tick(&p,0.125),Some(0.125));
+        assert_eq!(clean_tick(&p,0.126),Some(4.0/24.0));
+        for at in [0.975,1.5,4.999] {assert!(clean_tick(&p,at).is_none());}
+        p.clips[0].fps=120.0;
+        p.fps=120.0;
+        assert!(clean_tick(&p,0.0).is_none());
+        assert_eq!(clean_tick(&p,0.125),Some(0.125));
+        p.clips[0].speed=2.0;
+        assert!(clean_tick(&p,0.125).is_none());
+        p.clips[0].speed=1.0;
+        p.clips.push(p.clips[0].clone());
+        p.clips[1].timeline_start=Some(0.0);
+        assert!(clean_tick(&p,0.125).is_none());
+    }
 
     #[test]
     fn draft_letterbox_centers_portrait_and_landscape_sources() {
