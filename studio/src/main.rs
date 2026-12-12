@@ -496,7 +496,7 @@ fn cancel_celine(app: State<'_, App>, turn_id: u64) -> bool {
 /// One chat turn with Céline. Drafts stay here until kept or dropped.
 #[tauri::command]
 async fn celine(handle: tauri::AppHandle, app: State<'_, App>, request: String, history: Vec<String>, playhead: f64,
-    selected_clip: Option<usize>, selected_audio: Option<usize>, turn_id: Option<u64>) -> Result<celine::Answer, String> {
+    selected_clip: Option<usize>, selected_audio: Option<usize>, selection: Option<sl_envy_engine::items::Item>, turn_id: Option<u64>) -> Result<celine::Answer, String> {
     let active = ActiveTurn { id: turn_id.unwrap_or_default(), ..Default::default() };
     {
         let mut slot = app.chat.lock().unwrap();
@@ -504,13 +504,18 @@ async fn celine(handle: tauri::AppHandle, app: State<'_, App>, request: String, 
         *slot = Some(active.clone());
     }
     let _guard = TurnGuard(&app.chat);
-    let (base, project) = with_session(&app, |s| Ok((drafts::Base::from(&*s), s.project.clone())))?;
+    use sl_envy_engine::items::Item;
+    let selection=selection.or_else(||selected_clip.map(Item::Clip)).or_else(||selected_audio.map(Item::Audio));
+    let (base,project,context)=with_session(&app,|s|{
+        if selection.is_some_and(|item|!item.exists(&s.project)){return Err("Select the item again.".into());}
+        Ok((drafts::Base::from(&*s),s.project.clone(),app.drafts.lock().unwrap().context(selection)))
+    })?;
     let stop = active.stop.clone();
     let mut turn = tauri::async_runtime::spawn_blocking(move ||
         sl_envy_engine::assistant::with_turn(active.id, active.stop, || {
             sl_envy_engine::assistant::check_turn()?;
             celine::step(&handle, "Reading your project");
-            celine::ask(&handle, &active.speech, &request, &history, &project, playhead, selected_clip, selected_audio)
+            celine::ask(&handle, &active.speech, &request, &history, &project, playhead, &context)
         })
     ).await.map_err(|e| e.to_string())??;
     let _publish = app.chat.lock().unwrap();
@@ -520,6 +525,7 @@ async fn celine(handle: tauri::AppHandle, app: State<'_, App>, request: String, 
         let mut held = app.drafts.lock().unwrap();
         let views = turn.drafts.into_iter().map(|draft| {
             let id = held.store(base, draft.project);
+            held.describe(id,&draft.title,&draft.lines);
             celine::DraftView { id, title: draft.title, lines: draft.lines, review: std::mem::take(&mut turn.review) }
         }).collect();
         Ok(celine::Answer { reply: turn.reply, drafts: views, action: turn.action, spotlight: turn.spotlight,
@@ -549,6 +555,7 @@ fn keep_draft(app: State<'_, App>, id: u32) -> Result<Update, String> {
     with_session(&app, |session| {
         let project = app.drafts.lock().unwrap().get(drafts::Base::from(&*session), id)?.clone();
         session.adopt(project);
+        app.drafts.lock().unwrap().kept(id);
         refresh_project(&app, session);
         Ok(update(session))
     })

@@ -2,7 +2,7 @@
 //! against the project, the prompts, and the three ways to run a model
 //! (bundled, the user's own GGUF file, or an OpenAI-compatible server).
 //! Every call goes through the safety gate in `guarded`.
-use crate::model::Project;
+use crate::{assistant_context::Context,model::Project};
 use serde::{Deserialize, Serialize};
 use std::{fs, process::Stdio};
 
@@ -477,23 +477,17 @@ pub fn draft_projects(request: &str, project: &Project, playhead: f64, worker:&m
 /// the exe). Drafts that don't apply cleanly to `project` are dropped.
 pub fn chat(request: &str, history: &[String], project: &Project, playhead: f64, dir: Option<&std::path::Path>, worker:&mut SpeechWorker<'_>)
     -> Result<(String, Vec<Drafted>), String> {
-    let clips: Vec<_> = project.clips.iter().zip(project.clip_starts()).take(24)
-        .map(|(c, start)| (start, c.duration(), c.source_start, c.source_end)).collect();
-    let captions: Vec<_> = project.lyrics.iter().take(24).map(|l| l.text.chars().take(72).collect::<String>()).collect();
-    let history: Vec<String> = history.iter().rev().take(6).rev().map(|s| s.chars().take(300).collect()).collect();
-    let data = serde_json::json!({
-        "selected_lines": Vec::<usize>::new(), "looks": project.text_looks.iter().take(24).map(|l| l.name.as_str()).collect::<Vec<_>>(),
-        "history": history, "previous_drafts": "",
-        "clips_timeline_start_duration_source_in_out": clips, "captions": captions,
-        "caption_size": project.style.size, "bold": project.style.bold, "uppercase": project.style.uppercase,
-        "captions_locked": project.lock_lyrics, "italic": project.style.italic,
-        "saturation": project.video_effects.saturation, "contrast": project.video_effects.contrast,
-        "duration": project.duration(), "playhead": playhead, "request": request
-    });
+    chat_with_context(request,history,project,playhead,dir,&Context::default(),worker)
+}
+
+pub fn chat_with_context(request:&str, history:&[String], project:&Project, playhead:f64, dir:Option<&std::path::Path>, context:&Context, worker:&mut SpeechWorker<'_>)
+    -> Result<(String, Vec<Drafted>),String> {
+    let data=context.snapshot(request,history,project,playhead,false)?;
     let answer = match dir {
         Some(dir) => guarded(data.to_string(), |input| infer_with_progress(input, dir, || {}))?,
         None => infer(data.to_string(), || {})?,
     };
+    context.check_edits(request,&answer)?;
     resolve_drafts(answer,project,worker)
 }
 
@@ -665,23 +659,21 @@ pub fn guarded(input: String, run: impl FnOnce(String) -> Result<Answer, String>
 /// safety gate if its summary is refused. Query text is screened in validate.
 pub fn worker_plan(request:&str, history:&[String], p:&Project, playhead:f64, clip:Option<usize>, audio:Option<usize>, dir:&std::path::Path)
     -> Result<crate::worker_plan::Plan,String> {
-    use crate::worker_plan::{self, Proposal};
-    let context=serde_json::json!({
-        "request":request,"playhead":playhead,"duration":p.full_duration(),
-        "selected_clip":clip.filter(|i|*i<p.clips.len()).map(|i|i+1),
-        "selected_audio":audio.filter(|i|*i<p.audio_tracks.len()).map(|i|i+1),
-        "clips":p.clips.iter().enumerate().zip(p.clip_starts()).take(24).map(|((i,c),start)|
-            serde_json::json!({"clip":i+1,"start":start,"duration":c.duration(),"speed":c.speed,"muted":c.muted})).collect::<Vec<_>>(),
-        "format":[p.export_width,p.export_height],"main_song":p.song.is_some(),"beats":crate::beats::timeline_beats(p).len(),
-        "audio_volumes":p.audio_tracks.iter().take(16).map(|t|t.volume).collect::<Vec<_>>(),
-        "caption_count":p.lyrics.len(),"lyrics_locked":p.lock_lyrics,
-        "history":history.iter().rev().take(3).rev().map(|s|s.chars().take(160).collect::<String>()).collect::<Vec<_>>()
-    });
+    use crate::items::Item;
+    let context=Context{selection:clip.map(Item::Clip).or_else(||audio.map(Item::Audio)),..Default::default()};
+    worker_plan_with_context(request,history,p,playhead,&context,dir)
+}
+
+pub fn worker_plan_with_context(request:&str,history:&[String],p:&Project,playhead:f64,project_context:&Context,dir:&std::path::Path)
+    -> Result<crate::worker_plan::Plan,String>{
+    use crate::worker_plan::{self,Proposal};
+    let context=project_context.snapshot(request,history,p,playhead,true)?;
     let mut plan=None;
     let checked=guarded(context.to_string(),|input|{
         let proposal:Proposal=generate(&input,dir,&worker_plan::instructions(),&worker_plan::schema(),"0")?;
         check_turn()?;
-        let valid=proposal.validate(p)?;
+        let mut valid=proposal.validate(p)?;
+        project_context.bind_steps(request,&mut valid.steps)?;
         // Reject accidental broad edits or unexpected speech analysis even
         // if the model produced a structurally valid plan.
         use crate::swarm::{Step,has};
@@ -806,7 +798,7 @@ pub fn infer_with_progress(
     // Model-routed phrase edits have a narrow tool. The model interprets
     // wording and chooses the phrase length, never generating replacement text.
     let lower=request.to_lowercase();
-    let has_cues=context["captions"].as_array().is_some_and(|a|!a.is_empty());
+    let has_cues=context["caption_count"].as_u64().unwrap_or(0)>0 || context["captions"].as_array().is_some_and(|a|!a.is_empty());
     if has_cues && crate::swarm::has(&lower,&["caption","lyric","subtitle","lines"])
         && crate::swarm::has(&lower,&["regroup","reflow","pairs of words","words per","fewer words","shorter lines","bite-sized","bite sized","word groups","word chunks"])
         && !crate::swarm::has(&lower,&["don't","do not","how ","what ","why ","without ","instead of","selected","rewrite","write new"]) {
@@ -1070,7 +1062,7 @@ pub fn infer_with_progress(
     .iter()
     .any(|prefix| phrase.starts_with(prefix));
     if let Some(question)=clarify_target(request) {return Ok(Answer{reply:question.into(),drafts:vec![]});}
-    let has_video=context["clips_timeline_start_duration_source_in_out"].as_array().is_some_and(|a|!a.is_empty());
+    let has_video=context["clip_count"].as_u64().unwrap_or(0)>0 || context["clips_timeline_start_duration_source_in_out"].as_array().is_some_and(|a|!a.is_empty());
     if has_video && !editing_subject && !songwriting && !advice && !conversational && !informational && !negated
         && !request.ends_with('?') && !crate::swarm::has(&phrase,&["go ahead","apply it","do it","try that","undo","redo"]) {
         if let Some(answer)=interpret_direction(request,&context,dir)? {
@@ -1190,8 +1182,8 @@ pub fn infer_with_progress(
                     | "continue"
             )
         });
-        let has_draft = context["previous_drafts"]
-            .as_str()
+        let has_draft = context["previous_drafts"].as_array().is_some_and(|drafts|!drafts.is_empty())
+            || context["previous_drafts"].as_str()
             .is_some_and(|draft| !draft.is_empty() && draft != "[]");
         let history = if has_draft && !refers_back {
             &serde_json::Value::Null
@@ -1210,7 +1202,9 @@ pub fn infer_with_progress(
             } else {
                 "You are Envy, a video editor. Answer the question directly with practical advice. For caption design, discuss readability, timing or layout. Keep your answer short."
             };
-            let prompt = if refers_back {
+            let prompt = if !social && (refers_back || editing_subject) {
+                input.clone()
+            } else if refers_back {
                 serde_json::json!({"history":history,"question":request}).to_string()
             } else {
                 request.to_owned()

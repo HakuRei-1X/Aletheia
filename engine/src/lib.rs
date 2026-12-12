@@ -1,6 +1,7 @@
 //! The Sl-Envy engine: everything that is not drawing the editor. The egui app
 //! uses it today and a Tauri app can use it the same way.
 pub mod assistant;
+pub mod assistant_context;
 #[cfg(feature = "audio")]
 pub mod audio;
 pub mod beats;

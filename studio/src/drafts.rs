@@ -1,5 +1,6 @@
 //! Projects prepared by Céline, with IDs tied to the session and edit revision.
 use crate::edit::Session;
+use sl_envy_engine::{assistant_context::{Change,Context},items::Item};
 use sl_envy_engine::model::Project;
 use std::collections::VecDeque;
 
@@ -21,21 +22,37 @@ impl From<&Session> for Base {
 pub struct Drafts {
     last_id: u32,
     entries: VecDeque<Draft>,
+    offered: Option<Change>,
+    kept: Option<Change>,
 }
 
 struct Draft {
     id: u32,
     base: Base,
     project: Project,
+    description: Option<Change>,
 }
 
 impl Drafts {
-    pub fn clear(&mut self) { self.entries.clear(); }
+    pub fn clear(&mut self) { self.entries.clear(); self.offered=None; self.kept=None; }
+
+    pub fn context(&self,selection:Option<Item>)->Context{
+        Context{selection,offered:self.offered.clone(),kept:self.kept.clone()}
+    }
+    pub fn describe(&mut self,id:u32,title:&str,lines:&[String]){
+        let change=Change::new(id,title,lines);
+        if let Some(d)=self.entries.iter_mut().find(|d|d.id==id){d.description=Some(change.clone());}
+        self.offered=Some(change);
+    }
+    pub fn kept(&mut self,id:u32){
+        self.kept=self.entries.iter().find(|d|d.id==id).and_then(|d|d.description.clone());
+        if self.offered.as_ref().is_some_and(|c|c.id==id){self.offered=None;}
+    }
 
     pub fn store(&mut self, base: Base, project: Project) -> u32 {
         self.entries.retain(|draft| draft.base == base);
         self.last_id += 1;
-        self.entries.push_back(Draft { id: self.last_id, base, project });
+        self.entries.push_back(Draft { id: self.last_id, base, project, description:None });
         if self.entries.len() > CAPACITY { self.entries.pop_front(); }
         self.last_id
     }

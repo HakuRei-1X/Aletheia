@@ -187,7 +187,7 @@ export interface CelineAnswer { seek?: number; matches?: SpokenMatch[]; reply: s
 let demoDraftId = 0;
 
 /** One chat turn with Céline; `history` holds "You · …" / "Envy · …" lines. */
-export async function askCeline(request: string, history: string[], playhead: number, selectedClip: number | null = null, selectedAudio: number | null = null, turnId = 0): Promise<CelineAnswer> {
+export async function askCeline(request: string, history: string[], playhead: number, selection: ItemId | null, turnId = 0): Promise<CelineAnswer> {
   if (!inTauri) {
     if (/lyrics? from (my |the )?(music|audio|song|track)/i.test(request)) {
       return { reply: 'Open the project in Aletheia on your desktop to transcribe the recording with Whisper.', drafts: [] };
@@ -199,7 +199,7 @@ export async function askCeline(request: string, history: string[], playhead: nu
       { id: ++demoDraftId, title: 'Clean uppercase', lines: ['Uppercase on'] }] };
     return { reply: "Hi! I can trim, retime and style your edit. Tell me what you'd like and I'll show a draft first.", drafts: [] };
   }
-  return invoke<CelineAnswer>('celine', { request, history, playhead, selectedClip, selectedAudio, turnId });
+  return invoke<CelineAnswer>('celine', { request, history, playhead, selection, turnId });
 }
 const demoSteps = ['Reading your project', 'Asking my local model', 'Checking the drafts against your project'];
 export const cancelCeline = (turnId: number) => inTauri ? invoke<boolean>('cancel_celine', { turnId }) : Promise.resolve(true);
