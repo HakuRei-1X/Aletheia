@@ -8,7 +8,7 @@
   let topbar = $state(localStorage.getItem('topbar2') ?? 'dark');
   $effect(() => localStorage.setItem('topbar2', topbar));
   import { onMount, tick, untrack } from 'svelte';
-  import { windowAction, edit as applyEdit, importMedia, importSong, inTauri, newProject, onFrame, onNotice, onStopped, openProject, pause as pausePlayback, play as startPlayback, save as saveProject, startupProject, type Edit, type ItemId, type ProjectView, type Stopped, type Update } from './lib/api';
+  import { copyClip, type TimelineAction, windowAction, edit as applyEdit, importMedia, importSong, inTauri, newProject, onFrame, onNotice, onStopped, openProject, pause as pausePlayback, play as startPlayback, save as saveProject, startupProject, type Edit, type ItemId, type ProjectView, type Stopped, type Update } from './lib/api';
   import Viewer from './lib/Viewer.svelte';
   import Timeline from './lib/Timeline.svelte';
   import Celine from './lib/Celine.svelte';
@@ -167,13 +167,37 @@
   let busy = $state('');
   let scrubbing = $state(false);
   let ctx = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  let copiedSession = $state<number | null>(null);
+  const canPaste = $derived(!!current && current.session_id === copiedSession);
+  async function copyVideo(index: number) {
+    if (!current) return;
+    const session = current.session_id;
+    try {
+      await copyClip(index, session);
+      if (current?.session_id === session) { copiedSession = session; say('Clip copied'); }
+    } catch (error) { say(String(error)); }
+  }
   function timelineMenu(info: { x: number; y: number; at: number; item: ItemId | null }) {
-    const clip = info.item?.kind === 'clip';
+    const item = info.item;
+    const clip = item?.kind === 'clip' ? project?.clips[item.index] : undefined;
+    const editable = inTauri && item && ['clip', 'audio', 'cinema'].includes(item.kind);
+    const muted = item && (clip ? project?.clip_mutes : project?.audio_mutes)?.[item.index];
+    const act = (action: TimelineAction) => () => item && change({ op: 'timeline', item, action });
     const tool = (name: string, value?: unknown, at = info.at) => () => change({ op: 'tool', name, at, value });
     ctx = { x: info.x, y: info.y, items: [
-      { label: 'Cut here', keys: 'S', enabled: !!project?.clips.length, run: () => change({ op: 'split', at: info.at, snap_beats: snapBeats }) },
-      { label: 'Cut at playhead', enabled: !!project?.clips.length, run: () => change({ op: 'split', at: playhead, snap_beats: snapBeats }) },
-      { label: 'Join with next clip', enabled: clip, run: tool('join', undefined, info.at) },
+      { label: 'Cut here', enabled: !!editable || (!item || !inTauri) && !!project?.clips.length,
+        run: editable ? act({ kind: 'cut', at: info.at }) : () => change({ op: 'split', at: info.at, snap_beats: snapBeats }) },
+      { label: 'Cut at playhead', keys: 'S', enabled: !!project?.clips.length, run: () => change({ op: 'split', at: playhead, snap_beats: snapBeats }) },
+      ...(clip ? [{ label: 'Join with next clip', run: inTauri ? act({ kind: 'join' }) : tool('join', undefined, info.at) }] : []),
+      ...(editable && clip && item ? [{ label: 'Copy clip', keys: 'Ctrl+C', run: () => copyVideo(item.index) }] : []),
+      ...(inTauri ? [{ label: 'Paste at playhead', keys: 'Ctrl+V', enabled: canPaste, run: () => change({ op: 'paste', at: playhead }) }] : []),
+      ...(editable ? [{ label: 'Duplicate', keys: 'Ctrl+D', run: act({ kind: 'duplicate' }) }] : []),
+      ...(editable && item?.kind !== 'cinema' ? [{ label: muted ? 'Unmute audio' : 'Mute audio', run: act({ kind: 'mute' }) }] : []),
+      ...(editable && clip ? [
+        { label: 'Detach audio', enabled: !!clip.wave, run: act({ kind: 'detach' }) },
+        { label: 'Move to higher video track', enabled: clip.track > 0, run: act({ kind: 'raise' }) },
+        { label: 'Move to lower video track', enabled: clip.track < 7, run: act({ kind: 'lower' }) },
+      ] : []),
       { label: 'Delete', keys: 'Del', enabled: !!info.item, run: () => info.item && change({ op: 'delete', item: info.item }) },
       { separator: true, label: '' },
       { label: 'Move playhead here', run: () => (playhead = info.at) },
@@ -428,6 +452,13 @@
       if (!next) return false;
       current = next;
       playhead = Math.min(playhead, next.project.full_duration);
+      if (edit.op === 'paste' || (edit.op === 'timeline' && edit.action.kind === 'duplicate' && edit.item.kind === 'clip')) {
+        selected = { kind: 'clip', index: next.project.clips.length - 1 };
+      } else if (edit.op === 'timeline' && (edit.action.kind === 'detach' || (edit.action.kind === 'duplicate' && edit.item.kind === 'audio'))) {
+        selected = { kind: 'audio', index: next.project.mixer.tracks.length - 1 };
+      } else if (edit.op === 'timeline' && edit.action.kind === 'join') {
+        selected = null;
+      }
       if (edit.op === 'delete' || edit.op === 'undo' || edit.op === 'redo' ||
           (edit.op === 'lyrics' && ['add', 'merge', 'delete', 'shift'].includes(edit.action.kind))) selected = null;
       return true;
@@ -459,7 +490,7 @@
 
   function key(event: KeyboardEvent) {
     const tag = (event.target as HTMLElement).tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || searching) return;
+    if ((event.target as HTMLElement).isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || searching) return;
     if (shortcutHelp) {
       if (event.key === 'Escape' || event.key === '?') shortcutHelp = false;
       return;
@@ -490,6 +521,15 @@
       event.preventDefault();
       if (k === ' ') toggle(); else if (k === 'k') stop(); else play();
       return;
+    }
+    if (inTauri && event.ctrlKey && !event.altKey && !event.shiftKey && !prefsOpen && !window.getSelection()?.toString()) {
+      if (k === 'c' && selected?.kind === 'clip') { event.preventDefault(); void copyVideo(selected.index); return; }
+      if (k === 'v' && canPaste) { event.preventDefault(); void change({ op: 'paste', at: playhead }); return; }
+      if (k === 'd' && selected && ['clip', 'audio', 'cinema'].includes(selected.kind)) {
+        event.preventDefault();
+        void change({ op: 'timeline', item: selected, action: { kind: 'duplicate' } });
+        return;
+      }
     }
     if (event.ctrlKey && k === 'o') { event.preventDefault(); open(); }
     else if (event.ctrlKey && k === 'n') { event.preventDefault(); fresh(); }

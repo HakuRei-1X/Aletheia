@@ -25,7 +25,12 @@ export type LyricAction =
 export interface Wave { peaks: number[]; pps: number }
 export type Handle = 'left' | 'body' | 'right';
 export interface Update { project: ProjectView; session_id: number; revision: number; can_undo: boolean; can_redo: boolean; status: string }
+export type TimelineAction = { kind: 'cut'; at: number } | { kind: 'duplicate' | 'raise' | 'lower' | 'mute' | 'detach' | 'join' };
+export const copyClip = (index: number, sessionId: number) => invoke<void>('copy_clip', { index, sessionId });
 export type Edit =
+  | { op: 'timeline'; item: ItemId; action: TimelineAction }
+  | { op: 'paste'; at: number }
+  | { op: 'closegap'; at: number; include_layers: boolean }
   | { op: 'times'; item: ItemId; start: number; end: number; track_delta?: number }
   | { op: 'split'; at: number; snap_beats: boolean; beat_track?: number }
   | { op: 'delete'; item: ItemId }
@@ -55,6 +60,7 @@ export interface Mixer {
 export interface ProjectView {
   name: string; path: string; duration: number; full_duration: number; fps: number; width: number; height: number;
   media: MediaItem[]; clips: Item[]; lyrics: LyricItem[]; audio: Item[]; images: Item[]; effects: Item[]; beats: number[];
+  clip_order?: number[]; clip_mutes?: boolean[]; audio_mutes?: boolean[]; video_gaps?: [number, number][];
   text_looks?: string[];
   fast_spatial?: boolean;
   exact_picture_reason?: string | null;

@@ -7,6 +7,8 @@
     ['Space', 'Play or pause'], ['J / K / L', 'Step back, pause or play'],
     ['← / →', 'Seek by the configured step'], ['Shift+← / →', 'Seek one second'],
     [', / .', 'Previous or next frame'], ['Home / End', 'Go to start or export end'],
+    ['Ctrl+C / V', 'Copy clip / paste at playhead'], ['Ctrl+D', 'Duplicate clip, audio or bars'],
+    ['Double-click gap', 'Close video gap · Shift includes other layers'],
     ['A / B', 'Select or Blade'], ['S / Ctrl+B', 'Split at the playhead'],
     ['N', 'Toggle snapping'], ['Alt+drag', 'Bypass snapping'],
     ['Ctrl+wheel / + / −', 'Zoom timeline'], ['0', 'Fit timeline'], ['I', 'Show or hide Inspector'],

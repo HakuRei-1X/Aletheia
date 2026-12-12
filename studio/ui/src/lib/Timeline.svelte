@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { drag as dragTo, waveform, type Edit, type Handle, type Item, type ItemId, type ProjectView, type Wave } from './api';
+  import { inTauri, drag as dragTo, waveform, type Edit, type Handle, type Item, type ItemId, type ProjectView, type Wave } from './api';
   import { shortTime, timecode } from './time';
 
   let {
@@ -55,8 +55,10 @@
   const lanes = $derived.by<Lane[]>(() => {
     if (!project) return [];
     type Spec = [string, string, Item[], boolean, number, string, string];
+    const clips = project.clips;
+    const video = project.clip_order?.map(index => clips[index]) ?? clips;
     const spec: Spec[] = [
-      ['V1', 'Video', project.clips, true, Math.round(44 * videoHeight / 176), '#2b5f8f', '#eaf2fa'],
+      ['V1', 'Video', video, true, Math.round(44 * videoHeight / 176), '#2b5f8f', '#eaf2fa'],
       ...(project.effects.length ? [['FX', 'Effects', project.effects, false, 22, '#8a5a1e', '#fff1dc'] as Spec] : []),
       ...(project.images.length ? [['I1', 'Images', project.images, false, 26, '#5a4a86', '#efeaff'] as [string, string, Item[], boolean, number, string, string]] : []),
       ['T1', 'Lyrics', project.lyrics, false, 28, '#6e263d', '#fbe9ef'],
@@ -70,6 +72,16 @@
       top += height;
       return lane;
     });
+  });
+  const gaps = $derived.by(() => {
+    if (project?.video_gaps) return project.video_gaps;
+    const holes: [number, number][] = [];
+    let tail = 0;
+    for (const clip of [...(project?.clips ?? [])].sort((a, b) => a.start - b.start)) {
+      if (clip.start - tail > 0.02) holes.push([tail, clip.start]);
+      tail = Math.max(tail, clip.end);
+    }
+    return holes;
   });
   const laneHeight = $derived.by(() => {
     const last = lanes.at(-1);
@@ -173,8 +185,6 @@
     // Gaps between video clips: hatched, so empty space reads as empty.
     const video = lanes.find((l) => l.id === 'V1');
     if (video && project.clips.length) {
-      const spans = project.clips.map((c) => [c.start, c.end]).sort((a, b) => a[0] - b[0]);
-      let tail = 0;
       const hole = (a: number, b: number) => {
         const x0 = Math.max(0, x(a)), x1 = Math.min(width, x(b));
         if (x1 - x0 < 2) return;
@@ -185,7 +195,7 @@
         for (let hx = x0 - video.height; hx < x1; hx += 8) { g.beginPath(); g.moveTo(hx, video.top + video.height); g.lineTo(hx + video.height, video.top); g.stroke(); }
         g.restore();
       };
-      for (const [a, b] of spans) { if (a - tail > 0.02) hole(tail, a); tail = Math.max(tail, b); }
+      for (const [a, b] of gaps) hole(a, b);
     }
     const bottom = lanes.length ? lanes[lanes.length - 1].top + lanes[lanes.length - 1].height : RULER;
 
@@ -279,7 +289,9 @@
     if (py < RULER) return null;
     for (const lane of lanes) {
       if (py < lane.top || py >= lane.top + lane.height) continue;
-      for (const placed of lane.placed) {
+      // Hit the last painted item first, including stacked clips on one track.
+      for (let i = lane.placed.length - 1; i >= 0; i--) {
+        const placed = lane.placed[i];
         const b = box(lane, placed);
         if (py < b.top || py > b.top + b.h || px < b.x0 || px > b.x1) continue;
         const grip = Math.min(9, (b.x1 - b.x0) / 3);
@@ -296,9 +308,21 @@
   let gesture: Gesture | null = null;
   let seq = 0;
 
-  function local(event: PointerEvent | WheelEvent) {
+  function local(event: MouseEvent) {
     const rect = canvas!.getBoundingClientRect();
     return { px: (event.clientX - rect.left) * width / rect.width, py: (event.clientY - rect.top) * height / rect.height };
+  }
+
+  function inGap(px: number, py: number) {
+    const video = lanes[0];
+    const at = timeAt(px);
+    return inTauri && video && py >= video.top && py < video.top + video.height &&
+      gaps.some(([start, end]) => start <= at && at < end);
+  }
+
+  function closeGap(event: MouseEvent) {
+    const { px, py } = local(event);
+    if (inGap(px, py) && !hit(px, py)) onedit({ op: 'closegap', at: timeAt(px), include_layers: event.shiftKey });
   }
 
   function down(event: PointerEvent) {
@@ -306,8 +330,9 @@
     const { px, py } = local(event);
     canvas!.setPointerCapture(event.pointerId);
     const found = hit(px, py);
-    if (found && tool === 'blade' && found.item.id && (found.item.id.kind === 'clip')) {
-      onedit({ op: 'split', at: timeAt(px), snap_beats: false });
+    if (tool === 'blade' && found?.item.id && ['clip', 'audio', 'cinema'].includes(found.item.id.kind)) {
+      if (inTauri) onedit({ op: 'timeline', item: found.item.id, action: { kind: 'cut', at: timeAt(px) } });
+      else if (found.item.id.kind === 'clip') onedit({ op: 'split', at: timeAt(px), snap_beats: false });
       return;
     }
     if (found?.item.id) {
@@ -327,7 +352,9 @@
     const { px, py } = local(event);
     if (!gesture) {
       const found = hit(px, py);
-      hoverCursor = tool === 'blade' && found ? 'crosshair' : !found?.item.id ? 'default' : found.handle === 'body' ? 'grab' : 'ew-resize';
+      if (!found) hoverCursor = inGap(px, py) ? 'pointer' : 'default';
+      else hoverCursor = tool === 'blade' && found.item.id && ['clip', 'audio', 'cinema'].includes(found.item.id.kind)
+        ? 'crosshair' : !found.item.id ? 'default' : found.handle === 'body' ? 'grab' : 'ew-resize';
       return;
     }
     if (gesture.kind === 'scrub') { tipX = px; playhead = Math.min(duration, timeAt(px)); return; }
@@ -355,8 +382,7 @@
   function context(event: MouseEvent) {
     event.preventDefault();
     if (!project) return;
-    const rect = canvas!.getBoundingClientRect();
-    const px = event.clientX - rect.left, py = event.clientY - rect.top;
+    const { px, py } = local(event);
     const found = hit(px, py);
     if (found?.item.id) selected = found.item.id;
     oncontext?.({ x: event.clientX, y: event.clientY, at: timeAt(px), item: found?.item.id ?? null });
@@ -421,6 +447,8 @@
       onpointerup={up}
       onpointercancel={up}
       onwheel={wheel}
+      ondblclick={closeGap}
+      title={hoverCursor === 'pointer' ? 'Double-click to close this gap. Hold Shift to move other layers too.' : undefined}
       oncontextmenu={context}
     ></canvas>
     {#if scrubbing && project}<div class="tip mono" style:left="{Math.min(Math.max(tipX, 48), Math.max(48, width - 48))}px">{timecode(playhead, project.fps)}</div>{/if}
