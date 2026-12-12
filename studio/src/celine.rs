@@ -100,6 +100,7 @@ pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[
         if let Some(concern) = safety::screen_request(request) { return Ok(plain(concern.message())); }
         return ask_model(app, request, history, project, playhead, job, selected_clip, selected_audio);
     }
+    if let Some(question)=assistant::clarify_target(request) {return Ok(plain(question));}
     if let Some(answer) = swarm::answer_clip_question(request, project, playhead, selected_clip) {
         return Ok(plain(answer));
     }
@@ -137,7 +138,14 @@ pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[
 /// Things Céline does by pressing the app's own buttons: (the action's name in
 /// the action search, what she says).
 fn ui_command(t: &str) -> Option<(&'static str, &'static str)> {
-    let any = |keys: &[&str]| keys.iter().any(|k| t.contains(k));
+    // Only direct requests can press a button. A mention inside a question,
+    // negation or longer edit must never trigger a project action.
+    let mut command=t.trim_matches(|c:char| c.is_whitespace() || matches!(c,'.'|'!'|'?'));
+    for prefix in ["céline, ","celine, ","please ","can you ","could you ","would you ","can u ","please "] {
+        if let Some(rest)=command.strip_prefix(prefix){ command=rest.trim_start(); }
+    }
+    for suffix in [" please"," for me"," now"] {command=command.trim_end_matches(suffix);}
+    let any = |keys: &[&str]| keys.contains(&command);
     let table: [(&[&str], &str, &str); 14] = [
         (&["fullscreen", "full screen", "full-screen"], "Fullscreen", "Toggling fullscreen."),
         (&["focus viewer", "focus mode", "focus the viewer", "distraction free"], "Focus viewer", "Focusing the viewer."),
@@ -154,8 +162,6 @@ fn ui_command(t: &str) -> Option<(&'static str, &'static str)> {
         (&["go to the end", "go to end", "jump to the end"], "Go to end", "Jumping to the end."),
         (&["open the inspector", "show the inspector"], "Inspector", "Showing the inspector."),
     ];
-    // Keep it to short commands so "save the lyrics as…" or a long edit request isn't hijacked.
-    if t.split_whitespace().count() > 9 { return None; }
     table.iter().find(|(keys, _, _)| any(keys)).map(|(_, name, reply)| (*name, *reply))
 }
 
@@ -238,11 +244,12 @@ fn step_done(app: &AppHandle, text: &str) { step(app, &format!("Done: {text}"));
 
 fn ask_model(app: &AppHandle, request: &str, history: &[String], project: &Project, playhead: f64, job:&crate::speech::Job, selected_clip:Option<usize>, selected:Option<usize>)
     -> Result<Turn, String> {
+    if let Some(question)=assistant::clarify_target(request) {return Ok(plain(question));}
     let prefs = assistant::ai_prefs();
     let backend = prefs.backend();
     let dir = assistant::find_runtime(&prefs.ai_assistant_dir);
     if backend.kind != 2 && dir.is_none() {
-        return Err(format!("{SETUP}I couldn't find my local model yet. Open my settings and pick the folder that holds llama-completion.exe and model.gguf, or point me at an AI server."));
+        return Err(format!("{SETUP}I need a model to interpret that. You can still ask for direct edits like “split at 2s” or “make captions bold”. Choose Set up Céline and select the folder with llama-completion.exe and model.gguf, or connect an AI server."));
     }
     assistant::set_backend(backend.clone());
     step(app, &match backend.kind { 2 => "Asking your AI server", 1 => "Asking your model", _ => "Asking my local model" }.to_string());
@@ -266,4 +273,21 @@ fn ask_model(app: &AppHandle, request: &str, history: &[String], project: &Proje
     })?;
     step(app, "Checking the drafts against your project");
     Ok(Turn { drafts:answer.1, ..plain(format!("{origin} · {}",answer.0)) })
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+    #[test]
+    fn direct_commands_require_an_affirmative_request(){
+        for request in ["don't start over","do not save project","what does save as mean?",
+            "i didn't ask for fullscreen","never open settings","why did you detect beats?"]{
+            assert!(ui_command(request).is_none(),"{request}");
+        }
+        for (request,action) in [("can you please save my project?","Save project"),
+            ("open the inspector","Inspector"),("detect beats please","Detect beats"),
+            ("go to the end","Go to end"),("start over","New project")]{
+            assert_eq!(ui_command(request).map(|v|v.0),Some(action));
+        }
+    }
 }
