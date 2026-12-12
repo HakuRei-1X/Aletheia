@@ -132,6 +132,28 @@ impl Default for VideoEffects {
 }
 
 impl VideoEffects {
+    pub fn temperature_tint_gains(&self) -> Option<[f64; 3]> {
+        let (t, n) = (self.temperature / 100.0, self.tint / 100.0);
+        (t != 0.0 || n != 0.0).then_some([1.0 + 0.25 * t + 0.15 * n, 1.0 - 0.2 * n, 1.0 - 0.25 * t + 0.15 * n])
+    }
+
+    pub fn luminance_gamma(&self) -> Option<f64> {
+        ((self.gamma - 100.0).abs() > 0.4).then(|| (self.gamma / 100.0).clamp(0.4, 2.5))
+    }
+
+    pub fn posterize_levels(&self) -> Option<u32> {
+        let levels = self.posterize.clamp(0.0, 16.0) as u32;
+        (levels >= 2).then_some(levels)
+    }
+
+    pub fn duotone_colors(&self) -> Option<[[u8; 3]; 2]> {
+        self.duotone.then(|| {
+            let [r, g, b, _] = crate::color::from_hex(&self.shadows).unwrap_or([0, 0, 0, 255]);
+            let [wr, wg, wb, _] = crate::color::from_hex(&self.highlights).unwrap_or([255; 4]);
+            [[r, g, b], [wr, wg, wb]]
+        })
+    }
+
     /// Applies a named look over a clean grade. Frame and stylize settings stay.
     pub fn apply_look(&mut self, name: &str) {
         let clean = Self::default();
@@ -224,10 +246,8 @@ impl VideoEffects {
         }
         if self.vibrance > 0.0 { filters.push(format!("vibrance=intensity={:.3}", self.vibrance / 50.0)); }
         let mut rgb = Vec::new();
-        let t = self.temperature / 100.0;
-        let n = self.tint / 100.0;
-        if t != 0.0 || n != 0.0 {
-            rgb.push(format!("colorchannelmixer=rr={:.4}:gg={:.4}:bb={:.4}", 1.0+0.25*t+0.15*n, 1.0-0.2*n, 1.0-0.25*t+0.15*n));
+        if let Some([r, g, b]) = self.temperature_tint_gains() {
+            rgb.push(format!("colorchannelmixer=rr={r:.4}:gg={g:.4}:bb={b:.4}"));
         }
         let sepia = (self.sepia / 100.0).clamp(0.0, 1.0);
         if sepia > 0.005 {
@@ -254,7 +274,7 @@ impl VideoEffects {
             let similarity = (self.isolate_range / 100.0 * 0.7).clamp(0.01, 1.0);
             filters.push(format!("format=rgb24,colorhold=color=0x{r:02x}{g:02x}{b:02x}:similarity={similarity:.3}:blend=0.1,format=yuv420p"));
         }
-        if (self.gamma-100.0).abs() > 0.4 { filters.push(format!("eq=gamma={:.3}", (self.gamma/100.0).clamp(0.4,2.5))); }
+        if let Some(gamma) = self.luminance_gamma() { filters.push(format!("eq=gamma={gamma:.3}")); }
         if self.hue.abs() > 0.5 { filters.push(format!("hue=h={:.2}", self.hue.clamp(-180.0,180.0))); }
         if self.grayscale > 0.5 { filters.push(format!("hue=s={:.3}", 1.0-(self.grayscale/100.0).clamp(0.0,1.0))); }
         if self.flip_horizontally { filters.push("hflip".into()); }
@@ -268,14 +288,11 @@ impl VideoEffects {
             if self.fill_corners { zoom *= angle.cos() + angle.abs().sin() * (w/h).max(h/w); }
         }
         if zoom > 1.003 { filters.push(format!("scale={}:{}:flags=bicubic,crop={width}:{height}", even(w*zoom), even(h*zoom))); }
-        let levels = self.posterize.clamp(0.0,16.0) as u32;
-        if levels >= 2 {
+        if let Some(levels) = self.posterize_levels() {
             let lut = format!("floor(val*{levels}/256)*255/{}", levels-1);
             filters.push(format!("format=gbrp,lutrgb=r='{lut}':g='{lut}':b='{lut}',format=yuv420p"));
         }
-        if self.duotone {
-            let dark = crate::color::from_hex(&self.shadows).unwrap_or([0, 0, 0, 255]);
-            let light = crate::color::from_hex(&self.highlights).unwrap_or([255; 4]);
+        if let Some([dark, light]) = self.duotone_colors() {
             let curves: Vec<_> = ["r","g","b"].iter().enumerate().map(|(i, ch)|
                 format!("{ch}='0/{:.3} 1/{:.3}'", dark[i] as f64/255.0, light[i] as f64/255.0)).collect();
             filters.push(format!("format=gbrp,hue=s=0,format=gbrp,curves={},format=yuv420p", curves.join(":")));
