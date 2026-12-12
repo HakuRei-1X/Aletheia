@@ -48,9 +48,14 @@ pub struct Source {
     offset: f64,
     silent: bool,
     prepared: bool,
+    mix: Option<PathBuf>,
 }
 
-fn direct(p: &Project) -> Option<Source> {
+pub(crate) fn needs_mix(p: &Project) -> bool {
+    p.song.is_some() || !p.audio_tracks.is_empty() || p.ducking.enabled
+}
+
+pub(crate) fn direct(p: &Project) -> Option<Source> {
     let [c] = p.clips.as_slice() else { return None };
     let ext = c.path.extension()?.to_str()?.to_ascii_lowercase();
     // Check the whole timeline, including layers that begin after the playhead.
@@ -64,24 +69,23 @@ fn direct(p: &Project) -> Option<Source> {
         || c.fade_out != 0.0
         || p.motion_blur
         || !p.slows.is_empty()
-        || p.song.is_some()
-        || !p.audio_tracks.is_empty()
+
         || p.show_lyrics && !p.lyrics.is_empty()
         || p.show_images && !p.images.is_empty()
         || p.show_adjustments && !p.adjustments.is_empty()
-        || p.ducking.enabled
+
         || p.cinema_layers().any(|b| b.range(p.duration()).is_some())
         || !p
             .video_effects
             .filters(p.export_width, p.export_height)
             .is_empty()
-        || (p.duration() - c.duration()).abs() > 0.0001
+        || p.duration() > c.duration() + 0.0001
         || c.width == 0
         || c.height == 0
         || !c.fps.is_finite()
         || c.fps <= 0.0
-        || c.fps > 120.01
-        || c.fps > p.fps + 0.01
+        // Source cadence is independent of the Deliver preset.
+        || c.fps > 1000.0
         || (c.width as f64 / c.height as f64 - p.export_width as f64 / p.export_height as f64).abs()
             > 0.001
     {
@@ -92,6 +96,7 @@ fn direct(p: &Project) -> Option<Source> {
         offset: c.source_start,
         silent: !p.source_audio_enabled() || c.muted || !c.has_audio,
         prepared: false,
+        mix: None,
     })
 }
 
@@ -152,9 +157,16 @@ pub fn exact_source(app: State<'_, App>, session_id: u64, revision: u64) -> Opti
             offset: 0.0,
             silent: false,
             prepared: true,
+            mix: None,
         });
     }
-    let source = direct(app.frames.viewer_project()?.as_ref())?;
+    let p = app.frames.viewer_project()?;
+    let mut source = direct(&p)?;
+    if needs_mix(&p) {
+        // Only substitute the picture. Keep the engine-rendered project mix.
+        source.mix = Some(app.player.ready_mix()?);
+        source.silent = true;
+    }
     app.frames.begin_movie();
     Some(source)
 }
@@ -273,13 +285,18 @@ mod tests {
         p.mute_video = true;
         assert!(direct(&p).unwrap().silent);
         p.fps = 60.0;
+        p.clips[0].fps = 141.45;
+        assert!(direct(&p).is_some());
+        assert!(!needs_mix(&p));
+        p.song = Some("music.mp3".into());
+        assert!(needs_mix(&p));
+        p.clips[0].fps = f64::NAN;
         assert!(direct(&p).is_none());
-        let edits: [fn(&mut Project); 8] = [
+        let edits: [fn(&mut Project); 7] = [
             |p: &mut Project| p.motion_blur = true,
             |p| p.clips[0].speed = 0.5,
             |p| p.export_height = 1920,
             |p| p.clips[0].fade_out = 0.1,
-            |p| p.song = Some("music.mp3".into()),
             |p| p.video_effects.contrast = 130.0,
             |p| p.clips.push(p.clips[0].clone()),
             |p| p.lyrics = serde_json::from_str(r#"[{"text":"later","start":5,"end":6}]"#).unwrap(),

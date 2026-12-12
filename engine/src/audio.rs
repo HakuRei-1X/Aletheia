@@ -126,6 +126,9 @@ impl AudioPreview {
     }
 
     pub fn has_sound(&self) -> bool { self.has_sound }
+    pub fn prepared_wave(&self) -> Option<PathBuf> {
+        self.ready.clone().filter(|p|p.is_file())
+    }
     pub fn ready(&self) -> bool { !self.has_sound || self.ready.is_some() || self.failed }
     pub fn preparing(&self) -> bool { self.preparing }
     pub fn volume(&self) -> f32 { self.volume }

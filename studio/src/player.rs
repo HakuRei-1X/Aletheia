@@ -27,6 +27,7 @@ pub fn fit_preview(width:u32,height:u32)->(u32,u32) {
 
 enum AudioCmd {
     Refresh(Project),
+    Wave(Sender<Option<std::path::PathBuf>>),
     Play { at: f64, stop: Arc<AtomicBool>, reply: Sender<Option<bool>> },
     Mute(bool),
     Volume(f32),
@@ -46,6 +47,10 @@ impl Audio {
             let mut audio = AudioPreview::new();
             loop {
                 match rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok(AudioCmd::Wave(reply)) => {
+                        if let Some(error) = audio.poll() { let _ = app.emit("notice", error); }
+                        let _ = reply.send(audio.prepared_wave());
+                    }
                     Ok(AudioCmd::Refresh(project)) => audio.refresh_with(&project, || {}),
                     Ok(AudioCmd::Play { at, stop, reply }) => {
                         if stop.load(Ordering::SeqCst) { continue; }
@@ -132,7 +137,19 @@ impl Player {
 
     /// Call after every project change so the sound is ready by the time Play is pressed.
     pub fn set_project(&self, project: &Project) {
-        let _ = self.audio.0.send(AudioCmd::Refresh(project.clone()));
+        // A clean movie includes its own soundtrack. Avoid rendering the
+        // entire recording to a WAV unless the decoder actually falls back.
+        if crate::exact::needs_mix(project) || crate::exact::direct(project).is_none() {
+            let _ = self.audio.0.send(AudioCmd::Refresh(project.clone()));
+        } else {
+            let _ = self.audio.0.send(AudioCmd::Refresh(Project::default()));
+        }
+    }
+
+    pub fn ready_mix(&self)->Option<std::path::PathBuf>{
+        let (tx,rx)=mpsc::channel();
+        self.audio.0.send(AudioCmd::Wave(tx)).ok()?;
+        rx.recv_timeout(Duration::from_millis(40)).ok().flatten()
     }
 
     /// Changes output volume without stopping the audio device's playback clock.
@@ -150,6 +167,7 @@ impl Player {
         let mut slot = self.run.lock().unwrap();
         if let Some(run) = slot.take() { self.stop(run); }
         let at = if at >= duration - 0.05 { 0.0 } else { at.max(0.0) };
+        let _ = self.audio.0.send(AudioCmd::Refresh(project.clone()));
         self.set_muted(muted);
         self.set_volume(volume);
         let stop = Arc::new(AtomicBool::new(false));

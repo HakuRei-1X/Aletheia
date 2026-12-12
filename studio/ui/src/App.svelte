@@ -5,7 +5,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
   import { mediaUrl } from './lib/api';
-  type ExactSource = { path:string; offset:number; silent:boolean; prepared:boolean };
+  type ExactSource = { path:string; offset:number; silent:boolean; mix:string|null; prepared:boolean };
   import PreviewSettings from './lib/PreviewSettings.svelte';
   import Splash from './lib/Splash.svelte';
   import Library from './lib/Library.svelte';
@@ -108,6 +108,7 @@
       void stop(true);
     }
   });
+  let soundtrack: HTMLAudioElement | null = null;
   let movie = $state.raw<HTMLVideoElement | null>(null);
   let activeSource = $state.raw<ExactSource | null>(null);
   let generation = 0;
@@ -162,6 +163,13 @@
 
   function releaseMovie() {
     cancelAnimationFrame(clockFrame);
+    if (soundtrack) {
+      soundtrack.onerror = null;
+      soundtrack.pause();
+      soundtrack.removeAttribute('src');
+      soundtrack.load();
+      soundtrack = null;
+    }
     if (movie) {
       movie.onerror = movie.onended = null;
       movie.pause();
@@ -203,6 +211,7 @@
       if (!valid()) return;
       if (!source) { await useLiveRenderer(); return; }
       const url = await mediaUrl(source.path);
+      const mixUrl = source.mix ? await mediaUrl(source.mix) : null;
       if (!valid()) return;
       const video = document.createElement('video');
       video.playsInline = true;
@@ -218,9 +227,19 @@
       movie = video;
       await tick();
       if (!valid()) return;
+      const mix = mixUrl ? new window.Audio() : null;
+      if (mix && mixUrl) {
+        soundtrack = mix;
+        mix.volume = previewVolume;
+        mix.muted = previewMuted;
+        mix.onerror = fallback;
+        mix.src = mixUrl;
+        mix.currentTime = playhead;
+      }
       video.src = url;
       video.currentTime = source.offset + playhead;
       await video.play();
+      if (mix && valid()) { mix.currentTime = Math.max(0,video.currentTime-source.offset); await mix.play(); }
       if (!valid()) return;
       // The compositor owns video cadence. Updating every editor panel at
       // monitor refresh speed would contend with its decoder and timeline.
@@ -229,6 +248,7 @@
         if (!valid()) return;
         const at = Math.max(0,video.currentTime-source.offset);
         if (at >= duration) { playhead = duration; void stop(true); return; }
+        if (mix && !mix.seeking && !mix.ended && Math.abs(mix.currentTime-at) > 0.075) mix.currentTime=at;
         if (now-last >= 1000/60) { playhead = at; last=now; }
         clockFrame = requestAnimationFrame(updateClock);
       };
@@ -271,12 +291,14 @@
 
   function mutePreview(muted: boolean) {
     previewMuted = muted;
+    if (soundtrack) soundtrack.muted = muted;
     if (movie) movie.muted = muted || !!activeSource?.silent;
     if (backendRun !== null || backendStart) void setPreviewMuted(muted).catch((failure) => say(String(failure)));
   }
 
   function changePreviewVolume(volume: number) {
     previewVolume = volume;
+    if (soundtrack) soundtrack.volume = volume;
     if (movie) movie.volume = volume;
     if (backendRun !== null || backendStart) void setPreviewVolume(volume).catch((failure) => say(String(failure)));
   }
@@ -1066,7 +1088,7 @@
     <button class="ib" aria-label="Redo" title="Redo (Ctrl+Y)" onclick={() => change({ op: 'redo' })} disabled={!current?.can_redo}>↷</button>
     <span class="status" data-tauri-drag-region>{current?.status ?? ''}</span>
     <div class="title" data-tauri-drag-region>{project?.name ?? 'Sl-Envy Studio'}</div>
-    <span class="badge" title="Sl-Envy Studio">Studio 0.9.44</span>
+    <span class="badge" title="Sl-Envy Studio">Studio 0.9.45</span>
     <button class="ib" title="Search actions (Ctrl+K)" onclick={() => (searching = true)}>Search</button>
     <button class="ib" class:on={side === 'inspector'} aria-pressed={side === 'inspector'} title="Inspector (I)" onclick={() => showSide('inspector')}>Inspector</button>
     <button class="celine-toggle" class:on={side === 'celine'} onclick={() => showSide('celine')} aria-pressed={side === 'celine'}>

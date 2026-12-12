@@ -6,7 +6,16 @@ import assert from 'node:assert/strict';
 
 export async function measurePlayback({evaluate,wait},mode) {
   await wait("document.querySelector('.monitor img.live')?.naturalWidth > 0",300);
-  if(mode==='warm'){
+  const gameplay=mode==='gameplay'||mode==='game-mix';
+  if(gameplay || mode==='old-game') {
+    await evaluate(`(()=>{
+      const AudioImpl=window.Audio;
+      window.Audio=class extends AudioImpl { constructor(...args){super(...args);window.testMix=this;this.addEventListener("play",()=>{this.muted=true})} };
+      document.addEventListener('play',ev=>{if(ev.target instanceof HTMLMediaElement)ev.target.muted=true},true);
+      window.__testGameplay=true;
+    })()`);
+  }
+  if(mode==='warm'||mode==='game-mix'){
     // Separate ongoing playback from work on the first app launch.
     await evaluate("new Promise(resolve=>setTimeout(()=>resolve(true),2000))");
   }
@@ -45,8 +54,10 @@ export async function measurePlayback({evaluate,wait},mode) {
     const atStart=quality(), time=performance.now(), pos=video?.currentTime;
     const drops=[];
     draws=0;
-    for(let i=1;i<=7;i++){
+    const drift=[];
+    for(let i=1;i<=(window.__testGameplay?30:7);i++){
       await sleep(Math.max(0,time+500*i-performance.now()));
+      if(video && window.testMix)drift.push(Math.abs(video.currentTime-window.testMix.currentTime));
       if(video)drops.push(quality().droppedVideoFrames-atStart.droppedVideoFrames);
     }
     const dt=(performance.now()-time)/1000, end=quality();
@@ -56,6 +67,7 @@ export async function measurePlayback({evaluate,wait},mode) {
       videoSeconds:video?.currentTime-pos, total:end?.totalVideoFrames-atStart?.totalVideoFrames,
       dropped:end?.droppedVideoFrames-atStart?.droppedVideoFrames, drops, presented};
     if(video) result.url=video.currentSrc;
+    if(drift.length) result.maxAudioSkew=Math.max(...drift);
     proto.drawImage=old;
     if(q('.play.live'))q('.play').click();
     return result;
@@ -100,7 +112,27 @@ export async function measurePlayback({evaluate,wait},mode) {
   }
   console.log(JSON.stringify(sample));
   await wait("!!document.querySelector('.play:not(.live)') && !document.querySelector('.monitor video')");
-  if(mode!=='baseline' && mode!=='live') {
+  if(gameplay){
+    assert.equal(sample.width,1920);
+    assert.equal(sample.height,1080);
+    assert.ok(sample.videoSeconds>14.5 && sample.videoSeconds<15.5);
+    if(mode==='game-mix') {
+      assert.ok(sample.maxAudioSkew < .12);
+      assert.ok(await evaluate('window.testMix.paused'));
+    }
+    for(let attempt=0;attempt<3;attempt++){
+    const resumeAt=await evaluate("document.querySelector('.monitor .tc').value");
+    await evaluate("document.querySelector('.play').click()");
+    await new Promise(r=>setTimeout(r,1100));
+    console.log(await evaluate("({tc:document.querySelector('.monitor .tc').value,video:document.querySelector('.monitor video')?.currentTime,mix:window.testMix?.currentTime,play:document.querySelector('.play').ariaLabel,notice:document.querySelector('.notice')?.innerText})"));
+    await wait(`document.querySelector('.monitor video')?.currentTime>${sample.videoSeconds+.1}`,150);
+    await evaluate("document.querySelector('.play').click()");
+    await wait("!document.querySelector('.monitor video')");
+    assert.notEqual(await evaluate("document.querySelector('.monitor .tc').value"),resumeAt);
+    }
+  } else if(mode==='old-game'){
+    assert.ok(sample.seconds>=14.9 && sample.submissions>0);
+  } else if(mode!=='baseline' && mode!=='live') {
     assert.equal(sample.width,2560);
     assert.equal(sample.height,1440);
     assert.ok(sample.videoSeconds>3 && sample.videoSeconds<4);
