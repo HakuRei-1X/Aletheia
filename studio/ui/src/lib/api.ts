@@ -172,6 +172,9 @@ let demoDraftId = 0;
 /** One chat turn with Céline; `history` holds "You · …" / "Envy · …" lines. */
 export async function askCeline(request: string, history: string[], playhead: number, selectedClip: number | null = null, selectedAudio: number | null = null): Promise<CelineAnswer> {
   if (!inTauri) {
+    if (/lyrics? from (my |the )?(music|audio|song|track)/i.test(request)) {
+      return { reply: 'Open the project in Studio on your desktop to transcribe the recording with Whisper.', drafts: [] };
+    }
     demoSteps.forEach((text, i) => setTimeout(() => celineListeners.forEach((f) => f(text)), 300 + i * 500));
     await new Promise((r) => setTimeout(r, 1800));
     if (/caption|lyric|bold|bigger/i.test(request)) return { reply: 'Here are two looks for the captions.', drafts: [
@@ -246,6 +249,7 @@ export interface ExportOptions {
   hardware: boolean;
 }
 export interface ExportJob {
+  encoder?: string | null;
   id: number;
   path: string;
   status: 'queued' | 'running' | 'cancelling' | 'done' | 'failed' | 'cancelled';

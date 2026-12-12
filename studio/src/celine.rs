@@ -162,13 +162,30 @@ fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seco
         }
     }
     let changed = serde_json::to_vec(&run.draft).ok() != serde_json::to_vec(project).ok();
+    let music = matches!(steps.as_slice(), [swarm::Step::MusicLyrics]);
     let reply = match (&failure, changed) {
+        (None, true) if music => {
+            let source = match selected_audio {
+                Some(index) => format!("audio track {}", index + 1),
+                None if project.song.is_some() => "the main song".to_owned(),
+                None => "the audio track".to_owned(),
+            };
+            let count = run.draft.lyrics.len();
+            lines = run.draft.lyrics.iter().take(5)
+                .map(|cue| format!("{:.2}–{:.2}s · {}", cue.start, cue.end, cue.text))
+                .collect();
+            if count > 5 { lines.push(format!("{} more lines", count - 5)); }
+            let keep = if project.lyrics.is_empty() { "Keep adds them to Lyrics." }
+                else { "Keep replaces your current lyrics. You can undo it." };
+            format!("Whisper heard {count} timed {} on {source}. Check the words and timing in Preview. {keep}",
+                if count == 1 { "line" } else { "lines" })
+        }
         (None, true) => format!("Done. Here's a draft with {} change{}. Preview it, then Keep or ignore it.", lines.len(), if lines.len() == 1 { "" } else { "s" }),
         (None, false) => format!("I checked, and nothing needed changing: {}.", lines.last().cloned().unwrap_or_else(|| summary.into())),
         (Some(why), true) => format!("I got part of the way, then stopped: {why}. Here's what I did manage."),
         (Some(why), false) => format!("I couldn't do that: {why}."),
     };
-    let drafts = if changed { vec![assistant::Drafted { title: capitalise(summary), lines, project: run.draft }] } else { Vec::new() };
+    let drafts = if changed { vec![assistant::Drafted { title: if music { "Whisper · recorded lyrics".into() } else { capitalise(summary) }, lines, project: run.draft }] } else { Vec::new() };
     Ok(Turn { drafts, review: run.review, ..plain(reply) })
 }
 
