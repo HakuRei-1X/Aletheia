@@ -39,6 +39,13 @@ impl Default for LyricsTool {
 }
 
 impl LyricsTool {
+    #[cfg(test)]
+    pub(crate) fn set_test_runtime(&mut self, dir: &std::path::Path) {
+        self.cli = dir.join("whisper-cli.exe");
+        self.model = dir.join("ggml-tiny-q5_1.bin");
+        self.language = "en".into();
+    }
+
     pub(super) fn configure(&mut self, options:&SpeechOptions)->Result<(),String> {
         options.validate()?;
         if let Some(id)=&options.model {
@@ -58,18 +65,13 @@ impl LyricsTool {
     }
 
     pub(super) fn is_generating(&self)->bool {self.pending.is_some()}
-    pub(crate) fn status_text(&self) -> &str { &self.status }
-    /// Line-length transcript of the timeline for Céline, without changing the
-    /// user's caption-length setting.
-    pub(crate) fn start_transcript(&mut self, ctx: &egui::Context, project: &Project, generation: u64) -> Result<(), String> {
-        if self.pending.is_some() { return Err("A transcription is already running.".into()); }
-        let mode = std::mem::replace(&mut self.mode, Mode::Line);
-        self.start(ctx, AudioSource::Timeline(project.clone()), generation);
-        self.mode = mode;
-        if self.pending.is_some() { Ok(()) } else { Err(if self.status.is_empty() { "Transcription could not start.".into() } else { self.status.clone() }) }
-    }
-    pub(crate) fn take_ready(&mut self, generation: u64) -> Option<Vec<Lyric>> {
-        if self.ready.as_ref().is_some_and(|(id, _)| *id == generation) { self.ready.take().map(|(_, lines)| lines) } else { None }
+    /// Snapshot settings for a background Céline turn. Do not consume or
+    /// replace the manual Lyrics panel's pending transcription.
+    pub(crate) fn celine_tools(&self, selected: Option<usize>, cancel: Receiver<()>) -> ClassicTools {
+        ClassicTools {
+            cli: self.cli.clone(), model: self.model.clone(), language: self.language.clone(),
+            lead: self.lead, align: self.align, selected, cancel,
+        }
     }
 
     fn start(&mut self, ctx: &egui::Context, source: AudioSource, generation: u64) {
@@ -362,5 +364,37 @@ mod tests {
         let text = cues.iter().map(|c| c.text.to_lowercase()).collect::<Vec<_>>().join(" ");
         assert_eq!(text.matches("country").count(), 2, "{text}");
         assert!(cues.iter().all(|cue| cue.start >= 24.0 && cue.end <= 24.0 + duration));
+    }
+}
+
+pub(crate) struct ClassicTools {
+    cli: PathBuf,
+    model: PathBuf,
+    language: String,
+    lead: f64,
+    align: bool,
+    selected: Option<usize>,
+    cancel: Receiver<()>,
+}
+
+impl ClassicTools {
+    fn listen(&self, source: AudioSource) -> Result<Vec<Lyric>, String> {
+        if !self.model.is_file() { return Err("Choose an installed Whisper model in Lyrics first.".into()); }
+        recognize(source, &self.cli, &self.model, &self.language, Mode::Line, self.lead, self.align, &self.cancel)
+    }
+}
+
+impl sl_envy_engine::swarm::Tools for ClassicTools {
+    fn dialogue(&mut self, project: &Project) -> Result<Vec<Lyric>, String> {
+        self.listen(AudioSource::Timeline(project.clone()))
+    }
+
+    fn music(&mut self, project: &Project) -> Result<Vec<Lyric>, String> {
+        self.listen(music_input(project, self.selected)?)
+    }
+
+    fn beats(&mut self, project: &Project) -> Result<Vec<f64>, String> {
+        let source = sl_envy_engine::beats::Source::active(project, None).ok_or("Add music first.")?;
+        sl_envy_engine::beats::detect(source.path)
     }
 }
