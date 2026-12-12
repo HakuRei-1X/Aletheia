@@ -195,7 +195,7 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | Fast gamma, posterize, duotone, pixelate, neon edges, grain, RGB split and text effects | Partial | Fast renders luma gamma, standalone posterize and duotone. The development build also handles pixelation and RGB split, separately or together. Exact handles neon edges, grain, text effects and combinations where filter order differs. See the Windows checks below. |
 | Smooth scrubbing and native decoding | Done | Studio shares Classic's Media Foundation source decoder for eligible Windows scrub drafts. Composited frames and settled previews use the shared render graph. Windows tested pointer scrubbing, portrait letterboxing and independent caches. Warm draft latency was 14 ms versus 1,060 ms for the same stills through Exact on the 720p test clip. |
 | One-file Windows release and install | Done | The x64 MSVC app launches without a loader DLL. The single-file Tauri NSIS installer passed a temporary per-user install and uninstall on Windows. |
-| Every page and shortcut on Windows | Partial | Windows tests navigated all six pages and verified split, undo/redo, save, fullscreen and timeline tool shortcuts. Native file-dialog and remaining shortcut checks are outstanding. |
+| Every page and shortcut on Windows | Partial | Windows tests navigated all six pages and verified split, undo/redo, save, fullscreen and timeline tool shortcuts. Windows Save As, Save export and saving after undo passed. Remaining shortcuts and other native dialogs still need coverage. |
 | Undo/redo, timing, stutter and memory | Partial | Windows verified caption position undo/redo, typed timecode and keyboard seeking. A 144-seek cache test passed with 81 KiB retained in the WebView JS heap after collection. Long playback and process-wide memory checks remain. |
 | LRCLIB, Whisper and Céline with real data | Done | Live LRCLIB, local Whisper and the installed Céline model were exercised in Studio on Windows. |
 
@@ -212,9 +212,11 @@ the 0-255 scale were 4.72 for pixel size 29, 3.97 for RGB split 24 and 5.18
 for both. Peak differences reached 122. Check edge alignment, chroma sampling
 and other source resolutions before claiming a match.
 
-The QA process entered a fresh MP4 destination in Save export. The dialog
-remained open after automation invoked Save. Interactive confirmation and
-verification of the resulting file are still outstanding.
+Windows QA selected the Save button by class and name within the test
+process because multiple controls share automation ID 1. Queued exports
+produced H.264 with AAC at 48 fps via NVIDIA at 1280 x 720 and CPU fallback
+at 128 x 128, confirmed by ffprobe. Ctrl+Shift+S created a separate two-clip
+project. Undo and Ctrl+S updated that copy and left the original unchanged.
 
 Work order: Audio, Deliver, Look, Lyrics, Preferences, Céline, Fast effects,
 scrubbing/native decoding, installer, then full regression and release checks.
