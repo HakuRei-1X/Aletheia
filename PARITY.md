@@ -80,8 +80,8 @@ Classic inventory: [Audio inspector and timeline](src/main.rs),
 | Mute video sound or detach to an audio track | Partial | Video Inspector can mute a clip. Detach is absent. |
 | Music ducking enable, level, ramp and caption-derived ranges | Done | Audio applies the shared ducking model. Fast preview handles both ramps and Exact shares the export mix. |
 | Mix gameplay under music and stop at the last audio/video item | Done | The mixer exposes both switches. Export end is marked independently from the editable tail. |
-| Detect beats from music on the Audio page | Partial | Audio and Tools run the detector on the active music source. Classic's selected-track beat source remains outstanding. |
-| Generate lyrics from the selected audio track | Partial | Lyrics can transcribe any selected track. The direct Audio-to-Lyrics shortcut is outstanding. |
+| Detect beats from music on the Audio page | Done | Audio and Tools use the selected track or default music. Windows detected 14 beats on a separate percussion track. Tests cover trim, speed and split snapping. |
+| Generate lyrics from the selected audio track | Done | Generate lyrics on Audio starts Whisper for that track and opens Lyrics for review. Windows verified speech recognition, apply and undo with a different main song. |
 
 ## Lyrics and look
 
