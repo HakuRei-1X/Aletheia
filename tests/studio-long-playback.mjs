@@ -53,6 +53,19 @@ export async function checkLongPlayback({ evaluate, wait, cdp, studioPid }) {
   await evaluate("document.querySelector('button[aria-label=Play]').click()");
   await wait("window.exactStats.seconds > 5 && document.querySelector('.monitor img.live')?.src.includes('/stream?t=')", 250);
   await cdp('HeapProfiler.collectGarbage');
+  // Verify the visible surface itself. Backend timestamps can advance
+  // even if a decoded image is stuck on an old frame.
+  const readSurface = () => evaluate(`(() => {
+    const surface=document.querySelector('.monitor canvas.playback');
+    if(!surface?.clientWidth || !surface.clientHeight || document.querySelector('.monitor img.live')?.clientWidth) return null;
+    const sample=document.createElement('canvas');
+    sample.width=32;
+    sample.height=18;
+    sample.getContext('2d').drawImage(surface,0,0,32,18);
+    return sample.toDataURL();
+  })()`);
+  const thumbnails = new Set([await readSurface()]);
+  assert.ok(!thumbnails.has(null),'No visible playback canvas');
   const initialFrame = await evaluate(snapshot);
   const initialMemory = await processTreeMemory(studioPid);
   const initialHeap = await cdp('Runtime.getHeapUsage');
@@ -64,10 +77,14 @@ export async function checkLongPlayback({ evaluate, wait, cdp, studioPid }) {
     const before = samples.at(-1);
     assert.equal(next.error, undefined);
     assert.ok(next && next.seconds - before.seconds >= 8, JSON.stringify({before,next}));
+    const pixels = await readSurface();
+    assert.ok(pixels,'No visible playback canvas');
+    thumbnails.add(pixels);
     samples.push(next);
     if(i%3===2) console.log(next,await processTreeMemory(studioPid));
   }
   const last = samples.at(-1);
+  if (multi) assert.ok(thumbnails.size >= 10,'The motion fixture stopped updating');
   if (multi) assert.ok(last.seconds > 96, 'Did not reach source three');
   const frames = last.total - initialFrame.total;
   const dropped = last.dropped - initialFrame.dropped;
@@ -115,7 +132,7 @@ export async function checkLongPlayback({ evaluate, wait, cdp, studioPid }) {
   return {
     reopenGrowth, reopenHeap,
     seconds: last.seconds - initialFrame.seconds,
-    published: frames, dropped,
+    published: frames, dropped, distinctPictures: thumbnails.size,
     webview_retained_bytes: endHeap.usedSize - initialHeap.usedSize,
     process_tree_private_growth: endMemory.private_bytes - initialMemory.private_bytes,
     process_tree_count: endMemory.count,

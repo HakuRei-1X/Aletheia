@@ -14,7 +14,7 @@ export async function checkEmptyMonitor({evaluate, wait, fixture}) {
   const play="document.querySelector('.monitor button.play')";
   const count="document.querySelectorAll('.pool .thumb').length";
   const tc="document.querySelector('.monitor .tc').value";
-  const blank="!"+image+" && "+count+"===0 && "+play+".disabled && !("+playing+") && "+
+  const blank="!document.querySelector('.monitor canvas.playback') && !"+image+" && "+count+"===0 && "+play+".disabled && !("+playing+") && "+
     tc+"==='00:00:00:00' && !document.querySelector('.monitor .error')";
   const start=async()=>{
     await wait(ready);

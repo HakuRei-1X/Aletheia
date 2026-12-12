@@ -39,7 +39,34 @@
 
   // WebView2 may hold a multipart JPEG until the following part arrives.
   // Use a single image for each paused request, including cached scrubs.
-  let stream = '';
+  let stream = $state('');
+  let decoder = $state<HTMLImageElement>();
+  let surface = $state<HTMLCanvasElement>();
+  let painted = $state(false);
+  let scheduled = 0;
+
+  // Painting the multipart image directly retains hundreds of decoded
+  // textures in WebView2. Reuse one CPU-backed surface at source size.
+  // Keep the image visible until the first successful paint, including
+  // on hosts without a 2D context. Coalesce arrivals within a refresh.
+  function schedulePaint() {
+    if (scheduled || !stream || picture !== stream) return;
+    scheduled = requestAnimationFrame(() => {
+      scheduled = 0;
+      const img = decoder, target = surface;
+      if (!target || !img || img.currentSrc !== stream || !img.naturalWidth || !img.naturalHeight) return;
+      const ctx = target.getContext('2d', {alpha:false, willReadFrequently:true});
+      if (!ctx) return;
+      if (target.width !== img.naturalWidth) target.width = img.naturalWidth;
+      if (target.height !== img.naturalHeight) target.height = img.naturalHeight;
+      try {
+        ctx.drawImage(img, 0, 0);
+        painted = true;
+      } catch {
+        painted = false;
+      }
+    });
+  }
   let picture = $state('');
   let listening = $state(false);
   // While the playhead moves fast (scrubbing), ask for a quicker half-size
@@ -66,6 +93,7 @@
   $effect(() => {
     void sessionId;
     if (!project?.duration || lastSession !== sessionId) {
+      painted = false;
       picture = '';
       error = null;
       waiting = false;
@@ -143,8 +171,13 @@
       if (event.error) return;
       shownAt = event.at;
       if (!inTauri) draw(null, event.at);
-      else if (event.run_id === null) picture = frameUrl(event.id);
-      else if (playing) picture = stream || frameUrl(event.id);
+      else if (event.run_id === null) {
+        painted = false;
+        picture = frameUrl(event.id);
+      } else if (playing) {
+        picture = stream || frameUrl(event.id);
+        schedulePaint();
+      }
     });
     // A cache hit can arrive immediately. Register the listener first.
     void Promise.all([url, stop]).then(([value]) => {
@@ -152,6 +185,7 @@
       listening = true;
     }).catch((reason) => error = String(reason));
     return () => {
+      cancelAnimationFrame(scheduled);
       stop.then((f) => f());
       clearTimeout(settle);
     };
@@ -161,7 +195,12 @@
 <div class="viewer" bind:clientWidth={boxWidth} bind:clientHeight={boxHeight}>
   {#if project}
     <div class="frame" style:width="{fit.w}px" style:height="{fit.h}px">
-      {#if picture}<img class="live" src={picture} alt="Program monitor" draggable="false" />
+      {#if picture}
+        <img class="live" class:concealed={painted} bind:this={decoder} crossorigin="anonymous"
+          src={picture} onload={schedulePaint} alt="Program monitor" draggable="false" />
+        {#if picture === stream}
+          <canvas class="playback" class:concealed={!painted} bind:this={surface} aria-label="Program monitor"></canvas>
+        {/if}
       {:else}<canvas bind:this={canvas} aria-label="Program monitor"></canvas>{/if}
       {#if project.tracks?.show_lyrics && !project.tracks.lock_lyrics && !scrubbing && !error && (!waiting || playing)}
         <CaptionHandles {project} at={shownAt} width={fit.w} height={fit.h} {playing}
@@ -179,7 +218,8 @@
   .viewer { flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; background: #050506; }
   .frame { position: relative; background: #000; border-radius: 2px; overflow: hidden; box-shadow: 0 0 0 1px #0c0c0d; }
   canvas, .live { display: block; width: 100%; height: 100%; }
-  .live { object-fit: contain; }
+  .live, .playback { object-fit: contain; }
+  .concealed { display: none; }
   .error { position: absolute; inset: auto 8px 8px; margin: 0; padding: 8px 10px; border-radius: 4px; background: rgba(40, 10, 18, .9); color: #f6c9d6; white-space: pre-wrap; max-height: 50%; overflow: auto; user-select: text; }
   .idle { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
   .empty { color: var(--muted); margin: 0; }

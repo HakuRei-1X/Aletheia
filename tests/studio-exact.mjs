@@ -27,6 +27,7 @@ export async function checkExact({evaluate, wait}) {
   await evaluate(play);
   await wait('window.framesQA.length >= 12');
   await wait(image+"?.src.includes('/stream?t=') && "+image+"?.naturalWidth>0");
+  await wait("document.querySelector('.monitor canvas.playback')?.clientWidth>0 && !document.querySelector('.monitor img.live').clientWidth",30);
   const first = await evaluate('window.framesQA.slice()');
   assert.equal(first[0][1],0);
   assert.ok(first.every(([id,t],i)=>id===first[0][0] && (!i || t>first[i-1][1])));
@@ -34,6 +35,7 @@ export async function checkExact({evaluate, wait}) {
   await wait(paused+' && '+time+"==='00:00:05:00'");
   await wait(still);
   await delay(350);
+  assert.equal(await evaluate("!!document.querySelector('.monitor canvas.playback')"),false);
   assert.equal(await evaluate(time),'00:00:05:00');
   await evaluate(play);
   await wait('window.framesQA.at(-1)[0] !== '+first[0][0]);
