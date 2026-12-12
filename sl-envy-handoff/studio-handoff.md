@@ -1,4 +1,4 @@
-# Sl-Envy Studio handoff
+# Aletheia handoff
 
 ## Status updates for Rei
 
@@ -22,6 +22,19 @@ investigating 1440p120 playback drops. Cover every user-facing Studio command,
 portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
+
+## Aletheia 0.9.49 · 2026-12-13
+
+Studio is now Aletheia. The source stays in studio/ on studio-0.9. The
+Cargo binary is aletheia.exe. Publish Aletheia-0.9.N.exe and
+Aletheia-0.9.N-Setup.exe. Keep the existing app identifier, project formats,
+protocols, storage locations and preferences. Old NSIS installations
+registered under Sl-Envy Studio may remain listed separately.
+Classic is unchanged. The icon source is studio/ui/public/aletheia.svg.
+Run the Tauri icon command with that SVG and an output directory, then
+copy icon.ico and icon.png to studio/icons. The NSIS installer and
+uninstaller use icon.ico too. See [branding checks](../PARITY.md#aletheia-0949).
+316 default tests passed. Continue project context and selected targets.
 
 ## Studio 0.9.48 · 2026-12-13
 

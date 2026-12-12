@@ -1,4 +1,4 @@
-# Céline goal for Studio
+# Céline goal for Aletheia
 
 **Active extension to the [Studio goal](PARITY.md#active-goal-extension-for-céline--2026-12-12).**
 Baseline 0.9.38, branch `studio-0.9`, commit `1066dde`. Make Céline capable of

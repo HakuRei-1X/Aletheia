@@ -1,9 +1,9 @@
-# Sl-Envy Studio parity
+# Aletheia parity
 
 Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which includes
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
-[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.48.
+[`tests/VALIDATION.md`](tests/VALIDATION.md). Studio was renamed Aletheia in 0.9.49. Historical version names are retained.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -220,6 +220,16 @@ pass. Run the implementation from that file in order.
 | Editing quality against Sol and Sonnet | Missing | Compare equivalent editing tasks and actual results against identified references. |
 | Reference searches and public links with consent | Done | Live Wikipedia and public page checks, one approval per lookup, no automatic edits. Optional Brave integration tested with fixtures only. |
 | Report potentially harmful Céline behavior | Partial | Report review and copy work. Private receiver tested locally. No live inbox is configured for automatic delivery after approval. |
+
+### Aletheia 0.9.49
+
+110/117 done. Branding release. All 316 default tests passed. Verified both
+Windows product names and all six icon resources in [both executables](tests/aletheia-icons.mjs).
+The [desktop test](tests/aletheia-branding.mjs) verified the title, version,
+browser icon and an existing project. Verified the Installed apps entry,
+temporary installation, import with and without FFmpeg, uninstall, help,
+pop-out continuity, reference consent and the renamed private report.
+No change to playback. FFmpeg, Whisper and the local model remain separate.
 
 ### Informal editing requests in 0.9.48
 
