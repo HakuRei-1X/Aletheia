@@ -3,7 +3,7 @@
 Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which includes
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
-[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.47.
+[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.48.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -210,7 +210,7 @@ pass. Run the implementation from that file in order.
 | Shared Classic and Studio planner | Done | Both clients use swarm::understand and swarm::execute. Checked interview promos, dialogue ducking and recorded music on both sources. |
 | Model access to the editor workers | Done | The worker schema covers all 34 steps. Verified progress, review, a combined draft, Keep and Undo on Windows. |
 | Model-requested transcription | Done | Classic and Studio ran real Whisper jobs through the shared model path. Verified recorded words, options and draft isolation. Studio also tested Keep, Undo, missing selection and cancellation. |
-| Flexible editing language | Partial | Keep direct routes and send unmatched safe editing requests to the model. |
+| Flexible editing language | Done | Studio routes unfamiliar requests to the guarded model, clarifies unclear targets and preserves direct shortcuts. See 0.9.48 tests and limits below. |
 | Project and selection context | Partial | Worker plans include clip and audio selection, format, levels and beat count. Still need selected details beyond the context window, effects, ducking and recent changes. |
 | Stop an active Céline turn | Done | Both windows share one turn ID. Stop ends local inference, disconnects the HTTP client or cancels the turn’s private Whisper job. |
 | Drafts across unrelated edits | Partial | Reconcile changes by part and explain real conflicts without losing other edits. |
@@ -220,6 +220,33 @@ pass. Run the implementation from that file in order.
 | Editing quality against Sol and Sonnet | Missing | Compare equivalent editing tasks and actual results against identified references. |
 | Reference searches and public links with consent | Done | Live Wikipedia and public page checks, one approval per lookup, no automatic edits. Optional Brave integration tested with fixtures only. |
 | Report potentially harmful Céline behavior | Partial | Report review and copy work. Private receiver tested locally. No live inbox is configured for automatic delivery after approval. |
+
+### Informal editing requests in 0.9.48
+
+110/117 done (94.0%), six partial and one missing. 316 default tests passed
+(149 engine, 80 Classic, 53 Studio, 34 UI). 67 Rust tests ignored by default.
+The optional local direction test and [desktop checks](tests/studio-direction.mjs)
+ran with a real GGUF model. Pop, energy and hype each raised saturation
+and contrast from 100 to 110. Moody set them to 90 and 110. Verified each
+through Preview, Keep and Undo. These are color drafts, not timing changes.
+Verified no draft or button action for ambiguous sizing, retry, targeted
+undo and two negative commands. Verified an affirmative inspector command,
+the model worker plan, invalid server plans, lyric grouping, help and pop-out.
+
+Same machine, 3.5 seconds of 1440p120 video per run and a separate clean
+720p seek. Callbacks measure the browser and do not prove panel frame rate.
+
+| Version | Startup ms | Browser refresh Hz | Video callbacks/s | Dropped frames | Seek ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0.9.45 | 418.4 | 315.7 | 119.7 | 0/420 | 45.1 |
+| 0.9.46 | 434.7 | 296.3 | 117.7 | 0/420 | 41.7 |
+| 0.9.47 | 405.1 | 257.2 | 111.7 | 2/420 | 42.6 |
+| 0.9.48 | 436.1 | 285.4 | 117.4 | 0/421 | 42.8 |
+
+An earlier 0.9.48 run dropped 0/420 with 118.9 callbacks/s and a 35 ms seek.
+No playback changes. The same old 0.9.45 build previously dropped 110/420
+at approximately 217 Hz. Investigate refresh and compositor load under
+sustained playback. This short test cannot establish a fix.
 
 ### Model worker plans in 0.9.47
 

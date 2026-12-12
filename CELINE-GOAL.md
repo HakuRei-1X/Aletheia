@@ -15,7 +15,19 @@ model history. Keep reporting voluntary, previewable and separate from Undo.
 The private inbox client and receiver require an operator-controlled host to
 verify live delivery. Do not assume any reporting relationship with Microsoft.
 Test wider web search with a configured key when available. Continue the
-language and project context work at steps 4 and 5 below.
+project context work at step 5 below.
+
+## Studio 0.9.48 informal edits
+
+The shared planner passes unmatched words on for interpretation. Classic
+keeps its previous vocabulary filter in its own adapter. Studio asks for
+a target on ambiguous size, retry and undo requests. It offers model
+setup and direct command examples when the runtime is absent. A direct
+button command must match the whole request after polite phrasing.
+The local model chooses a direction and strengths for creative requests.
+Rust bounds the adjustments and constructs a preview showing old and new
+values. This path changes saturation and contrast only. Unfamiliar wording
+can still be misunderstood. Follow-ups need structured draft context.
 
 ## Studio 0.9.47 worker plans
 
@@ -109,7 +121,7 @@ scratch. Do not treat a successful speech test as proof of singing accuracy.
    requested dialogue or music job before offering timed results. Never
    substitute original text for recorded words. Handle missing sources,
    locked cues, failure, empty results and cancellation explicitly.
-4. **Recognize loose requests.** Keep direct routes for clear edits,
+4. **Recognize loose requests.** Implemented for Studio 0.9.48. Keep direct routes for clear edits,
    greetings, history, project facts, navigation and help. Replace the
    EDIT_WORDS cutoff for unmatched nonempty requests with guarded model
    routing. Ask a short clarification for ambiguous targets. If the local

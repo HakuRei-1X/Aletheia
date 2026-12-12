@@ -17,11 +17,22 @@ and [Céline plan and acceptance checks](../CELINE-GOAL.md). The original 101
 Classic checks passed. The expanded goal is open. The readiness entry
 below is historical. Keep Exact playback and the existing visual design.
 
-Next, improve flexible language and project context in Céline. Continue
+Next, improve project and selection context in Céline. Continue
 investigating 1440p120 playback drops. Cover every user-facing Studio command,
 portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
+
+## Studio 0.9.48 · 2026-12-13
+
+[Informal requests and playback comparison](../PARITY.md#informal-editing-requests-in-0948).
+110/117 done (94.0%). Six partial and one missing. 316 default tests passed.
+Verified unprefixed creative requests on the real model, draft Preview,
+Keep and Undo, target clarification, negated commands, prior worker plan
+and lyrics tests. Classic retains its prior quick fallback. Studio passes
+unmatched requests to the guarded model. The two short 1440p120 samples
+dropped no frames, but 0.9.45 also had a clean run. Keep investigating
+compositor cadence and sustained playback. Continue CELINE-GOAL step 5.
 
 ## Studio 0.9.47 · 2026-12-13
 
