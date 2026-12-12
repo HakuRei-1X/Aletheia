@@ -44,7 +44,11 @@ pub fn native_draft_source(project: &Project, at: f64) -> Option<(&Clip, f64)> {
 /// A spot with no video (a gap between clips, past the last cut) is black,
 /// like the export, instead of an error.
 pub fn still_jpeg(project: &Project, width: u32, height: u32, at: f64) -> Result<Vec<u8>, String> {
-    match render_still(project, width, height, at) {
+    still_jpeg_until(project,width,height,at,||false)
+}
+
+pub fn still_jpeg_until(project:&Project,width:u32,height:u32,at:f64,cancel:impl Fn()->bool)->Result<Vec<u8>,String>{
+    match render_still(project, width, height, at, cancel) {
         Err(error) if error.contains("no picture") => black_jpeg(width, height),
         other => other,
     }
@@ -61,7 +65,7 @@ fn black_jpeg(width: u32, height: u32) -> Result<Vec<u8>, String> {
     if output.stdout.starts_with(&[0xFF, 0xD8]) { Ok(output.stdout) } else { Err("FFmpeg returned no picture.".into()) }
 }
 
-fn render_still(project: &Project, width: u32, height: u32, at: f64) -> Result<Vec<u8>, String> {
+fn render_still(project: &Project, width: u32, height: u32, at: f64, cancel:impl Fn()->bool) -> Result<Vec<u8>, String> {
     if project.duration() <= 0.0 {
         return Err("The project has no timeline yet.".into());
     }
@@ -88,12 +92,30 @@ fn render_still(project: &Project, width: u32, height: u32, at: f64) -> Result<V
     cmd.args(["-pix_fmt", "yuvj420p", "-c:v", "mjpeg", "-q:v", QUALITY, "-f", "image2pipe", "-"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if cancel() { return Err("Preview superseded".into()); }
     let mut child = cmd.spawn().map_err(|e| format!("Could not start FFmpeg: {e}"))?;
     let mut jpeg = Vec::new();
-    child.stdout.take().unwrap().read_to_end(&mut jpeg).map_err(|e| e.to_string())?;
     let mut log = String::new();
-    child.stderr.take().unwrap().read_to_string(&mut log).ok();
-    let status = child.wait().map_err(|e| e.to_string())?;
+    // Drain both pipes concurrently, even when the decoder logs many errors.
+    // Retire obsolete renders before they can block a newer playhead position.
+    let mut stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let status = std::thread::scope(|scope| -> Result<_,String> {
+        scope.spawn(|| { let _=stdout.read_to_end(&mut jpeg); });
+        scope.spawn(|| { let _=stderr.read_to_string(&mut log); });
+        loop {
+            if cancel() {
+                let _=child.kill();
+                let _=child.wait();
+                return Err("Preview superseded".into());
+            }
+            match child.try_wait() {
+                Ok(Some(status))=>return Ok(status),
+                Ok(None)=>std::thread::sleep(std::time::Duration::from_millis(4)),
+                Err(e)=>{let _=child.kill();let _=child.wait();return Err(e.to_string());}
+            }
+        }
+    })?;
     if !status.success() || !jpeg.starts_with(&[0xFF, 0xD8]) {
         let log = log.trim();
         return Err(if log.is_empty() { "FFmpeg returned no picture.".into() } else { log.to_owned() });
