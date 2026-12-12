@@ -746,6 +746,15 @@
       }
     }
     if (controlName === 'Play' && playing) controlName = 'Pause';
+    if (target.page === 'Look' && controlName === 'Gameplay mask') {
+      if (gameplayMask) controlName = 'Foreground analysis';
+      else if (selected?.kind !== 'clip') {
+        const clips = project?.clips ?? [];
+        const clip = clips.find(item => item.start <= playhead && playhead < item.end) ?? clips[0];
+        if (clip?.id) selected = clip.id;
+        else controlName = 'Clip';
+      }
+    }
     if (target.page === 'Look' && controlName === 'Customize this line' && selected?.kind !== 'lyric') {
       const lines = project?.lyrics ?? [];
       const cue = lines.find(line => line.start <= playhead && playhead < line.end) ?? lines[0];

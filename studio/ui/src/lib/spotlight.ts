@@ -18,7 +18,7 @@ export function findStudioControl(root: ParentNode, title: string, selector = ch
   let exact: HTMLElement | undefined;
   let prefix: HTMLElement | undefined;
   for (const el of root.querySelectorAll<HTMLElement>(selector)) {
-    if (!el.getClientRects().length) continue;
+    if (!el.getClientRects().length || el.matches('.sr, [aria-hidden=true]')) continue;
     const labels = names(el);
     if (labels.includes(query)) {
       if (el.matches('label, button, summary, input, select, canvas')) return el;
