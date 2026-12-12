@@ -2,6 +2,7 @@
   // Céline's panel: real chat through the engine's AI core. Drafts are
   // previewed in the viewer and only change the project when kept.
   import type { Conversation } from './conversation';
+  import SafetyReport from './SafetyReport.svelte';
   import CelineSettings from './CelineSettings.svelte';
   import { liquid } from './liquid';
   import LavaLamp from './LavaLamp.svelte';
@@ -15,6 +16,8 @@
     settingsRequest?: number;
   } = $props();
 
+  let reportId = $state<number | null>(null);
+  const reported = $derived($conversation.messages.find(m => m.id === reportId && m.from === 'celine'));
   let settings = $state(false);
   const messages = $derived($conversation.messages);
   const thinking = $derived($conversation.thinking);
@@ -46,7 +49,13 @@
     {:else}
     <div class="body" bind:this={body}>
       {#each messages as message (message.id)}
-        <div class="msg {message.from}" class:error={message.error}>{message.text}
+        <div class="msg {message.from}" class:error={message.error}>
+          {#if message.from === 'celine'}
+            <button type="button" class="flag" title="Report AI behavior" aria-label="Report AI behavior" onclick={() => reportId = message.id}>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 14V2m0 1c3-3 6 2 10-1v7c-4 3-7-2-10 1" /></svg>
+            </button>
+          {/if}
+          {message.text}
           {#each message.matches ?? [] as match, index}
             <button class="spoken" disabled={busy || message.matchRevision !== $conversation.revision || $conversation.previewing !== null}
               title={message.matchRevision === $conversation.revision ? 'Jump to this line' : 'Search again after editing the timeline'}
@@ -124,6 +133,10 @@
   </div>
 </aside>
 
+{#if reported}
+  <SafetyReport message={reported} previewing={$conversation.previewing} onclose={() => reportId = null} />
+{/if}
+
 <style>
   .celine { width: 380px; flex: none; position: relative; overflow: hidden; background: #121115; border-radius: var(--radius); border: 1px solid rgba(255, 255, 255, .08); box-shadow: 0 8px 22px rgba(0, 0, 0, .55), 0 0 0 1px rgba(0, 0, 0, .6); display: flex; flex-direction: column; }
   /* White frosted glass: a milky tint, heavy blur, a bright rim and a sheen
@@ -154,6 +167,9 @@
   .spoken { display: block; width: 100%; text-align: left; font: inherit; padding: 6px 0; margin-top: 4px; color: inherit; background: none; border: 0; border-top: 1px solid var(--hair); overflow-wrap: anywhere; }
   .spoken .mono, .spoken:hover:enabled { color: var(--rose); }
   .spoken:disabled { opacity: .6; }
+  .flag { float: right; display: grid; place-items: center; margin: -3px -6px 0 5px; width: 24px; height: 24px; border: none; border-radius: 5px; background: transparent; color: var(--soft); }
+  .flag:hover, .flag:focus-visible { color: var(--text); background: var(--wine); }
+  .flag svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
   .msg.you { align-self: flex-end; background: rgba(110, 38, 61, .85); border: 1px solid rgba(255, 255, 255, .12); }
   .msg.celine { align-self: flex-start; background: rgba(18, 16, 22, .62); border: 1px solid rgba(255, 255, 255, .16); }
   .card { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 10px; background: rgba(18, 16, 22, .62); border: 1px solid rgba(255, 255, 255, .12); }
