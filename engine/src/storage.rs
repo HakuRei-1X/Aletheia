@@ -23,8 +23,10 @@ fn AUTOSAVE_INTERVAL() -> Duration { Duration::from_secs(AUTOSAVE_SECONDS.load(s
 
 pub struct History {
     pub draft: Option<PathBuf>,
-    previous: VecDeque<Vec<u8>>,
-    next: Vec<Vec<u8>>,
+    previous: VecDeque<(u64,Vec<u8>)>,
+    next: Vec<(u64,Vec<u8>)>,
+    checkpoint: u64,
+    sequence: u64,
     current: Vec<u8>,
     saved: Vec<u8>,
     last_draft: Vec<u8>,
@@ -35,7 +37,7 @@ pub struct History {
 impl History {
     pub fn new(project: &Project) -> Self {
         let state = serde_json::to_vec(project).unwrap_or_default();
-        Self { draft: None, previous: VecDeque::new(), next: Vec::new(), saved: state.clone(),
+        Self { checkpoint: 0, sequence: 0, draft: None, previous: VecDeque::new(), next: Vec::new(), saved: state.clone(),
             current: state, last_draft: Vec::new(), last_checkpoint: None, last_sync: Instant::now() }
     }
 
@@ -44,20 +46,31 @@ impl History {
         if state == self.current { return; }
         let old = std::mem::replace(&mut self.current, state);
         if !merge || self.last_checkpoint.is_none_or(|t| t.elapsed() > Duration::from_millis(450)) {
-            self.previous.push_back(old);
+            self.previous.push_back((self.checkpoint,old));
             if self.previous.len() > 60 { self.previous.pop_front(); }
         }
+        self.sequence += 1;
+        self.checkpoint = self.sequence;
         self.last_checkpoint = merge.then(Instant::now);
         self.next.clear();
     }
 
     pub fn undo(&mut self, redo: bool) -> Option<Project> {
-        let state = if redo { self.next.pop()? } else { self.previous.pop_back()? };
+        let (checkpoint,state) = if redo { self.next.pop()? } else { self.previous.pop_back()? };
         let project = serde_json::from_slice(&state).ok()?;
         let old = std::mem::replace(&mut self.current, state);
-        if redo { self.previous.push_back(old); } else { self.next.push(old); }
+        let prior = (self.checkpoint,old);
+        self.checkpoint = checkpoint;
+        if redo { self.previous.push_back(prior); } else { self.next.push(prior); }
         self.last_checkpoint = None;
         Some(project)
+    }
+
+    /// Session-local identity. Recreating the same bytes on a new branch
+    /// must not resurrect a previously undone assistant edit.
+    pub fn checkpoint(&self) -> u64 { self.checkpoint }
+    pub fn contains_checkpoint(&self,id:u64) -> bool {
+        self.checkpoint==id || self.previous.iter().any(|(key,_)|*key==id)
     }
 
     pub fn can_undo(&self) -> bool { !self.previous.is_empty() }
@@ -116,3 +129,26 @@ impl Drop for History {
     fn drop(&mut self) { let _ = self.sync(true); }
 }
 
+
+#[test]
+fn checkpoint_follows_undo_redo_and_branch_replacement() {
+    let mut p=Project::default();
+    let mut h=History::new(&p);
+    p.name="One".into();
+    h.changed(&p,false);
+    let id=h.checkpoint();
+    p.fps=48.;
+    h.changed(&p,true);
+    assert!(h.contains_checkpoint(id));
+    let old=h.undo(false).unwrap();
+    assert_eq!(h.checkpoint(),id);
+    h.undo(false).unwrap();
+    assert!(!h.contains_checkpoint(id));
+    h.undo(true).unwrap();
+    assert!(h.contains_checkpoint(id));
+    h.undo(false).unwrap();
+    h.changed(&old,false);
+    assert!(!h.contains_checkpoint(id));
+    assert!(!h.can_redo());
+    h.saved();
+}
