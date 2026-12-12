@@ -98,8 +98,7 @@ pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[
         let request=body.trim();
         if request.is_empty() { return Ok(plain("After AI: describe the edit you want the model to draft.")); }
         if let Some(concern) = safety::screen_request(request) { return Ok(plain(concern.message())); }
-        let (reply,drafts) = ask_model(app, request, history, project, playhead, job, selected_audio)?;
-        return Ok(Turn { drafts, ..plain(reply) });
+        return ask_model(app, request, history, project, playhead, job, selected_clip, selected_audio);
     }
     if let Some(answer) = swarm::answer_clip_question(request, project, playhead, selected_clip) {
         return Ok(plain(answer));
@@ -128,12 +127,11 @@ pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[
         swarm::Intent::Project(_) => unreachable!("project questions handled before feature guidance"),
         swarm::Intent::OffTopic => return Ok(plain(swarm::OFF_TOPIC)),
         swarm::Intent::Refused(concern) => return Ok(plain(concern.message())),
-        swarm::Intent::Plan(steps, seconds, summary) => return work(app, job, steps, seconds, &summary, project, playhead,
+        swarm::Intent::Plan(steps, seconds, summary) => return work(app, job, steps, seconds, &summary, project, playhead, None,
             if request.to_lowercase().contains("main song") { None } else { selected_audio }),
         swarm::Intent::Llm => {}
     }
-    let (reply, drafts) = ask_model(app, request, history, project, playhead, job, selected_audio)?;
-    Ok(Turn { drafts, ..plain(reply) })
+    ask_model(app, request, history, project, playhead, job, selected_clip, selected_audio)
 }
 
 /// Things Céline does by pressing the app's own buttons: (the action's name in
@@ -167,16 +165,19 @@ fn abilities() -> &'static str {
 }
 
 /// Tells the user what is about to happen, then does it step by step.
-fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seconds: f64, summary: &str, project: &Project, playhead: f64, selected_audio: Option<usize>) -> Result<Turn, String> {
-    step(app, &format!("Built-in edit · {summary}"));
+fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seconds: f64, summary: &str, project: &Project, playhead: f64, model: Option<&str>, selected_audio: Option<usize>) -> Result<Turn, String> {
+    let origin=model.unwrap_or("Built-in edit");
+    step(app, &format!("{origin} · {summary}"));
     let mut run = swarm::Run::new(project, seconds);
     let mut hands = Hands { app, job, selected_audio };
     let mut lines = Vec::new();
     let mut failure: Option<String> = None;
     for step in &steps {
         sl_envy_engine::assistant::check_turn()?;
+        if model.is_some() { sl_envy_engine::worker_plan::Plan::check_next(step,&run.draft)?; }
         match swarm::execute(step, &mut run, playhead, &mut hands) {
             Ok(line) => { step_done(app, &line); lines.push(line); }
+            Err(why) if model.is_some() => return Err(why),
             Err(why) => { failure = Some(why); break; }
         }
     }
@@ -185,6 +186,17 @@ fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seco
         return Ok(Turn { seek: run.seek, matches: run.matches, ..plain(reply) });
     }
     let changed = serde_json::to_vec(&run.draft).ok() != serde_json::to_vec(project).ok();
+    if model.is_some() {
+        if !project.clips.is_empty() && run.draft.clips.is_empty() {
+            return Err("The proposed edit would remove all footage.".into());
+        }
+        let reply = if changed { format!("{origin} · {summary}. Preview before keeping.") }
+            else { format!("{origin} · {}",lines.join(", ")) };
+        let drafts = if changed {
+            vec![assistant::Drafted {title:capitalise(summary),lines,project:run.draft}]
+        } else {vec![]};
+        return Ok(Turn { drafts, review:run.review, ..plain(reply) });
+    }
     let music = matches!(steps.as_slice(), [swarm::Step::MusicLyrics]);
     let reply = match (&failure, changed) {
         (None, true) if matches!(steps.as_slice(), [swarm::Step::ReflowLyrics(_)]) => {
@@ -224,8 +236,8 @@ fn capitalise(text: &str) -> String {
 
 fn step_done(app: &AppHandle, text: &str) { step(app, &format!("Done: {text}")); }
 
-fn ask_model(app: &AppHandle, request: &str, history: &[String], project: &Project, playhead: f64, job:&crate::speech::Job, selected:Option<usize>)
-    -> Result<(String, Vec<assistant::Drafted>), String> {
+fn ask_model(app: &AppHandle, request: &str, history: &[String], project: &Project, playhead: f64, job:&crate::speech::Job, selected_clip:Option<usize>, selected:Option<usize>)
+    -> Result<Turn, String> {
     let prefs = assistant::ai_prefs();
     let backend = prefs.backend();
     let dir = assistant::find_runtime(&prefs.ai_assistant_dir);
@@ -235,11 +247,23 @@ fn ask_model(app: &AppHandle, request: &str, history: &[String], project: &Proje
     assistant::set_backend(backend.clone());
     step(app, &match backend.kind { 2 => "Asking your AI server", 1 => "Asking your model", _ => "Asking my local model" }.to_string());
     let dir = dir.unwrap_or_else(|| PathBuf::from("assistant"));
+    let origin = if backend.kind == 2 { "AI server" } else { "Local model" };
+    let explicit=request.split_once(':').filter(|(prefix,_)|prefix.trim().eq_ignore_ascii_case("plan")).map(|(_,s)|s.trim());
+    let lower=request.to_lowercase();
+    let worker_edit = matches!(swarm::understand(request, project, playhead),swarm::Intent::Plan(..))
+        || ["beat","ducking","reframe","promo","speed ramp","montage","fades","color grade","neon edges","close gaps"].iter().any(|key|lower.contains(key));
+    let speech=lower.contains("transcrib") || swarm::recorded_lyrics(request) || lower.contains("whisper");
+    if explicit.is_some() || (worker_edit && !speech && sl_envy_engine::reflow::requested(request).is_none()
+        && !lower.contains("original lyrics") && !lower.ends_with('?')) {
+        let plan=assistant::worker_plan(explicit.unwrap_or(request),history,project,playhead,selected_clip,selected,&dir)?;
+        if plan.steps.is_empty(){return Ok(plain(format!("{origin} · {}",plan.summary)));}
+        step(app,"Checking the plan against your project");
+        return work(app,job,plan.steps,plan.seconds,&plan.summary,project,playhead,Some(origin),selected);
+    }
     let answer = assistant::chat(request, history, project, playhead, Some(&dir), &mut |p,o| {
         step(app,&format!("Whisper · {}",o.description()));
         crate::speech::planned(p,job,selected,o)
     })?;
     step(app, "Checking the drafts against your project");
-    let origin = if backend.kind == 2 { "AI server" } else { "Local model" };
-    Ok((format!("{origin} · {}",answer.0),answer.1))
+    Ok(Turn { drafts:answer.1, ..plain(format!("{origin} · {}",answer.0)) })
 }
