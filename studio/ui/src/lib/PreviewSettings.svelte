@@ -1,0 +1,36 @@
+<script lang="ts">
+  let { volume, scale, onvolume, onscale }: {
+    volume: number; scale: number;
+    onvolume: (next: number) => void; onscale: (next: number) => void;
+  } = $props();
+  const percent = (value: number) => Math.round(value * 100);
+</script>
+
+<button class="ib preview-settings" aria-label="Preview settings" title="Preview settings" popovertarget="preview-settings">⌄</button>
+<div popover="auto" id="preview-settings" aria-label="Preview settings">
+  <label>
+    <span>Preview volume <output>{percent(volume)}%</output></span>
+    <input type="range" aria-label="Preview volume" min="0" max="100" step="1"
+      value={percent(volume)} oninput={event => onvolume(event.currentTarget.valueAsNumber / 100)} />
+  </label>
+  <label>
+    <span>Preview scale <output>{percent(scale)}%</output></span>
+    <input type="range" aria-label="Preview scale" min="40" max="100" step="1"
+      value={percent(scale)} oninput={event => onscale(event.currentTarget.valueAsNumber / 100)} />
+  </label>
+  <button class="ib" onclick={() => onscale(1)}>Reset preview scale</button>
+</div>
+
+<style>
+  .preview-settings { width: 24px; height: 28px; padding: 0; font-size: 13px; }
+  #preview-settings { position: fixed; position-anchor: --preview-settings-button;
+    inset: auto; bottom: anchor(top); left: anchor(left); margin: 0 0 4px 0;
+    background: #232328; color: var(--text); border: 1px solid rgba(255,255,255,.12); border-radius: 10px;
+    box-shadow: 0 14px 38px #0008; padding: 10px 12px; min-width: 180px;
+    position-try-fallbacks: flip-block, flip-inline; }
+  .preview-settings { anchor-name: --preview-settings-button; }
+  label { display: grid; gap: 4px; margin-bottom: 8px; }
+  label span { display: flex; justify-content: space-between; gap: 12px; color: var(--soft); }
+  output { color: var(--muted); font-variant-numeric: tabular-nums; }
+  input { margin: 0; width: 100%; accent-color: var(--rose); }
+</style>
