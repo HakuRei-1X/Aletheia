@@ -10,7 +10,7 @@
   type Pull = {
     name: Page; id: number; from: number; x: number; y: number; centerX: number; centerY: number;
     width: number; scale: number; dx: number; dy: number; moving: boolean; slot: number;
-    dock: Dock | null; areas: ReturnType<typeof dockAreas>; still: boolean;
+    free: boolean; releaseX: number; dock: Dock | null; areas: ReturnType<typeof dockAreas>; still: boolean;
   };
   let pull = $state<Pull | null>(null);
   let menu = $state<Page | null>(null);
@@ -22,7 +22,7 @@
   const drag = $derived(pull?.moving ? pull : null);
   const detached = $derived(drag && Math.abs(drag.dy) > 24);
   const sides = ['left','right'] as const;
-  const join = $derived(drag && !drag.still ? bridge(drag.dx, drag.dy, drag.width / drag.scale) : '');
+  const join = $derived(drag && !drag.still && !drag.free ? bridge(drag.dx, drag.dy, drag.width / drag.scale) : '');
 
   function adjacent(by: number) {
     const target = order[active + by];
@@ -43,7 +43,7 @@
       upper.querySelector('.dock.right > section, aside.glass')?.getBoundingClientRect());
     pull = { name, id:e.pointerId, from, x:e.clientX, y:e.clientY, width:box.width, scale,
       centerX:(box.left + box.width / 2) / scale, centerY:(box.top + box.height / 2) / scale,
-      dx:0, dy:0, moving:false, slot:from, dock:null, areas,
+      dx:0, dy:0, moving:false, slot:from, free:false, releaseX:0, dock:null, areas,
       still:reducedMotion() || document.documentElement.classList.contains('reduce-motion') };
   }
 
@@ -54,6 +54,14 @@
     pull.moving = true;
     pull.dx = dx / pull.scale;
     pull.dy = dy / pull.scale;
+    // Give the release some hysteresis so small movements can't repeat it.
+    if (pull.dy > -12) pull.free = false;
+    if (!pull.free && pull.dy < -24 && Math.hypot(pull.dx, pull.dy) >= 60) {
+      pull.free = true;
+      // Continue from the break point on a diagonal pull. Clamp large
+      // pointer jumps so the falling bead always returns to this tab.
+      pull.releaseX = Math.max(-26, Math.min(26, pull.dx * 60 / Math.hypot(pull.dx, pull.dy)));
+    }
     pull.slot = Math.abs(pull.dy) <= 24 ? Math.min(order.length - 1, Math.max(0, pull.from + Math.round(dx / pull.width))) : pull.from;
     pull.dock = dropZone(e.clientX, e.clientY, pull.areas);
   }
@@ -88,11 +96,7 @@
         { transform: 'none', opacity:1 }
       ], { duration:220, easing:'cubic-bezier(.18,.78,.22,1)' });
     }
-    button.animate([
-      {transform:'scale(.94,1.07)', borderRadius:'14px'},
-      {transform:'scale(1.035,.96)', offset:.48},
-      {transform:'none', borderRadius:'6px'}
-    ], {duration:260, easing:'ease-out'});
+    button.animate([{opacity:.65},{opacity:1}], {duration:120});
   }
 
   function shift(i: number) {
@@ -197,32 +201,23 @@
     {#if detached}
       {#each sides as side}
         {@const box = drag.areas[side]}
-        <div class="target" class:hot={drag.dock === side}
+        <div class="target" data-side={side} class:hot={drag.dock === side}
           style:top={box.top / drag.scale + 'px'} style:height={(box.bottom-box.top) / drag.scale + 'px'}
           style:left={box.left / drag.scale + 'px'} style:width={(box.right-box.left) / drag.scale + 'px'}>
-          <span>{@render sideIcon(side)}{side === 'left' ? 'Left panel' : 'Right panel'}</span>
         </div>
       {/each}
     {/if}
     <div class="origin" style:left={drag.centerX + 'px'} style:top={drag.centerY + 'px'}>
-      {#if detached && !join && !drag.still}<div class="ripple"></div>{/if}
-      <div class="drop" class:joined={!!join} class:round={detached && !drag.still}
+      {#if join}
+        <svg class="bridge" width="1" height="1"><path d={join}/></svg>
+      {:else if drag.free && !drag.still}
+        <svg class="return" width="72" height="44" viewBox="-36 -44 72 44" style:--x={drag.releaseX+'px'}>
+          <circle cy="-5" r="4.5"/>
+          <path d="M-24 0Q-10 0 -6 -6Q0 -13 6 -6Q10 0 24 0Z"/>
+        </svg>
+      {/if}
+      <div class="drop" class:lift={detached} class:free={drag.free && !drag.still}
         style:width={drag.width/drag.scale+'px'} style:transform={'translate(-50%,-50%) translate('+drag.dx+'px,'+drag.dy+'px)'}>
-        {#if join}
-          <svg class="bridge" width="1" height="1">
-            <defs>
-              <linearGradient id="meniscus" gradientUnits="userSpaceOnUse" x1="0" y1="-18" x2="0" y2={-drag.dy+11}>
-                <stop stop-color="#ffffff" stop-opacity=".76"/>
-                <stop offset=".06" stop-color="var(--rose)" stop-opacity=".8"/>
-                <stop offset=".24" stop-color="var(--wine-deep)" stop-opacity=".96"/>
-                <stop offset=".46" stop-color="var(--wine-deep)" stop-opacity=".92"/>
-                <stop offset=".8" stop-color="var(--rose)" stop-opacity=".55"/>
-                <stop offset="1" stop-color="var(--rose)" stop-opacity=".12"/>
-              </linearGradient>
-            </defs>
-            <path d={join} fill="url(#meniscus)" stroke="#ffffff73" stroke-width=".9"/>
-          </svg>
-        {/if}
         <span>{drag.name}</span>
       </div>
     </div>
@@ -256,25 +251,31 @@
   .options button:hover { background: var(--wine); }
   .options button:last-child { border-top: 1px solid var(--hair); color: var(--soft); }
   .drag-layer { position: fixed; inset: 0; pointer-events: none; z-index: 120; }
-  .target { position: absolute; display: flex; justify-content: center; align-items: start; padding-top: min(132px, 19vh);
-    box-shadow: inset 0 0 0 1px transparent; border-radius: var(--radius); transition: background .14s, box-shadow .14s; }
-  .target span { display: flex; gap: 8px; align-items: center; font-weight: 500; color: #e9e7eb; background: #232328f5;
-    padding: 7px 13px; border: 1px solid #ffffff35; border-radius: 22px; box-shadow: 0 4px 16px #0005; transition: transform .22s var(--spring); }
-  .target.hot { box-shadow: inset 0 0 0 1px var(--rose), inset 0 0 40px color-mix(in srgb, var(--rose) 13%, transparent);
-    background: color-mix(in srgb, var(--wine-deep) 30%, transparent); }
-  .target.hot span { background: var(--rose); color: #21191e; transform: scale(1.06); }
+  .target { position: absolute; border-radius: var(--radius); box-shadow: inset 0 0 0 1px #ffffff24;
+    transition: background-color .12s, box-shadow .12s; }
+  .target.hot { box-shadow: inset 0 0 0 1.5px var(--rose); background: color-mix(in srgb, var(--rose) 8%, transparent); }
   .origin { position: absolute; }
-  .bridge { position: absolute; left: 50%; top: 50%; overflow: visible; }
-  .drop { position: absolute; height: 28px; color: white; display: grid; place-items: center; font-weight: 600;
-    filter: drop-shadow(0 4px 6px #0005); }
-  .drop span { position: relative; text-shadow: 0 1px 3px #0006; }
-  .drop:not(.joined)::before { content: ''; position: absolute; inset: 0; background: #636366; border-radius: 7px; }
-  .drop.round:not(.joined)::before { inset: -4px 0; border-radius: 30px;
-    background: radial-gradient(ellipse at 28% -22%, #ffffff60, transparent 57%),
-      linear-gradient(165deg, color-mix(in srgb, var(--rose) 50%, #323139), var(--wine-deep) 74%, var(--wine));
-    box-shadow: inset 0 1px 1px #ffffffad, inset 0 -1px 2px #ffffff63, inset 0 0 0 1px #ffffff38;
-    animation: release .34s ease-out both; }
-  .ripple { position: absolute; width: 62px; height: 8px; left: -31px; top: 3px; border-radius: 50%; background: var(--rose); animation: recoil .32s ease-out both; }
-  @keyframes release { from { transform: scale(.91,1.16); } 46% { transform: scale(1.04,.94); } to { transform: none; } }
-  @keyframes recoil { from { transform: scale(.65,1.2); opacity: .55; } to { transform: scale(1.4,.25); opacity: 0; } }
+  .bridge, .return { position: absolute; fill: var(--rose); }
+  .bridge { top: -15px; overflow: visible; }
+  .return { bottom: 15px; left: -36px; }
+  .return circle { animation: fall .24s cubic-bezier(.33,0,.76,.45) both; }
+  .return path { transform-origin: 0 0; animation: wave .31s ease-out both; }
+  @keyframes fall { from { transform: translate(var(--x),-24px); } to { transform: translateY(11px); } }
+  @keyframes wave {
+    from { transform: scale(.72,1.65); }
+    42% { transform: scale(1,.08); }
+    74% { transform: scale(1,.62); }
+    to { transform: scale(1,0); }
+  }
+  .drop { position: absolute; height: 28px; color: #fff; font-weight: 600; }
+  .drop span { display: grid; height: 100%; place-items: center; border-radius: 7px; background: #636366;
+    transition: border-radius .14s, margin .14s, box-shadow .14s; }
+  .drop.lift span { border-radius: 14px; margin: 0 max(0px, (100% - 72px) / 2); box-shadow: 0 2px 5px #0004; }
+  .drop.free span { animation: lift .26s ease-out; }
+  @keyframes lift {
+    0% { transform: translateY(0); }
+    33% { transform: translateY(-5px); }
+    70% { transform: translateY(1px); }
+    100% { transform: none; }
+  }
 </style>

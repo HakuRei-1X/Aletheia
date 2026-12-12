@@ -21,11 +21,16 @@ export async function checkWorkspace({evaluate,cdp,wait,shot}) {
       await wait('!!document.querySelector(".bridge path")',30);
       await pause(120);
       await shot('pull');
+      assert.equal(await evaluate(q('.drag-layer')+'.innerText.trim()'),name);
+      await pointer('mouseMoved',x,y-74);
+      await wait('!!document.querySelector(".return circle")',30);
+      await pause(350);
+      assert.equal(await evaluate("document.querySelector('.return').getAnimations({subtree:true}).some(a=>a.playState==='running')"),false);
     }
     await pointer('mouseMoved',endX,endY);
     await wait('!!document.querySelector(".drag-layer")',30);
     if(where==='left'||where==='right'){
-      assert.equal(await evaluate(q('.target.hot')+'?.innerText.toLowerCase()'),where+' panel');
+      assert.equal(await evaluate(q('.target.hot')+'?.dataset.side'),where);
       if(water) {
         const target = await box(q('.target.hot'));
         const panel = await box(q('aside.celine'));
@@ -114,6 +119,9 @@ export async function checkWorkspace({evaluate,cdp,wait,shot}) {
   await pointer('mouseMoved',x,y-45);
   await wait('!!'+q('.drag-layer'),20);
   assert.equal(await evaluate('!!'+q('.bridge')),false);
+  await pointer('mouseMoved',x,y-85);
+  await wait('document.querySelector(".drop")?.getBoundingClientRect().bottom < '+(y-56),20);
+  assert.equal(await evaluate('!!'+q('.return')),false);
   await pointer('mouseReleased',x,y-45,0);
   console.log('Verified closed suggestions, liquid pull, left and right placement for 6 pages, neutral cancel, chat preservation, reordering, Next, keyboard, menu, reset and reduced motion.');
 }

@@ -61,32 +61,23 @@ export function dropZone(x: number, y: number, areas: ReturnType<typeof dockArea
   return null;
 }
 
-// Draw the tab, neck and pool with a single outline. Coordinates are local
-// to the moving label. At separation the base shrinks back into the tab strip.
+// The liquid is drawn from the rail's top edge. The two curves start flat
+// and turn upward under the moving tab, pinching off just before it breaks free.
 export function bridge(dx: number, dy: number, width = 96) {
+  if (dy >= -14 || Math.abs(dx) > -dy) return '';
   const distance = Math.hypot(dx, dy);
-  if (dy >= -6 || distance >= 82 || Math.abs(dx) > -dy * 1.45) return '';
-  const stretch = distance / 82;
-  const h = 14 + 4 * stretch;
-  const r = width / 2;
-  const shoulder = Math.min(r * .74, r - h + 3);
-  const waist = shoulder * (1 - stretch) ** 2;
-  const pool = r * (1 - .9 * stretch);
-  const y = -dy + 11;
-  const gap = y - h;
-  const w = -dx * .48;
-  const mid = h + gap * .5;
-  const depth = Math.min(gap * .28, 9 * (1 - stretch ** 2));
+  if (distance >= 60) return '';
+  const lift = Math.max(0, -dy - 24);
+  const t = Math.max(0, (distance - 26) / 34);
+  const base = width * .46;
+  const neck = Math.min(width * .28, 22) * (1 - t) + 2;
+  const x = dx * .56;
+  const y = -lift * .48;
   return [
-    'M', shoulder,h,
-    'C', r + 3,h, r + 3,-h, r - h,-h,
-    'H', h - r,
-    'C', -r - 3,-h, -r - 3,h, -shoulder,h,
-    'C', -waist,h, w - waist,mid - gap * .17, w - waist,mid,
-    'S', -dx - pool,y - depth * .48, -dx - pool,y - depth * .32,
-    'Q', -dx - pool,y, -dx,y,
-    'T', -dx + pool,y - depth * .32,
-    'C', -dx + pool,y - depth * .48, w + waist,mid + gap * .17, w + waist,mid,
-    'S', waist,h, shoulder,h, 'Z'
+    'M', -base,0,
+    'C', -base * .42,0, x - neck,y * .55, x - neck,y,
+    'S', dx - neck * 1.7,-lift, dx,-lift - 3,
+    'C', dx + neck * 1.7,-lift, x + neck,y * 1.45, x + neck,y,
+    'S', base * .42,0, base,0, 'Z'
   ].join(' ');
 }

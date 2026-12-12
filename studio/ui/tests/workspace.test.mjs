@@ -35,9 +35,12 @@ test('neutral drops do not replace a side and the water bridge breaks away', () 
   assert.equal(dropZone(510,260,bounds),null);
   assert.equal(dropZone(90,650,bounds),null);
   assert.equal(bridge(41,0),'');
+  assert.equal(bridge(0,-60),'');
+  assert.equal(bridge(-44,-19),'');
+  assert.match(bridge(0,-59),/^M/);
   assert.equal(bridge(0,0),'');
   assert.equal(bridge(10,90),'');
-  for(const [x,y] of [[0,-34],[5,-12],[-31,-41]]) {
+  for(const [x,y] of [[0,-34],[5,-27],[-31,-41]]) {
     assert.match(bridge(x,y),/^M.*C.*S.*Z$/);
     assert.doesNotMatch(bridge(x,y),/NaN|Infinity/);
   }
