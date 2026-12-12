@@ -20,7 +20,7 @@ const MAX_FPS: f64 = 30.0;
 
 enum AudioCmd {
     Refresh(Project),
-    Play { at: f64, muted: bool, volume: f32, reply: Sender<Result<bool, String>> },
+    Play { at: f64, stop: Arc<AtomicBool>, reply: Sender<Option<bool>> },
     Mute(bool),
     Volume(f32),
     Pause,
@@ -39,14 +39,16 @@ impl Audio {
             loop {
                 match rx.recv_timeout(Duration::from_millis(100)) {
                     Ok(AudioCmd::Refresh(project)) => audio.refresh_with(&project, || {}),
-                    Ok(AudioCmd::Play { at, muted, volume, reply }) => {
-                        audio.set_muted(muted);
-                        audio.set_volume(volume);
+                    Ok(AudioCmd::Play { at, stop, reply }) => {
+                        if stop.load(Ordering::SeqCst) { continue; }
                         if let Some(error) = audio.poll() { let _ = app.emit("notice", error); }
-                        let result = if !audio.ready() {
-                            Err("The sound is still being prepared, so this plays silently.".into())
+                        let result = if audio.preparing() {
+                            None
                         } else {
-                            audio.play(at).map(|_| audio.has_sound() && audio.position().is_some())
+                            Some(match audio.play(at) {
+                                Ok(()) => audio.has_sound(),
+                                Err(error) => { let _ = app.emit("notice", error); false }
+                            })
                         };
                         let _ = reply.send(result);
                     }
@@ -64,6 +66,23 @@ impl Audio {
         Self(tx)
     }
 
+    // A new run can be paused while FFmpeg is still making its first
+    // picture or mixing the preview WAV. Never revive a cancelled run.
+    fn play_when_ready(&self, at: f64, stop: &Arc<AtomicBool>) -> Result<bool, String> {
+        while !stop.load(Ordering::SeqCst) {
+            let (tx, rx) = mpsc::channel();
+            self.0.send(AudioCmd::Play { at, stop: Arc::clone(stop), reply: tx })
+                .map_err(|_| "The audio thread stopped.")?;
+            match rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(Some(sound)) => return Ok(sound),
+                Ok(None) => thread::sleep(Duration::from_millis(20)),
+                Err(_) if stop.load(Ordering::SeqCst) => break,
+                Err(_) => return Err("Preview audio did not start.".into()),
+            }
+        }
+        Ok(false)
+    }
+
     fn position(&self) -> Option<f64> {
         let (tx, rx) = mpsc::channel();
         self.0.send(AudioCmd::Position(tx)).ok()?;
@@ -74,8 +93,6 @@ impl Audio {
 #[derive(Clone, Serialize)]
 pub struct Started {
     pub run_id: u32,
-    pub sound: bool,
-    pub note: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -124,13 +141,8 @@ impl Player {
         let mut slot = self.run.lock().unwrap();
         if let Some(run) = slot.take() { self.stop(run); }
         let at = if at >= duration - 0.05 { 0.0 } else { at.max(0.0) };
-        let (tx, rx) = mpsc::channel();
-        self.audio.0.send(AudioCmd::Play { at, muted, volume, reply: tx }).map_err(|_| "The audio thread stopped.")?;
-        let (sound, note) = match rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(sound)) => (sound, None),
-            Ok(Err(note)) => (false, Some(note)),
-            Err(_) => (false, Some("The sound device did not answer, so this plays silently.".into())),
-        };
+        self.set_muted(muted);
+        self.set_volume(volume);
         let stop = Arc::new(AtomicBool::new(false));
         let position = Arc::new(Mutex::new(at));
         let run_id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -139,7 +151,7 @@ impl Player {
         let (app, audio) = (self.app.clone(), self.audio.clone());
         let live = Arc::clone(&self.run);
         if let Err(error) = thread::Builder::new().name("studio-playback".into()).spawn(move || {
-            let error = stream(&project, &frames, &audio, sound, at, width, height, &stop, &position, run_id).err();
+            let error = stream(&project, &frames, &audio, at, width, height, &stop, &position, run_id).err();
             let mut live = live.lock().unwrap();
             if live.as_ref().is_some_and(|run| run.id == run_id) {
                 let run = live.take().unwrap();
@@ -151,7 +163,7 @@ impl Player {
             if let Some(run) = slot.take() { self.stop(run); }
             return Err(error.to_string());
         }
-        Ok(Started { run_id, sound, note })
+        Ok(Started { run_id })
     }
 
     /// Stops playback and returns where it stopped.
@@ -170,15 +182,20 @@ impl Player {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn stream(project: &Project, frames: &Frames, audio: &Audio, sound: bool, at: f64, width: u32, height: u32,
-          stop: &AtomicBool, position: &Mutex<f64>, run_id: u32) -> Result<(), String> {
+fn stream(project: &Project, frames: &Frames, audio: &Audio, at: f64, width: u32, height: u32,
+          stop: &Arc<AtomicBool>, position: &Mutex<f64>, run_id: u32) -> Result<(), String> {
     let rate = project.fps.clamp(1.0, MAX_FPS);
     let mut stream = preview::Stream::start(project, width.min(1920), height.min(1080), at, rate)?;
     let duration = project.duration();
+    let first = stream.next_jpeg()?.ok_or("Could not render the first preview frame.")?;
+    if stop.load(Ordering::SeqCst) { return Ok(()); }
+    frames.show(first, at, run_id);
+    let sound = audio.play_when_ready(at, stop)?;
+    if stop.load(Ordering::SeqCst) { return Ok(()); }
     let began = Instant::now();
     let clock = || if sound { audio.position().unwrap_or(at + began.elapsed().as_secs_f64()) }
                    else { at + began.elapsed().as_secs_f64() };
-    let mut index = 0u64;
+    let mut index = 1u64;
     while let Some(jpeg) = stream.next_jpeg()? {
         if stop.load(Ordering::SeqCst) { return Ok(()); }
         let time = at + index as f64 / rate;
@@ -200,6 +217,36 @@ fn stream(project: &Project, frames: &Frames, audio: &Audio, sound: bool, at: f6
         *position.lock().unwrap() = clock().min(duration);
         thread::sleep(Duration::from_millis(20));
     }
-    *position.lock().unwrap() = duration;
+    if !stop.load(Ordering::SeqCst) { *position.lock().unwrap() = duration; }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_waits_for_the_mix_and_reuses_the_requested_start() {
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker = thread::spawn(move || Audio(tx).play_when_ready(1.25, &stop));
+        for ready in [None, Some(true)] {
+            let AudioCmd::Play { at, reply, .. } = rx.recv_timeout(Duration::from_secs(2)).unwrap() else { panic!() };
+            assert_eq!(at, 1.25);
+            reply.send(ready).unwrap();
+        }
+        assert!(worker.join().unwrap().unwrap());
+    }
+
+    #[test]
+    fn pause_during_mix_prevents_a_late_start() {
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker = thread::spawn(move || Audio(tx).play_when_ready(2.0, &stop));
+        let AudioCmd::Play { stop, reply, .. } = rx.recv_timeout(Duration::from_secs(2)).unwrap() else { panic!() };
+        stop.store(true, Ordering::SeqCst);
+        reply.send(None).unwrap();
+        assert!(!worker.join().unwrap().unwrap());
+        assert!(rx.try_recv().is_err());
+    }
 }
