@@ -33,6 +33,7 @@ pub struct JobView {
     pub id: u64,
     pub path: String,
     pub status: Status,
+    pub encoder: Option<&'static str>,
     pub progress: Option<f32>,
     pub error: Option<String>,
 }
@@ -158,6 +159,7 @@ impl Queue {
                 id,
                 path: request.path.display().to_string(),
                 status: Status::Queued,
+                encoder: None,
                 progress: None,
                 error: None,
             },
@@ -224,6 +226,7 @@ impl Queue {
         self.ensure_available(&old.destination)?;
         let mut job = self.jobs.remove(index).expect("job was found");
         job.view.status = Status::Queued;
+        job.view.encoder = None;
         job.view.progress = None;
         job.view.error = None;
         self.jobs.push_back(job);
@@ -248,6 +251,12 @@ impl Queue {
             .expect("active job is present");
         let view = &mut job.view;
         match event {
+            ExportEvent::Encoding(encoder) => {
+                if view.status != Status::Running { return false; }
+                view.encoder = Some(encoder.label());
+                view.progress = Some(0.0);
+                return true;
+            }
             ExportEvent::Progress(progress) => {
                 if view.status != Status::Running || progress <= view.progress.unwrap_or_default() {
                     return false;
@@ -346,7 +355,7 @@ impl Deliver {
             let event = events
                 .recv()
                 .unwrap_or_else(|_| ExportEvent::Error("The export worker stopped early.".into()));
-            let finished = !matches!(event, ExportEvent::Progress(_));
+            let finished = !matches!(event, ExportEvent::Progress(_) | ExportEvent::Encoding(_));
             let mut queue = self.queue.lock().unwrap();
             if queue.update(id, event) {
                 if finished {
@@ -430,6 +439,13 @@ mod tests {
             }),
             Some(first)
         );
+        use sl_envy_engine::encoding::Encoder;
+        assert!(queue.update(first, ExportEvent::Encoding(Encoder::Amf)));
+        assert_eq!(queue.jobs[0].view.encoder, Some("AMD AMF"));
+        assert!(queue.update(first, ExportEvent::Progress(0.4)));
+        assert!(queue.update(first, ExportEvent::Encoding(Encoder::Cpu)));
+        assert_eq!(queue.jobs[0].view.encoder, Some("CPU"));
+        assert_eq!(queue.jobs[0].view.progress, Some(0.0));
         assert!(queue.update(first, ExportEvent::Progress(0.25)));
         assert!(!queue.update(first, ExportEvent::Progress(0.1)));
         assert!(queue.cancel(first).unwrap());

@@ -14,6 +14,33 @@ impl Default for Settings {
     fn default()->Self { Self { platform:Platform::Custom,quality:Quality::Maximum,multiplier:1.0 } }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Encoder { Nvenc, Amf, QuickSync, Cpu }
+
+impl Encoder {
+    pub fn candidates(hardware: bool) -> &'static [Self] {
+        if hardware { &[Self::Nvenc, Self::Amf, Self::QuickSync, Self::Cpu] } else { &[Self::Cpu] }
+    }
+
+    pub fn codec(self) -> &'static str {
+        match self {
+            Self::Nvenc => "h264_nvenc",
+            Self::Amf => "h264_amf",
+            Self::QuickSync => "h264_qsv",
+            Self::Cpu => "libx264",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Nvenc => "NVIDIA NVENC",
+            Self::Amf => "AMD AMF",
+            Self::QuickSync => "Intel QSV",
+            Self::Cpu => "CPU",
+        }
+    }
+}
+
 impl Settings {
     // Work on the queued snapshot so choosing a destination preserves the editor canvas.
     pub fn apply_dimensions(self,p:&mut Project) {
@@ -41,26 +68,40 @@ impl Settings {
         cap.min((size*8.0*0.92/p.duration()-0.13).max(1.5))
     }
 
-    pub fn configure(self,cmd:&mut Command,p:&Project,gpu:bool) {
+    pub fn configure(self,cmd:&mut Command,p:&Project,encoder:Encoder) {
         let platform=self.platform!=Platform::Custom;
         let shift=if platform {2} else {(3.0*self.multiplier.log2()).round_ties_even() as i32};
         let rate=self.rate(p);
-        if gpu {
+        cmd.args(["-c:v", encoder.codec()]);
+        if encoder == Encoder::Nvenc {
             let (preset,cq,look)=match self.quality {
                 Quality::Fast=>("p4",23,"0"),Quality::High=>("p5",19,"20"),Quality::Maximum=>("p7",16,"32")
             };
-            cmd.args(["-c:v","h264_nvenc","-preset",preset,"-tune","hq","-rc","vbr","-cq"]).arg((cq-shift).max(10).to_string())
+            cmd.args(["-preset",preset,"-tune","hq","-rc","vbr","-cq"]).arg((cq-shift).max(10).to_string())
                 .args(["-b:v","0","-bf","3"]);
             if self.quality!=Quality::Fast {cmd.args(["-spatial-aq","1","-temporal-aq","1","-rc-lookahead",look]);}
+        } else if matches!(encoder, Encoder::Amf | Encoder::QuickSync) {
+            let (amd, intel) = match self.quality {
+                Quality::Fast => ("speed", "veryfast"),
+                Quality::High => ("balanced", "medium"),
+                Quality::Maximum => ("quality", "slow"),
+            };
+            if encoder == Encoder::Amf {
+                cmd.args(["-usage", "transcoding", "-quality", amd, "-rc", "vbr_peak"]);
+            } else {
+                cmd.args(["-preset", intel]);
+            }
+            // Target below the existing maximum to leave headroom for VBR.
+            cmd.arg("-b:v").arg(format!("{:.2}M", rate * 0.85));
         } else {
             let (preset,crf)=match self.quality {Quality::Fast=>("veryfast",22),Quality::High=>("medium",18),Quality::Maximum=>("slow",15)};
-            cmd.args(["-c:v","libx264","-preset",preset,"-crf"]).arg((crf-shift).max(8).to_string()).args(["-aq-mode","3"]);
+            cmd.args(["-preset",preset,"-crf"]).arg((crf-shift).max(8).to_string()).args(["-aq-mode","3"]);
         }
         cmd.arg("-maxrate").arg(format!("{rate:.1}M")).arg("-bufsize").arg(format!("{:.1}M",rate*2.0))
             .args(["-profile:v","high","-pix_fmt","yuv420p","-c:a","aac","-b:a",if platform {"128k"} else {"256k"}]);
         if platform {
             cmd.args(["-ar","48000","-g"]).arg((p.fps*2.0).round_ties_even().max(1.0).to_string());
-            if !gpu {cmd.args(["-flags","+cgop"]);}
+            if encoder == Encoder::Cpu {cmd.args(["-flags","+cgop"]);}
         }
         if p.export_height>=720 {cmd.args(["-colorspace","bt709","-color_primaries","bt709","-color_trc","bt709","-color_range","tv"]);}
     }
@@ -69,6 +110,27 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn automatic_choices_use_distinct_h264_options_and_always_end_in_cpu() {
+        use Encoder::*;
+        assert_eq!(Encoder::candidates(false), &[Cpu]);
+        assert_eq!(Encoder::candidates(true), &[Nvenc, Amf, QuickSync, Cpu]);
+        for (quality, amd, intel) in [(Quality::Fast,"speed","veryfast"), (Quality::High,"balanced","medium"), (Quality::Maximum,"quality","slow")] {
+            for &encoder in Encoder::candidates(true) {
+                let mut cmd = Command::new("ffmpeg");
+                Settings { quality, ..Settings::default() }.configure(&mut cmd, &Project::default(), encoder);
+                let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
+                let pair = |k, v| args.windows(2).any(|a| a == [k, v]);
+                assert!(pair("-c:v", encoder.codec()) && pair("-pix_fmt", "yuv420p") && pair("-c:a", "aac"));
+                assert_eq!(args.contains(&"-cq"), encoder == Nvenc);
+                assert_eq!(args.contains(&"-crf"), encoder == Cpu);
+                assert_eq!(pair("-rc", "vbr_peak"), encoder == Amf);
+                if encoder == Amf { assert!(pair("-quality", amd)); }
+                if encoder == QuickSync { assert!(pair("-preset", intel)); }
+            }
+        }
+    }
+
     #[test]
     fn android_long_export_matches_reference_budget() {
         let mut p=Project { export_width:2160,export_height:3840,fps:120.0,..Default::default() };
@@ -88,7 +150,7 @@ mod tests {
         settings.apply_dimensions(&mut p);
         let mut cmd=crate::media::background_ffmpeg();
         cmd.args(["-loglevel","error","-f","lavfi","-i","color=size=64x720:rate=60","-f","lavfi","-i","sine=sample_rate=44100"]);
-        settings.configure(&mut cmd,&p,false);
+        settings.configure(&mut cmd,&p,Encoder::Cpu);
         let result=cmd.args(["-t","0.3"]).arg(&path).output().unwrap();
         assert!(result.status.success(),"{}",String::from_utf8_lossy(&result.stderr));
         let info=Command::new("ffprobe").args(["-v","error","-show_streams","-of","json"]).arg(path).output().unwrap();

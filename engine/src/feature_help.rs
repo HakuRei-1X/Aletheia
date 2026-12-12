@@ -157,7 +157,7 @@ pub const FEATURES: &[Feature] = &[
     // Deliver
     f("Export video", "Deliver", "export render mp4 deliver save video", "Choose a preset and file on the Deliver page, then Export. I'll open it for you.", Open(I::Export, "Output")),
     f("Export presets", "Deliver", "portrait 9:16 square 1:1 4:5 720p 1080p preset", "Output sizes on the Deliver page. Ask me: \"make it vertical\".", Open(I::Export, "Output")),
-    f("Hardware encoder", "Deliver", "nvidia nvenc gpu encoder", "Uses the GPU encoder when available.", Prefs("Saving & export", "Encoder")),
+    f("Hardware encoder", "Deliver", "nvidia nvenc amd amf intel quick sync qsv gpu encoder", "Tries NVIDIA NVENC, AMD AMF and Intel Quick Sync, then falls back to CPU.", Prefs("Saving & export", "Encoder")),
     f("Render queue", "Deliver", "queue render jobs cancel retry", "Queued, running and finished exports.", Open(I::Export, "Output")),
     // Preferences
     f("Interface scale", "Preferences", "ui scale size zoom interface", "Makes the whole interface bigger or smaller.", Prefs("Interface", "Interface scale")),

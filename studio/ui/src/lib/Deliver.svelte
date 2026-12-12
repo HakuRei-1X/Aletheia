@@ -148,7 +148,7 @@
     </div>
     <label class="check">
       <input type="checkbox" checked={hardware} disabled={savingHardware} onchange={(event) => setHardware(event.currentTarget)} />
-      <span>NVIDIA hardware encoding with CPU fallback</span>
+      <span title="Automatically tries NVIDIA NVENC, AMD AMF and Intel Quick Sync. Turn off to use CPU only.">Automatic GPU encoding with CPU fallback</span>
     </label>
     <div class="actions">
       <button class="primary" disabled={picking || savingHardware || project.duration <= 0} onclick={start}>Add to render queue…</button>
@@ -165,7 +165,7 @@
       <div class="job">
         <div class="row">
           <strong title={job.path}>{name}</strong>
-          <span class:done={job.status === 'done'}>{status[job.status]}{job.status === 'running' ? ` ${percent}%` : ''}</span>
+          <span class:done={job.status === 'done'}>{job.encoder ? `${job.encoder} · ` : ''}{status[job.status]}{job.status === 'running' ? ` ${percent}%` : ''}</span>
         </div>
         {#if job.status === 'running' || job.status === 'cancelling'}
           <div class="progress" role="progressbar" aria-label={`Rendering ${name}`} aria-valuenow={percent} aria-valuemin="0" aria-valuemax="100">

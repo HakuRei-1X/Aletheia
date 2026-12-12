@@ -987,6 +987,7 @@ impl NativeEditor {
         if let Some(receiver) = &self.export_events {
             while let Ok(event) = receiver.try_recv() {
                 match event {
+                    export::ExportEvent::Encoding(_) => {},
                     export::ExportEvent::Progress(p) => self.export_progress = Some(p),
                     export::ExportEvent::Done(path) => {
                         self.status = format!("Export saved to {}", path.display());
@@ -1858,7 +1859,7 @@ impl NativeEditor {
                         }
                     });
                     self.export_settings.controls(ui,self.project.duration());
-                    ui.checkbox(&mut self.hardware_export, "NVIDIA hardware encoder (fallback to CPU)");
+                    ui.checkbox(&mut self.hardware_export, "Automatic GPU encoding (fallback to CPU)");
                     if ui.add_enabled(self.project.duration() > 0.0,
                         crate::workspace_ui::primary("Export / Add to queue...")).clicked() { self.export(); }
                     if self.project.duration() <= 0.0 { ui.small("Add media or lyrics to export video."); }

@@ -1,11 +1,11 @@
 //! MP4 output uses the exact same `render::prepare()` graph as live preview.
 //! Only the final destination differs: H.264/AAC instead of RGB display frames.
-use crate::{media::background_ffmpeg, model::Project, render::{self, RenderTarget}};
+use crate::{encoding::Encoder, media::background_ffmpeg, model::Project, render::{self, RenderTarget}};
 use std::{io::{BufRead, BufReader}, path::{Path, PathBuf}, process::Stdio,
           sync::{mpsc::Sender, Arc, atomic::{AtomicBool, Ordering}}, thread, time::Duration};
 
 #[derive(Debug)]
-pub enum ExportEvent { Progress(f32), Done(PathBuf), Cancelled, Error(String) }
+pub enum ExportEvent { Encoding(Encoder), Progress(f32), Done(PathBuf), Cancelled, Error(String) }
 
 #[derive(Clone)]
 pub struct ExportRequest {
@@ -30,9 +30,34 @@ pub fn start_export(request: ExportRequest, send: Sender<ExportEvent>) -> Arc<At
     cancel
 }
 
+/// A compiled-in FFmpeg encoder can still be unusable without a matching
+/// device, driver, or supported output size. Probe without reading media.
+fn available(request: &ExportRequest, encoder: Encoder, cancel: &AtomicBool) -> bool {
+    if encoder == Encoder::Cpu { return true; }
+    let p = &request.project;
+    let mut cmd = background_ffmpeg();
+    let picture = format!("color=size={}x{}:rate={}", p.export_width, p.export_height, p.fps);
+    cmd.args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", &picture]);
+    request.settings.configure(&mut cmd, p, encoder);
+    let Ok(mut child) = cmd.args(["-an", "-frames:v", "1", "-f", "null", "-"])
+        .stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if !cancel.load(Ordering::Acquire) && started.elapsed() < Duration::from_secs(8) =>
+                thread::sleep(Duration::from_millis(30)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
 fn export(request: &ExportRequest, tx: &Sender<ExportEvent>, cancel: &AtomicBool) -> Result<bool, String> {
     let project = &request.project;
-    let nvenc = request.hardware;
     let duration = project.duration();
     if duration <= 0.0 {
         return Err("The timeline is empty".into());
@@ -42,7 +67,9 @@ fn export(request: &ExportRequest, tx: &Sender<ExportEvent>, cancel: &AtomicBool
         .tempfile_in(parent).map_err(|e| format!("Cannot create export file: {e}"))?.into_temp_path();
     let job = render::prepare(project, RenderTarget::Export, true)?;
     let mut last_error = "Unknown export failure".to_string();
-    for gpu in [nvenc, false].into_iter().take(if nvenc { 2 } else { 1 }) {
+    for &encoder in Encoder::candidates(request.hardware) {
+        if cancel.load(Ordering::Acquire) { return Ok(false); }
+        if !available(request, encoder, cancel) { continue; }
         if cancel.load(Ordering::Acquire) { return Ok(false); }
         let mut cmd = background_ffmpeg();
         cmd.args(["-hide_banner", "-loglevel", "error", "-stats_period", "0.3",
@@ -50,7 +77,8 @@ fn export(request: &ExportRequest, tx: &Sender<ExportEvent>, cancel: &AtomicBool
         render::add_inputs(&mut cmd, project);
         cmd.arg(crate::media::graph_file_option()).arg(&job.script)
             .args(["-map", "[vout]", "-map", "[aout]"]);
-        request.settings.configure(&mut cmd,project,gpu);
+        request.settings.configure(&mut cmd, project, encoder);
+        let _ = tx.send(ExportEvent::Encoding(encoder));
         cmd.arg("-r").arg(project.fps.to_string())
             .args(["-movflags", "+faststart"])
             .arg("-t").arg(format!("{:.5}", project.duration()))
@@ -100,8 +128,8 @@ mod tests {
     use std::{process::Command, sync::mpsc};
 
     #[test]
-    #[ignore = "requires FFmpeg and FFprobe; checks NVIDIA when available"]
-    fn hardware_request_uses_nvenc_or_falls_back_to_cpu() {
+    #[ignore = "requires FFmpeg and FFprobe; checks available H.264 encoders"]
+    fn hardware_request_uses_available_encoder_or_falls_back_to_cpu() {
         let directory = tempfile::tempdir().unwrap();
         let audio = directory.path().join("song.wav");
         let generated = background_ffmpeg()
@@ -116,19 +144,23 @@ mod tests {
             };
             let settings = crate::encoding::Settings::default();
             let picture = format!("color=size={width}x{height}:rate=48:duration=0.25");
-            let mut hardware_probe = background_ffmpeg();
-            hardware_probe.args(["-v", "error", "-f", "lavfi", "-i", &picture]);
-            settings.configure(&mut hardware_probe, &project, true);
-            let nvenc_works = hardware_probe.args(["-an", "-f", "null", "-"]).output().unwrap().status.success();
+            let expected = Encoder::candidates(true).iter().copied().find(|&candidate| {
+                let mut probe = background_ffmpeg();
+                probe.args(["-v", "error", "-f", "lavfi", "-i", &picture]);
+                settings.configure(&mut probe, &project, candidate);
+                probe.args(["-an", "-f", "null", "-"]).output().unwrap().status.success()
+            }).expect("a working encoder");
 
             let path = directory.path().join(format!("{width}x{height}.mp4"));
             let request = ExportRequest { project, path: path.clone(), hardware: true, settings };
             let (tx, rx) = mpsc::channel();
             let cancel = start_export(request, tx);
+            let mut reported = None;
             loop {
                 match rx.recv_timeout(Duration::from_secs(30)) {
                     Ok(ExportEvent::Done(saved)) => { assert_eq!(saved, path); break; }
                     Ok(ExportEvent::Progress(_)) => (),
+                    Ok(ExportEvent::Encoding(codec)) => reported = Some(codec),
                     Ok(event) => panic!("Unexpected export outcome: {event:?}"),
                     Err(failure) => {
                         cancel.store(true, Ordering::Release);
@@ -149,7 +181,8 @@ mod tests {
             assert_eq!(video["r_frame_rate"], "48/1");
             assert!(streams.iter().any(|stream| stream["codec_name"] == "aac"));
             let encoder = video["tags"]["encoder"].as_str().unwrap_or_default();
-            let expected = if nvenc_works { "h264_nvenc" } else { "libx264" };
+            assert_eq!(reported, Some(expected));
+            let expected = expected.codec();
             assert!(encoder.contains(expected), "expected {expected} for {width}×{height}, got {encoder}");
             println!("{width}×{height}, 48 fps: {encoder}");
         }
