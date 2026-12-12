@@ -17,6 +17,18 @@ verify live delivery. Do not assume any reporting relationship with Microsoft.
 Test wider web search with a configured key when available. Continue the
 project context work at step 5 below.
 
+## Aletheia 0.9.51 selection and phrase checks
+
+Run tests/studio-worker-plan.mjs with the five-second video fixture.
+Check a real local two-action request, then split at 1 and 3 seconds.
+Select the middle clip with the playhead on the first. Keep must mute
+only the middle clip. Undo must restore all three. A loopback provider
+then tries an invalid selection, a neighbor, an inverted mute, unrelated
+volume and a broad mute. Only the broad mute may be narrowed to the
+selection. Check the next prompt for the kept ID. The lyric fixture
+in tests/studio-lyric-phrasing.mjs also exercises “pairs of words”
+after two earlier three-word proposals.
+
 ## Studio 0.9.48 informal edits
 
 The shared planner passes unmatched words on for interpretation. Classic
@@ -126,12 +138,13 @@ scratch. Do not treat a successful speech test as proof of singing accuracy.
    EDIT_WORDS cutoff for unmatched nonempty requests with guarded model
    routing. Ask a short clarification for ambiguous targets. If the local
    model is unavailable, explain what can run and how to enable it.
-5. **Supply relevant project context.** Existing chat includes short
-   history, up to 24 clips and caption excerpts, look names and basic
-   style values. Include selected items even beyond that window, song and
-   tracks with names, starts, gain and mute, beats, ducking, aspect, format,
-   active looks and effects, and the last offered and kept changes. Budget
-   tokens for the reply. Treat all project and transcript content as data.
+5. **Supply relevant project context.** The shared engine now sends at most
+   2 KiB of project data, request and history to chat and worker plans.
+   Selection details take priority over timeline samples, including items
+   beyond the first 24. The snapshot includes format, audio, beats, ducking,
+   current styling, sampled effects and recent offered and kept draft summaries
+   as space allows. A draft summary records a past action. It cannot establish
+   whether an edit is still applied after manual changes or Undo. See step 8.
 6. **Add Stop inside the composer.** Implemented in 0.9.46. Mirror busy and Stop in both windows.
    Scope cancel_celine to one turn. Cancel its Whisper job, kill and reap
    its local inference process, or abort its server request. Do not stop

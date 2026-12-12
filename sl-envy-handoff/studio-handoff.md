@@ -17,11 +17,29 @@ and [Céline plan and acceptance checks](../CELINE-GOAL.md). The original 101
 Classic checks passed. The expanded goal is open. The readiness entry
 below is historical. Keep Exact playback and the existing visual design.
 
-Next, improve project and selection context in Céline. Continue
+Next, preserve compatible Céline drafts across unrelated edits. Continue
 investigating 1440p120 playback drops. Cover every user-facing Studio command,
 portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
+
+## Aletheia 0.9.51 · 2026-12-13
+
+111/117 done (94.9%). Five partial and one missing. 323 default tests
+passed. Verified a real local model with a combined mute and volume change,
+then muting only the selected middle clip with the playhead on clip one.
+Checked Keep, Undo, rejection of the wrong target and unexpected actions,
+and a follow-up with the previous kept ID. The six-word lyric cue split
+into three pairs with the local model and two groups of three with the
+built-in Impact shortcut. Internal timings remain estimates. Also checked
+help, Review, pop-out, Stop, Windows setup, import and all six icon sizes.
+FFmpeg and the AI runtimes remain separate. Both release files are unsigned.
+
+Median 640×360 scrub frame latency across 12 seeks per build, two passes
+in opposite order on native-scrub.json with tests/studio-scrub-latency.mjs,
+was 11.65 ms (.48), 10.85 (.49), 10.65 (.50), 10.60 (.51). Overlapping
+ranges and no playback code changes. These results do not establish an
+FPS gain. Continue testing 1440p120 separately.
 
 ## Aletheia 0.9.50 · 2026-12-13
 
