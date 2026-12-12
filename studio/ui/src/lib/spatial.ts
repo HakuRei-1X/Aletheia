@@ -8,11 +8,43 @@ void main() {
 
 const fragment = `#version 300 es
 precision highp float;
+precision highp int;
+uniform uint frameSeed;
+uniform float levels;
 uniform sampler2D frame;
 uniform vec2 raster, grid, fit;
 uniform float displacement;
 uniform int stage;
 out vec4 result;
+
+// FFmpeg allf=t+u adds independent integer noise to the three YUV planes.
+// Each 2x2 group shares chroma on the export graph's 4:2:0 surface.
+float noiseAt(uvec2 p, uint plane) {
+  uint n = (p.x * 1664525u) ^ (p.y * 1013904223u) ^ frameSeed ^ plane;
+  n ^= n >> 16u;
+  n *= 0x7feb352du;
+  n ^= n >> 15u;
+  n *= 0x846ca68bu;
+  n ^= n >> 16u;
+  return floor(float(n >> 8u) * (levels / 16777216.)) - floor(levels * .5);
+}
+
+vec2 chroma(vec2 cell) {
+  uvec2 uv = uvec2(clamp(cell, vec2(0.), raster*.5 - 1.));
+  return vec2(noiseAt(uv, 2u), noiseAt(uv, 3u));
+}
+
+vec3 grain(vec2 p) {
+  uvec2 xy = uvec2(p);
+  float y = noiseAt(xy, 1u) / 219.;
+  // Reconstruct the chroma plane at luma sample centers. Nearest-neighbor
+  // chroma exaggerates blue speckles compared with the settled preview.
+  vec2 q = p * .5 - .5, base = floor(q), w = fract(q);
+  vec2 uv = mix(mix(chroma(base), chroma(base+vec2(1,0)), w.x),
+                mix(chroma(base+vec2(0,1)), chroma(base+vec2(1,1)), w.x), w.y) / 224.;
+  float u = uv.x, v = uv.y;
+  return vec3(y) + vec3(1.402*v, -.344136*u - .714136*v, 1.772*u);
+}
 
 vec3 source(vec2 p) {
   vec2 uv = (p / raster - .5) / fit + .5;
@@ -31,6 +63,7 @@ void main() {
     vec2 dx = vec2(displacement, 0.);
     vec3 c = sampleAt(p);
     if (displacement > 0.) c = vec3(sampleAt(p+dx).r, c.g, sampleAt(p-dx).b);
+    if (levels > 1.) c += grain(p);
     result = vec4(c, 1.);
     return;
   }
@@ -48,7 +81,7 @@ void main() {
   result = vec4(sum / span, 1.);
 }`;
 
-export function spatialRenderer(canvas: HTMLCanvasElement, w: number, h: number, size: number, shift: number) {
+export function spatialRenderer(canvas: HTMLCanvasElement, w: number, h: number, size: number, shift: number, levels: number) {
   canvas.width = w;
   canvas.height = h;
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false });
@@ -87,6 +120,8 @@ export function spatialRenderer(canvas: HTMLCanvasElement, w: number, h: number,
   const stage = uniform('stage'), fit = uniform('fit');
   gl.uniform2f(uniform('raster'), w, h);
   gl.uniform2f(uniform('grid'), x, y);
+  const seed = uniform('frameSeed');
+  gl.uniform1f(uniform('levels'), levels);
   gl.uniform1f(uniform('displacement'), shift);
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
   const pass = (index: number, src: WebGLTexture, dest: WebGLTexture | null, width: number, height: number) => {
@@ -98,7 +133,8 @@ export function spatialRenderer(canvas: HTMLCanvasElement, w: number, h: number,
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
   return {
-    draw(video: HTMLVideoElement) {
+    draw(video: HTMLVideoElement, mediaTime: number) {
+      gl.uniform1ui(seed, Math.round(mediaTime * 1000));
       const ratio = video.videoWidth * h / (video.videoHeight * w);
       gl.uniform2f(fit, Math.min(1, ratio), Math.min(1, 1 / ratio));
       gl.bindTexture(gl.TEXTURE_2D, input);

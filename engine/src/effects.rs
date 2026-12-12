@@ -132,6 +132,11 @@ impl Default for VideoEffects {
 }
 
 impl VideoEffects {
+    /// Strength passed to FFmpeg's temporal uniform noise filter.
+    pub fn grain_strength(&self) -> Option<f64> {
+        (self.grain > 0.5).then_some(self.grain * 0.6)
+    }
+
     pub fn pixel_size(&self) -> u32 {
         self.pixelate.clamp(0.0, 60.0) as u32
     }
@@ -320,7 +325,7 @@ impl VideoEffects {
             filters.push(format!("format=gbrp,rgbashift=rh=-{px}:bh={px},format=yuv420p"));
         }
         if self.sharpen > 0.5 { filters.push(format!("unsharp=lx=5:ly=5:la={:.3}", self.sharpen/50.0)); }
-        if self.grain > 0.5 { filters.push(format!("noise=alls={:.1}:allf=t+u", self.grain*0.6)); }
+        if let Some(noise) = self.grain_strength() { filters.push(format!("noise=alls={noise:.1}:allf=t+u")); }
         if self.vignette > 0.5 { filters.push(format!("vignette=angle={:.4}", std::f64::consts::PI*(0.5-self.vignette*0.00375))); }
         filters
     }

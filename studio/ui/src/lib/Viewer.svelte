@@ -71,12 +71,13 @@
   let renderer = $state.raw<ReturnType<typeof spatialRenderer>>();
   const pixel = $derived(plan?.grade?.pixel_size ?? 0);
   const shift = $derived(plan?.grade?.channel_shift ?? 0);
-  const spatial = $derived(canNative && (pixel >= 2 || shift > 0));
+  const grain = $derived(plan?.grade?.grain_levels ?? 0);
+  const spatial = $derived(canNative && (pixel >= 2 || shift > 0 || grain > 1));
   $effect(() => {
     if (!surface || !project || !spatial) return;
     const target = surface;
     try {
-      const pass = spatialRenderer(target, project.width, project.height, pixel, shift);
+      const pass = spatialRenderer(target, project.width, project.height, pixel, shift, grain);
       renderer = pass;
       target.addEventListener('webglcontextlost', onspatialerror);
       return () => {
@@ -90,17 +91,22 @@
     const video = videos[shown], pass = renderer;
     if (!live || !video || !pass) return;
     let id = 0;
-    const draw = () => {
+    const draw = (time: number) => {
       if (video.readyState < 2) return;
-      try { pass.draw(video); } catch { onspatialerror(); }
+      try { pass.draw(video, time); } catch { onspatialerror(); }
     };
-    const next = () => { draw(); id = video.requestVideoFrameCallback(next); };
-    video.addEventListener('seeked', draw);
+    const next: VideoFrameRequestCallback = (_, frame) => {
+      draw(frame.mediaTime);
+      id = video.requestVideoFrameCallback(next);
+    };
+    const seek = () => draw(video.currentTime);
+    video.addEventListener('seeked', seek);
     video.addEventListener('error', onspatialerror);
-    next();
+    seek();
+    id = video.requestVideoFrameCallback(next);
     return () => {
       video.cancelVideoFrameCallback(id);
-      video.removeEventListener('seeked', draw);
+      video.removeEventListener('seeked', seek);
       video.removeEventListener('error', onspatialerror);
     };
   });

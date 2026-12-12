@@ -237,7 +237,7 @@ impl ProjectView {
             path: path.map(|p| p.display().to_string()).unwrap_or_default(),
             duration,
             full_duration: full,
-            fast_spatial: fx.pixel_size() >= 2 || fx.channel_shift(project.export_height).is_some(),
+            fast_spatial: crate::native::spatial_effects(project),
             exact_picture_reason: crate::native::exact_picture_reason(project),
             fps: project.fps,
             width: project.export_width,

@@ -750,7 +750,7 @@ export interface NativePlan {
   look: { size: number; bold: boolean; italic: boolean; uppercase: boolean; outline: number; outline_color: string; color: string; margin: number; vertical: 'top' | 'middle' | 'bottom'; height: number };
   grade?: NativeGrade; adjustments?: NativeAdjust[]; images?: NativeImage[]; bars?: NativeBars[];
 }
-export interface NativeGrade { pixel_size?: number; channel_shift?: number; brightness: number; contrast: number; saturation: number; hue: number; grayscale: number; sepia: number; invert: number; blur: number; vignette: number;
+export interface NativeGrade { grain_levels?: number; pixel_size?: number; channel_shift?: number; brightness: number; contrast: number; saturation: number; hue: number; grayscale: number; sepia: number; invert: number; blur: number; vignette: number;
   zoom: number; rotation: number; flip_h: boolean; flip_v: boolean; shake: number; shake_speed: number; color?: NativeColorGrade }
 export interface NativeColorGrade {
   gains: [number, number, number] | null; gamma: number | null; posterize: number | null;
