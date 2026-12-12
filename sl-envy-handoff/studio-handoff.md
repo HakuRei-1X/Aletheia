@@ -1,5 +1,33 @@
 # Sl-Envy Studio handoff
 
+## Studio 0.9.32 · 2026-12-12
+
+The timeline menu and blade target the clicked layer. Use Ctrl+C and Ctrl+V
+to copy video within a project and paste at the playhead. Ctrl+D duplicates
+video, audio or bars. The clip menu changes tracks and detaches audio.
+The Inspector now edits source in/out, timeline position, pinning and track.
+Double-click a video gap to close it. Shift includes later audio, unlocked
+lyrics, images and slow ranges. Close gaps moves only video by default.
+
+Windows tested these gestures and history with tests/studio-timeline.mjs.
+The six-page smoke test passed. Default suites passed 199 Classic/engine,
+30 Studio and 15 frontend tests, with 61 Rust cases ignored. Svelte check
+reported zero warnings or errors.
+
+Distribute Sl-Envy-Studio-0.9.32-Setup.exe for Windows x64. This unsigned
+per-user installer can download WebView2 if needed. The installed app matched
+the portable executable and needed no WebView2Loader.dll. The test install
+opened with FFmpeg unavailable and reported a missing dependency on video
+import. It imported the same MP4 when FFmpeg was on PATH. Uninstall passed.
+A clean Windows system without WebView2 remains untested. For media import,
+Exact preview and export, provide ffmpeg.exe on PATH or beside the installed
+sl-envy-studio.exe. The import error still uses the Classic filename.
+Whisper and Céline models remain separate.
+
+The parity audit has 80 done, 21 partial and zero missing. Keep Studio in
+preview. Remaining work includes timeline fades, playback effects, editing
+workflows, shortcuts and long-session validation.
+
 ## Studio 0.9.31 · 2026-12-12
 
 Deliver's existing hardware toggle now probes H.264 encoders in the order

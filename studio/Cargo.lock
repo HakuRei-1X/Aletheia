@@ -3475,7 +3475,7 @@ dependencies = [
 
 [[package]]
 name = "sl-envy-studio"
-version = "0.9.31"
+version = "0.9.32"
 dependencies = [
  "image",
  "rfd",

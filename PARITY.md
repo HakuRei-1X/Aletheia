@@ -3,9 +3,7 @@
 Reference: Classic 0.9.9. Audit baseline: Studio 0.9.18 (`51ed562`), which includes
 the two PC commits after remote `studio-0.9` (`f32a5a1`). The local 2026-12-09
 handoff describes 0.9.3, so the audit also uses the current source and
-[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes Studio 0.9.19
-Audio, 0.9.20 Deliver, 0.9.21 Look, 0.9.22 Lyrics, 0.9.23 Preferences
-and 0.9.24 Céline changes.
+[`tests/VALIDATION.md`](tests/VALIDATION.md). Status includes changes through Studio 0.9.32.
 
 **Done** means the equivalent action is wired through Studio's UI and backend.
 **Partial** means some behavior, controls, shortcuts, or required verification
@@ -54,16 +52,16 @@ Studio: [Library](studio/ui/src/lib/Library.svelte), [Viewer](studio/ui/src/lib/
 | Type a timecode, set preview volume/mute and preview scale | Partial | Typed timecode, viewer mute and Lite render scaling are wired. Dedicated preview volume and zoom remain. |
 | Click a caption, context-edit it, drag/reset caption placement | Done | Windows verified click-to-edit, right-click editing, dragging, reset and undo/redo. Placement uses Classic's inherited look scope. |
 | Timeline seek, clip/item move, trim edges and blade | Done | Timeline pointer handlers and shared edit and drag commands. |
-| Clip cut, join, duplicate, copy/paste, delete, layer raise/lower | Partial | Cut, join and delete are available. Duplicate, copy/paste and explicit layer raise/lower are absent. |
-| Clip/source properties: speed, source range, timeline position, audio mute | Partial | Speed and mute are editable in the Inspector, source range is read-only there, and position and trim are edited on the timeline. |
+| Clip cut, join, duplicate, copy/paste, delete, layer raise/lower | Done | The timeline menu targets the clicked layer. Ctrl+C copies the selected clip, Ctrl+V pastes at the playhead and Ctrl+D duplicates clips, audio tracks and bars. The clipboard is scoped to the project. |
+| Clip/source properties: speed, source range, timeline position, audio mute | Done | The Inspector edits speed, source in/out, pinning, timeline start, track and mute. Source trims respect known media bounds and clamp fades. |
 | Duration/speed ramps, velocity ramp, local slow motion and frame blending | Partial | Existing timed slow ranges display on the effects lane. Classic creation and detailed editing controls are outstanding. |
-| Gap hover/seek, double-click and close gaps | Partial | Empty-space seeking and Close gaps tool exist. Classic's gap-specific double-click action is absent. |
+| Gap hover/seek, double-click and close gaps | Done | Double-click a hatched gap to close it. Shift also moves later audio, unlocked lyrics, images and slow ranges. Close gaps moves video only. |
 | Waveform, video filmstrip and visual fade handles | Partial | Waveforms and thumbnails are present. Per-item fades are numeric; validate filmstrip sampling and add Classic fade gestures. |
 | Ruler, overview, zoom/fit and follow | Partial | Ruler, scrolling, zoom and fit shortcuts are wired. Classic's overview and a dedicated follow control remain. |
 | Snap edges/playhead, bypass, beats | Done | Timeline snap, Alt bypass, beat markers and snap-to-beat. |
 | Detect beats, cut on 1/2/4 beats and snap existing cuts | Done | Tools and shared project edits. Windows worker smoke test is outstanding. |
 | Show tracks, mute video/audio, lock lyrics, mix game audio | Done | Tools checkboxes and shared project flags. |
-| Track settings and adjustable lane heights | Partial | Switches exist. Dedicated staged settings and separate lane heights are absent. |
+| Track settings and adjustable lane heights | Partial | Preferences has separate video and audio height sliders. Dedicated staged track settings remain outstanding. |
 | Text, audio, image and timed effects as selectable timeline items | Done | The 0.9.18 view adds derived items for more effects. Editing capabilities are tracked separately below. |
 
 ## Audio
@@ -77,7 +75,7 @@ Classic inventory: [Audio inspector and timeline](src/main.rs),
 | Audio page and mixer track selector | Done | The Studio Audio page lists the main song and each track, including tracks outside the current output range. |
 | Track add, trim, gain, mute, fades and delete | Done | Audio's mixer and the timeline share the Inspector's controls and the same edit history. |
 | Add/replace, remove and adjust main song gain | Done | The Audio page can pick and probe a main song, set gain and undo replacement or removal. |
-| Mute video sound or detach to an audio track | Partial | Video Inspector can mute a clip. Detach is absent. |
+| Mute video sound or detach to an audio track | Done | The clip menu detaches active audio to a track, preserving trim, speed, start time and fades. Undo restores the original sound. |
 | Music ducking enable, level, ramp and caption-derived ranges | Done | Audio applies the shared ducking model. Fast preview handles both ramps and Exact shares the export mix. |
 | Mix gameplay under music and stop at the last audio/video item | Done | The mixer exposes both switches. Export end is marked independently from the editable tail. |
 | Detect beats from music on the Audio page | Done | Audio and Tools use the selected track or default music. Windows detected 14 beats on a separate percussion track. Tests cover trim, speed and split snapping. |
@@ -198,6 +196,16 @@ and [timeline zoom](src/viewport.rs). Studio source: [key handler](studio/ui/src
 | Every page and shortcut on Windows | Partial | Windows tests navigated all six pages and verified split, undo/redo, save, fullscreen and timeline tool shortcuts. Windows Save As, Save export and saving after undo passed. Remaining shortcuts and other native dialogs still need coverage. |
 | Undo/redo, timing, stutter and memory | Partial | Windows verified caption position undo/redo, typed timecode and keyboard seeking. A 144-seek cache test passed with 81 KiB retained in the WebView JS heap after collection. Long playback and process-wide memory checks remain. |
 | LRCLIB, Whisper and Céline with real data | Done | Live LRCLIB, local Whisper and the installed Céline model were exercised in Studio on Windows. |
+
+### Windows checks for 0.9.32
+
+The Windows timeline test in tests/studio-timeline.mjs exercised both gap
+gestures, overlapping video layers, targeted cut/join, track changes,
+detach, unmute, copy/paste, duplicate and undo/redo. The six-page smoke
+test passed on the same executable. The NSIS install matched the portable
+binary and passed uninstall. Studio opened with FFmpeg absent from the test
+environment. Importing an MP4 reported missing FFmpeg. Restoring FFmpeg
+to PATH allowed the same installed app to import the same file.
 
 ### Windows checks for 0.9.31
 
