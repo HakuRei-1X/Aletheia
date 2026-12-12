@@ -65,6 +65,7 @@ struct Shared {
     revision: u64,
     wanted: Option<(Request, u64)>,
     next_request: u64,
+    last_exact: u64,
     published_request: u64,
     cache: FrameCache,
     latest: Option<Arc<Vec<u8>>>,
@@ -74,6 +75,19 @@ struct Shared {
 }
 
 impl Shared {
+    // Both workers share a single newest request. A slow Exact render
+    // must never hold the native scrub reader or replace a newer draft.
+    fn take_request(&mut self, draft: bool) -> Option<(Request, u64)> {
+        if self.wanted?.0.draft != draft { return None; }
+        self.wanted.take()
+    }
+
+    fn superseded(&self, request: Request, ticket: u64, revision: u64) -> bool {
+        self.revision != revision || self.published_request > ticket ||
+            (!request.draft && self.next_request > ticket) ||
+            (request.draft && self.last_exact > ticket)
+    }
+
     fn publish_still(&mut self, ticket: u64, image: Option<Arc<Vec<u8>>>) -> Option<u64> {
         if ticket < self.published_request { return None; }
         self.published_request = ticket;
@@ -107,14 +121,16 @@ pub struct Frames {
 impl Frames {
     pub fn start(app: AppHandle) -> Self {
         let shared = Arc::new((Mutex::new(Shared::default()), Condvar::new()));
-        let worker = Arc::clone(&shared);
         let news = Arc::new(Condvar::new());
-        let notify = Arc::clone(&news);
-        let handle = app.clone();
-        thread::Builder::new()
-            .name("studio-preview".into())
-            .spawn(move || run(handle, worker, notify))
-            .expect("start the preview worker");
+        for (name, draft) in [("studio-preview", false), ("studio-scrub", true)] {
+            let worker = Arc::clone(&shared);
+            let notify = Arc::clone(&news);
+            let handle = app.clone();
+            thread::Builder::new()
+                .name(name.into())
+                .spawn(move || run(handle, worker, notify, draft))
+                .expect("start the preview worker");
+        }
         Self { app, shared, news }
     }
 
@@ -154,7 +170,7 @@ impl Frames {
         shared.latest = None;
         shared.cache = FrameCache::default();
         shared.wanted = None;
-        wake.notify_one();
+        wake.notify_all();
     }
 
     pub fn request(&self, at: f64, width: u32, height: u32, draft: bool) {
@@ -165,6 +181,7 @@ impl Frames {
         let request = Request { at, width: width & !1, height: height & !1, draft };
         shared.next_request += 1;
         let ticket = shared.next_request;
+        if !draft { shared.last_exact = ticket; }
         if let Some(image) = shared.cache.get(request) {
             shared.wanted = None;
             let id = shared.publish_still(ticket, Some(image.jpeg)).expect("latest request is publishable");
@@ -173,7 +190,7 @@ impl Frames {
             let _ = self.app.emit("frame", FrameEvent { id, at, ms: 0, error: None, run_id: None, cached: true, native_draft: image.native_draft });
         } else {
             shared.wanted = Some((request, ticket));
-            wake.notify_one();
+            wake.notify_all();
         }
     }
 
@@ -189,7 +206,7 @@ impl Frames {
     }
 }
 
-fn run(app: AppHandle, shared: Arc<(Mutex<Shared>, Condvar)>, news: Arc<Condvar>) {
+fn run(app: AppHandle, shared: Arc<(Mutex<Shared>, Condvar)>, news: Arc<Condvar>, draft: bool) {
     let (lock, wake) = &*shared;
     #[cfg(windows)]
     let mut native = crate::native_draft::NativeDraft::default();
@@ -197,9 +214,8 @@ fn run(app: AppHandle, shared: Arc<(Mutex<Shared>, Condvar)>, news: Arc<Condvar>
         let (request, ticket, project, revision) = {
             let mut state = lock.lock().unwrap();
             loop {
-                match (state.wanted, state.project.clone()) {
+                match (state.take_request(draft), state.project.clone()) {
                     (Some((request, ticket)), Some(project)) => {
-                        state.wanted = None;
                         break (request, ticket, project, state.revision);
                     }
                     _ => state = wake.wait(state).unwrap(),
@@ -207,10 +223,7 @@ fn run(app: AppHandle, shared: Arc<(Mutex<Shared>, Condvar)>, news: Arc<Condvar>
             }
         };
         let began = Instant::now();
-        let superseded = |state: &Shared| {
-            state.revision != revision || state.published_request > ticket
-                || (request.draft && state.wanted.is_some_and(|(wanted, _)| !wanted.draft))
-        };
+        let superseded = |state: &Shared| state.superseded(request, ticket, revision);
         #[cfg(windows)]
         let native_jpeg = if request.draft {
             native.jpeg(&project, request.at, request.width, request.height, || superseded(&lock.lock().unwrap()))
@@ -270,6 +283,26 @@ mod tests {
         cache.insert(frame(1.0), picture(9));
         assert_eq!(cache.get(draft).unwrap().jpeg[0], 7);
         assert!(!cache.get(frame(1.0)).unwrap().native_draft);
+    }
+
+    #[test]
+    fn scrub_does_not_queue_behind_a_settled_render() {
+        let mut state = Shared::default();
+        let still = frame(2.0);
+        let draft = Request { draft:true, ..frame(3.0) };
+        state.next_request = 1;
+        state.wanted = Some((still, 1));
+        assert!(state.take_request(true).is_none());
+        assert_eq!(state.take_request(false).unwrap().1, 1);
+        state.next_request = 2;
+        state.wanted = Some((draft, 2));
+        assert_eq!(state.take_request(true).unwrap().1, 2);
+        assert!(state.superseded(still, 1, 0));
+        assert!(!state.superseded(draft, 2, 0));
+        state.last_exact = 3;
+        assert!(state.superseded(draft, 2, 0));
+        state.revision += 1;
+        assert!(state.superseded(still, 3, 0));
     }
 
     #[test]
