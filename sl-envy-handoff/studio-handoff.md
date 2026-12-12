@@ -1,5 +1,21 @@
 # Sl-Envy Studio handoff
 
+## Studio 0.9.29 · 2026-12-12
+
+Fast playback applies temperature, tint, luma gamma, posterize and duotone
+to the WebView's decoded video. The effect values come from the same engine
+functions used by Exact. Windows SDR color patches averaged 1.7 to 4.0 of
+255 channel levels from Exact across the verified grades. A 720p moving clip
+with Fast grading reported 53 decoded frames and zero drops over 2.17 seconds.
+
+Posterization after another grade uses Exact because intermediate color
+rounding can change a discrete color band. Pixelate, neon edges, grain,
+RGB split, text effects and some effect combinations also use Exact.
+191 Classic/engine tests, 27 Studio tests and 12 frontend tests passed.
+The Windows build passed the six-page editor smoke test and the installer
+passed a temporary install and uninstall.
+The full Fast parity and regression rows remain open.
+
 ## Studio 0.9.28 · 2026-12-12
 
 Classic and Studio share the Windows Media Foundation decoder. In Studio,
