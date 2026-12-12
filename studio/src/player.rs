@@ -15,8 +15,15 @@ use std::{
 };
 use tauri::{AppHandle, Emitter};
 
-/// The highest picture rate the stream asks for; the viewer rarely needs more.
-const MAX_FPS: f64 = 30.0;
+const MAX_FPS: f64 = 120.0;
+
+// Fit, rather than cropping one axis or squeezing portrait previews.
+pub fn fit_preview(width:u32,height:u32)->(u32,u32) {
+    let scale = (2560.0 / width.max(height).max(1) as f64)
+        .min(1440.0 / width.min(height).max(1) as f64).min(1.0);
+    let even = |v:u32| (((v as f64 * scale).round() as u32) & !1).max(2);
+    (even(width),even(height))
+}
 
 enum AudioCmd {
     Refresh(Project),
@@ -24,6 +31,7 @@ enum AudioCmd {
     Mute(bool),
     Volume(f32),
     Pause,
+    Rebuffer(Arc<AtomicBool>),
     Position(Sender<Option<f64>>),
 }
 
@@ -55,6 +63,7 @@ impl Audio {
                     Ok(AudioCmd::Mute(muted)) => audio.set_muted(muted),
                     Ok(AudioCmd::Volume(volume)) => audio.set_volume(volume),
                     Ok(AudioCmd::Pause) => audio.pause(),
+                    Ok(AudioCmd::Rebuffer(stop)) => { if !stop.load(Ordering::SeqCst) { audio.pause(); } }
                     Ok(AudioCmd::Position(reply)) => { let _ = reply.send(audio.position()); }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         if let Some(error) = audio.poll() { let _ = app.emit("notice", error); }
@@ -184,47 +193,85 @@ impl Player {
 #[allow(clippy::too_many_arguments)]
 fn stream(project: &Project, frames: &Frames, audio: &Audio, at: f64, width: u32, height: u32,
           stop: &Arc<AtomicBool>, position: &Mutex<f64>, run_id: u32) -> Result<(), String> {
-    let rate = project.fps.clamp(1.0, MAX_FPS);
-    let mut stream = preview::Stream::start(project, width.min(1920), height.min(1080), at, rate)?;
-    let duration = project.duration();
-    let first = stream.next_jpeg()?.ok_or("Could not render the first preview frame.")?;
-    if stop.load(Ordering::SeqCst) { return Ok(()); }
-    frames.show(first, at, run_id);
-    let sound = audio.play_when_ready(at, stop)?;
-    if stop.load(Ordering::SeqCst) { return Ok(()); }
-    let began = Instant::now();
-    let clock = || if sound { audio.position().unwrap_or(at + began.elapsed().as_secs_f64()) }
-                   else { at + began.elapsed().as_secs_f64() };
-    let mut index = 1u64;
-    while let Some(jpeg) = stream.next_jpeg()? {
+    let mut rate = project.fps.clamp(1.0, MAX_FPS);
+    let mut at = at;
+    let (width,height)=fit_preview(width,height);
+    'render: loop {
+        let mut stream = preview::Stream::start(project, width, height, at, rate)?;
+        let duration = project.duration();
+        let first = stream.next_jpeg()?.ok_or("Could not render the first preview frame.")?;
         if stop.load(Ordering::SeqCst) { return Ok(()); }
-        let time = at + index as f64 / rate;
-        index += 1;
-        if time > duration { break; }
-        // Wait for the clock to reach this frame; skip it if the clock already passed it.
-        loop {
+        frames.show(first, at, run_id);
+        let sound = audio.play_when_ready(at, stop)?;
+        if stop.load(Ordering::SeqCst) { return Ok(()); }
+        let began = Instant::now();
+        let clock = || if sound { audio.position().unwrap_or(at + began.elapsed().as_secs_f64()) }
+                       else { at + began.elapsed().as_secs_f64() };
+        let mut index = 1u64;
+        while let Some(jpeg) = stream.next_jpeg()? {
             if stop.load(Ordering::SeqCst) { return Ok(()); }
+            let time = at + index as f64 / rate;
+            index += 1;
+            if time > duration { break; }
+            // Wait for the clock to reach this frame; skip it if the clock already passed it.
+            loop {
+                if stop.load(Ordering::SeqCst) { return Ok(()); }
+                let now = clock();
+                if now + (0.25 / rate).min(0.004) >= time { break; }
+                if began.elapsed().as_secs_f64() > duration - at + 1.0 { break; }
+                thread::sleep(Duration::from_secs_f64((time - now).min(0.02)));
+            }
             let now = clock();
-            if now + 0.004 >= time { break; }
-            thread::sleep(Duration::from_secs_f64((time - now).min(0.02)));
+            if now >= duration || began.elapsed().as_secs_f64() > duration - at + 1.0 { break; }
+            // A late renderer used to discard every remaining frame while the
+            // soundtrack continued. Resync from the master clock at a sustainable
+            // display rate. The graph still evaluates the project at its own FPS.
+            if now - time > 0.25 && duration - now > 0.25 {
+                let Some(next) = reduced_rate(rate) else {
+                    return Err("Live preview is falling behind. Use Preview settings → Prepare Exact preview.".into());
+                };
+                let _ = audio.0.send(AudioCmd::Rebuffer(Arc::clone(stop)));
+                *position.lock().unwrap() = now;
+                at = now;
+                rate = next;
+                continue 'render;
+            }
+            if now - time > 1.5 / rate { continue; }
+            *position.lock().unwrap() = time;
+            frames.show(jpeg, time, run_id);
         }
-        if clock() - time > 1.5 / rate { continue; }
-        *position.lock().unwrap() = time;
-        frames.show(jpeg, time, run_id);
+        // Let the sound reach the end of the timeline before stopping.
+        while !stop.load(Ordering::SeqCst) && clock() < duration - 0.02 && began.elapsed().as_secs_f64() < duration - at + 1.0 {
+            *position.lock().unwrap() = clock().min(duration);
+            thread::sleep(Duration::from_millis(20));
+        }
+        if !stop.load(Ordering::SeqCst) { *position.lock().unwrap() = duration; }
+        return Ok(());
     }
-    // Let the sound reach the end of the timeline before stopping.
-    while !stop.load(Ordering::SeqCst) && clock() < duration - 0.02 && began.elapsed().as_secs_f64() < duration - at + 1.0 {
-        *position.lock().unwrap() = clock().min(duration);
-        thread::sleep(Duration::from_millis(20));
-    }
-    if !stop.load(Ordering::SeqCst) { *position.lock().unwrap() = duration; }
-    Ok(())
+}
+
+fn reduced_rate(rate: f64) -> Option<f64> {
+    (rate > 15.0).then_some((rate / 2.0).max(15.0))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn overloaded_playback_has_bounded_resync_attempts() {
+        assert_eq!(reduced_rate(120.0), Some(60.0));
+        assert_eq!(reduced_rate(24.0), Some(15.0));
+        assert_eq!(reduced_rate(15.0), None);
+    }
+
+    #[test]
+    fn preview_retains_1440p_and_fits_larger_or_vertical_viewports() {
+        assert_eq!(fit_preview(2560,1440),(2560,1440));
+        assert_eq!(fit_preview(2160,3840),(1440,2560));
+        assert_eq!(fit_preview(2560,2560),(1440,1440));
+        assert_eq!(fit_preview(3840,2160),(2560,1440));
+    }
     #[test]
     fn audio_waits_for_the_mix_and_reuses_the_requested_start() {
         let (tx, rx) = mpsc::channel();

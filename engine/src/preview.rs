@@ -4,7 +4,7 @@
 use crate::{media, model::{Clip, Project}, render};
 use std::{
     collections::HashMap,
-    io::{BufReader, Read},
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::Stdio,
     sync::Mutex,
@@ -150,7 +150,7 @@ impl Stream {
         } else {
             cmd.args(["-vsync", "0"]);
         }
-        cmd.args(["-pix_fmt", "yuvj420p", "-c:v", "mjpeg", "-q:v", "3", "-f", "image2pipe", "-"])
+        cmd.args(["-pix_fmt", "yuvj420p", "-c:v", "mjpeg", "-q:v", "2", "-f", "image2pipe", "-"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let mut child = cmd.spawn().map_err(|e| format!("Could not start FFmpeg: {e}"))?;
@@ -174,30 +174,43 @@ impl Drop for Stream {
 /// Reads one JPEG from an MJPEG pipe, from its start marker to its end marker.
 /// Inside the compressed data 0xFF is always followed by 0x00 or a restart
 /// marker, so the first end marker ends the picture.
-fn next_jpeg(reader: &mut impl Read) -> Result<Option<Vec<u8>>, String> {
+fn next_jpeg(reader: &mut impl BufRead) -> Result<Option<Vec<u8>>, String> {
+    // Scan buffered slices and copy once per block. In particular, never
+    // dispatch a Read call and push a Vec element for every compressed byte.
     let mut jpeg = Vec::with_capacity(64 * 1024);
-    let mut byte = [0u8; 1];
-    let mut last = 0u8;
     loop {
-        match reader.read(&mut byte) {
-            Ok(0) => return Ok(None),
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e.to_string()),
+        let block = reader.fill_buf().map_err(|e|e.to_string())?;
+        if block.is_empty() { return Ok(None); }
+        let split = jpeg.last()==Some(&0xff) && block[0]==0xd9;
+        let end = if split {Some(1)} else {block.windows(2).position(|v| v==[0xff,0xd9]).map(|i|i+2)};
+        let n=end.unwrap_or(block.len());
+        jpeg.extend_from_slice(&block[..n]);
+        reader.consume(n);
+        if end.is_some() {
+            if let Some(start)=jpeg.windows(2).position(|v|v==[0xff,0xd8]) {
+                jpeg.drain(..start);
+                return Ok(Some(jpeg));
+            }
+            jpeg.clear();
+        } else if jpeg.len()>64*1024*1024 {
+            return Err("Invalid preview image size.".into());
         }
-        if jpeg.is_empty() {
-            if last == 0xFF && byte[0] == 0xD8 { jpeg.extend_from_slice(&[0xFF, 0xD8]); }
-            last = byte[0];
-            continue;
-        }
-        jpeg.push(byte[0]);
-        if last == 0xFF && byte[0] == 0xD9 { return Ok(Some(jpeg)); }
-        last = byte[0];
     }
 }
 
 fn even(v: u32) -> u32 {
     (v.clamp(64, 3840) / 2) * 2
+}
+
+#[test]
+fn jpeg_boundaries_survive_all_buffer_splits() {
+    let bytes=[0,0xff,0xd8,1,0xff,0,0xd9,0xff,0xd9,0xff,0xd8,2,0xff,0xd9,0xff,0xd8];
+    for capacity in 1..=bytes.len() {
+        let mut input=BufReader::with_capacity(capacity,&bytes[..]);
+        assert_eq!(next_jpeg(&mut input).unwrap().unwrap(),bytes[1..9]);
+        assert_eq!(next_jpeg(&mut input).unwrap().unwrap(),bytes[9..14]);
+        assert_eq!(next_jpeg(&mut input).unwrap(),None);
+    }
 }
 
 #[cfg(test)]
