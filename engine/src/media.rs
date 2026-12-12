@@ -110,7 +110,7 @@ pub fn zero_origin_video_duration(probe: &str) -> Option<f64> {
 
 fn ffmpeg_launch_error(error: std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::NotFound {
-        "FFmpeg was not found. Put ffmpeg.exe next to Sl-Envy.exe or add it to PATH, then retry the import.".into()
+        "FFmpeg was not found. Put ffmpeg.exe in the same folder as the installed editor or add it to PATH, then retry the import.".into()
     } else {
         format!("Unable to run FFmpeg: {error}")
     }
@@ -138,6 +138,13 @@ pub fn probe(path:&Path) -> Result<Clip,String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_ffmpeg_help_applies_to_both_editors() {
+        let message = ffmpeg_launch_error(std::io::ErrorKind::NotFound.into());
+        assert!(message.contains("ffmpeg.exe") && message.contains("PATH"));
+        assert!(!message.contains("Sl-Envy.exe"));
+    }
+
     #[test]
     fn parse_fast_source() {
         let text="Duration: 00:01:30.00, start: 0.000000\n Stream #0:0 Video: h264, yuv420p, 1920x1080, 140 fps, 140 tbr\n Stream #0:1 Audio: aac";
