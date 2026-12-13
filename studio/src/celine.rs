@@ -188,7 +188,7 @@ fn abilities() -> &'static str {
 /// Tells the user what is about to happen, then does it step by step.
 fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seconds: f64, summary: &str, project: &Project, playhead: f64, model: Option<&str>, selected_audio: Option<usize>, targets:Targets) -> Result<Turn, String> {
     let origin=model.unwrap_or("Built-in edit");
-    step(app, &format!("{origin} · {summary}"));
+    step(app, &if model.is_some() { summary.to_string() } else { format!("{origin} · {summary}") });
     let mut run = swarm::Run::new(project, seconds);
     let mut trace=sl_envy_engine::project_parts::Trace::new(project);
     let mut hands = Hands { app, job, selected_audio };
@@ -212,8 +212,8 @@ fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seco
         if !project.clips.is_empty() && run.draft.clips.is_empty() {
             return Err("The proposed edit would remove all footage.".into());
         }
-        let reply = if changed { format!("{origin} · {summary}. Preview before keeping.") }
-            else { format!("{origin} · {}",lines.join(", ")) };
+        let reply = if changed { format!("{summary}. Preview before keeping.") }
+            else { lines.join(", ") };
         let drafts = if changed {
             vec![assistant::Drafted {writes:trace.finish(),title:capitalise(summary),lines,project:run.draft}]
         } else {vec![]};
@@ -279,7 +279,7 @@ fn ask_model(app: &AppHandle, request: &str, history: &[String], project: &Proje
     if explicit.is_some() || (worker_edit && !speech && sl_envy_engine::reflow::requested(request).is_none()
         && !lower.contains("original lyrics") && !lower.ends_with('?')) {
         let plan=assistant::worker_plan_with_context(explicit.unwrap_or(request),history,project,playhead,context,&dir)?;
-        if plan.steps.is_empty(){return Ok(plain(format!("{origin} · {}",plan.summary)));}
+        if plan.steps.is_empty(){return Ok(plain(plan.summary.clone()));}
         step(app,"Checking the plan against your project");
         return work(app,job,plan.steps,plan.seconds,&plan.summary,project,playhead,Some(origin),context.audio(),context.targets(request)?);
     }
@@ -290,7 +290,7 @@ fn ask_model(app: &AppHandle, request: &str, history: &[String], project: &Proje
         crate::speech::planned(p,job,context.audio(),o)
     })?;
     step(app, "Checking the drafts against your project");
-    Ok(Turn { steps, drafts:answer.1, ..plain(format!("{origin} · {}",answer.0)) })
+    Ok(Turn { steps, drafts:answer.1, ..plain(answer.0) })
 }
 
 #[cfg(test)]

@@ -154,6 +154,18 @@ const PICTURE: &[Setting<VideoEffects>] = &[
     setting!(flicker, "Flicker", "Stylize", number |_| 0.0, 100.0, 1.0, "%"),
     setting!(shake, "Shake", "Stylize", number |_| 0.0, 10.0, 0.1, ""),
     setting!(shake_speed, "Shake speed", "Stylize", number |_| 10.0, 100.0, 1.0, ""),
+    setting!(auto_enhance, "Auto enhance", "Effects", Toggle),
+    setting!(s_curve, "S-curve contrast", "Effects", number |_| -100.0, 100.0, 1.0, "%"),
+    setting!(fade, "Matte fade", "Effects", number |_| 0.0, 100.0, 1.0, "%"),
+    setting!(glow, "Glow", "Effects", number |_| 0.0, 100.0, 1.0, "%"),
+    setting!(dir_blur, "Directional blur", "Effects", number |_| 0.0, 60.0, 1.0, ""),
+    setting!(dir_blur_angle, "Blur angle", "Effects", number |_| 0.0, 180.0, 1.0, "°"),
+    setting!(tilt_shift, "Tilt-shift", "Effects", number |_| 0.0, 100.0, 1.0, "%"),
+    setting!(vhs, "VHS", "Effects", number |_| 0.0, 100.0, 1.0, "%"),
+    setting!(sketch, "Sketch", "Effects", number |_| 0.0, 100.0, 1.0, "%"),
+    setting!(echo, "Echo trails", "Effects", number |_| 0.0, 100.0, 1.0, "%"),
+    setting!(mirror_h, "Mirror left to right", "Effects", Toggle),
+    setting!(mirror_v, "Mirror top to bottom", "Effects", Toggle),
     setting!(edge_outline, "Neon edges", "Neon edges", Toggle),
     setting!(neon_color, "Neon color", "Neon edges", Color),
     setting!(neon_glow, "Glow", "Neon edges", number |_| 0.0, 100.0, 1.0, "%"),
@@ -180,6 +192,7 @@ fn picture_properties(effects: &VideoEffects) -> Vec<Property> {
     PICTURE.iter()
         .filter(|setting| match setting.key {
             "isolate_color" | "isolate_range" => effects.isolate,
+            "dir_blur_angle" => effects.dir_blur > 0.0,
             key if key.starts_with("neon_") => effects.edge_outline,
             _ => true,
         })

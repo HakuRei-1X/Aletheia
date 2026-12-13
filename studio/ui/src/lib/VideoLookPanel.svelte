@@ -34,7 +34,7 @@
     onselect: (item: ItemId | null) => void;
   } = $props();
 
-  const sections = ['Grade', 'Film', 'Frame', 'Stylize', 'Neon edges', 'Motion blur', 'Timed effects'] as const;
+  const sections = ['Grade', 'Film', 'Frame', 'Stylize', 'Effects', 'Neon edges', 'Motion blur', 'Timed effects'] as const;
   let section = $state<(typeof sections)[number]>('Grade');
   let loaded = $state<{ view: VideoLookView; selected: number | null } | null>(null);
   let error = $state('');

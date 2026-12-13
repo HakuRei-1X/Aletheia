@@ -78,6 +78,20 @@ pub struct VideoEffects {
     pub isolate: bool,
     pub isolate_color: String,
     pub isolate_range: f64,
+    /// Added looks: directional blur, tilt-shift, matte fade, S-curve,
+    /// glow, VHS, mirror, sketch, echo trails and auto enhance.
+    pub dir_blur: f64,
+    pub dir_blur_angle: f64,
+    pub tilt_shift: f64,
+    pub fade: f64,
+    pub s_curve: f64,
+    pub glow: f64,
+    pub vhs: f64,
+    pub mirror_h: bool,
+    pub mirror_v: bool,
+    pub sketch: f64,
+    pub echo: f64,
+    pub auto_enhance: bool,
 }
 
 /// One-click grades from the edit research. Each sets ordinary sliders, so
@@ -127,6 +141,18 @@ impl Default for VideoEffects {
             isolate: false,
             isolate_color: "#e0102a".into(),
             isolate_range: 28.0,
+            dir_blur: 0.0,
+            dir_blur_angle: 0.0,
+            tilt_shift: 0.0,
+            fade: 0.0,
+            s_curve: 0.0,
+            glow: 0.0,
+            vhs: 0.0,
+            mirror_h: false,
+            mirror_v: false,
+            sketch: 0.0,
+            echo: 0.0,
+            auto_enhance: false,
         }
     }
 }
@@ -178,7 +204,9 @@ impl VideoEffects {
             pixelate: keep.pixelate, edge_outline: keep.edge_outline, flicker: keep.flicker, shake: keep.shake,
             shake_speed: keep.shake_speed, neon_color: keep.neon_color.clone(), neon_glow: keep.neon_glow,
             neon_detail: keep.neon_detail, neon_dim: keep.neon_dim, neon_rainbow: keep.neon_rainbow, neon_pulse: keep.neon_pulse,
-            isolate_color: keep.isolate_color.clone(), ..clean };
+            isolate_color: keep.isolate_color.clone(),
+            dir_blur: keep.dir_blur, dir_blur_angle: keep.dir_blur_angle, tilt_shift: keep.tilt_shift, glow: keep.glow,
+            vhs: keep.vhs, mirror_h: keep.mirror_h, mirror_v: keep.mirror_v, sketch: keep.sketch, echo: keep.echo, ..clean };
         match name {
             "4K contrast" => { self.contrast = 130.0; self.saturation = 125.0; self.vibrance = 35.0; self.sharpen = 55.0; self.gamma = 94.0; }
             "Purple neon" => { self.temperature = -35.0; self.tint = 55.0; self.saturation = 140.0; self.contrast = 118.0; self.gamma = 95.0; self.vignette = 85.0; }
@@ -316,6 +344,15 @@ impl VideoEffects {
         if let Some(gamma) = self.luminance_gamma() { filters.push(format!("eq=gamma={gamma:.3}")); }
         if self.hue.abs() > 0.5 { filters.push(format!("hue=h={:.2}", self.hue.clamp(-180.0,180.0))); }
         if self.grayscale > 0.5 { filters.push(format!("hue=s={:.3}", 1.0-(self.grayscale/100.0).clamp(0.0,1.0))); }
+        if self.auto_enhance { filters.push("format=gbrp,normalize=strength=0.85:smoothing=24,format=yuv420p".into()); }
+        if self.s_curve.abs() > 0.5 {
+            let v = self.s_curve.clamp(-100.0, 100.0) / 100.0 * 0.12;
+            filters.push(format!("format=gbrp,curves=all='0/0 0.25/{:.4} 0.75/{:.4} 1/1',format=yuv420p", 0.25 - v, 0.75 + v));
+        }
+        if self.fade > 0.5 {
+            let f = self.fade.clamp(0.0, 100.0) / 100.0 * 0.18;
+            filters.push(format!("format=gbrp,curves=all='0/{f:.4} 1/{:.4}',format=yuv420p", 1.0 - f * 0.4));
+        }
         if self.flip_horizontally { filters.push("hflip".into()); }
         if self.flip_vertically { filters.push("vflip".into()); }
         let even = |v: f64| (v / 2.0).round_ties_even() as u32 * 2;
@@ -339,6 +376,39 @@ impl VideoEffects {
         let px = self.pixel_size();
         if px >= 2 { filters.push(format!("scale=w='max(2,trunc(iw/{px}/2)*2)':h='max(2,trunc(ih/{px}/2)*2)':flags=area,scale={width}:{height}:flags=neighbor")); }
         if self.edge_outline { filters.push(neon_edges(self, height, beats)); }
+        if self.dir_blur > 0.4 {
+            filters.push(format!("dblur=angle={:.1}:radius={:.2}", self.dir_blur_angle.clamp(0.0, 180.0), (self.dir_blur.clamp(0.0, 60.0) * scale).max(0.5)));
+        }
+        if self.tilt_shift > 0.5 {
+            let sigma = 2.0 + self.tilt_shift.clamp(0.0, 100.0) / 100.0 * 14.0 * scale;
+            filters.push(format!("split=2[tsa][tsb];[tsb]gblur=sigma={sigma:.2}[tsc];\
+[tsa][tsc]blend=all_expr='A+(B-A)*min(1,max(0,(abs(Y/H-0.5)-0.14)*3.2))',format=yuv420p"));
+        }
+        if self.glow > 0.5 {
+            let g = self.glow.clamp(0.0, 100.0) / 100.0;
+            filters.push(format!("split=2[gwa][gwb];[gwb]lutyuv=y='clip((val-105)*1.8,0,255)',gblur=sigma={:.2}[gwc];\
+[gwa][gwc]blend=all_mode=screen:all_opacity={:.3}", (6.0 + 22.0 * g) * scale, 0.35 + 0.65 * g));
+        }
+        if self.sketch > 0.5 {
+            filters.push(format!("split=2[ska][skb];[skb]format=gray,edgedetect=low=0.06:high=0.2,negate,format=yuv420p[skc];\
+[ska][skc]blend=c0_mode=multiply:c0_opacity={:.3}:c1_opacity=0:c2_opacity=0", self.sketch.clamp(0.0, 100.0) / 100.0));
+        }
+        if self.echo > 0.5 {
+            filters.push(format!("lagfun=decay={:.3}", 0.5 + self.echo.clamp(0.0, 100.0) / 100.0 * 0.45));
+        }
+        if self.vhs > 0.5 {
+            let v = self.vhs.clamp(0.0, 100.0) / 100.0;
+            let shift = ((1.0 + 5.0 * v) * scale).round_ties_even() as i32;
+            filters.push(format!("chromashift=crh={}:cbh={shift},gblur=sigma={:.2}:steps=1,\
+drawgrid=y=0:h={}:t=1:c=black@{:.3},noise=alls={:.1}:allf=t", -shift, 0.3 + 0.7 * v, ((4.0 * scale).round() as i32).max(2), 0.12 + 0.28 * v, 6.0 + 14.0 * v));
+        }
+        let (even_w, even_h) = (width / 2 * 2, height / 2 * 2);
+        if self.mirror_h {
+            filters.push(format!("split=2[mha][mhb];[mha]crop=trunc(iw/4)*2:ih:0:0[mhl];[mhb]crop=trunc(iw/4)*2:ih:0:0,hflip[mhr];[mhl][mhr]hstack,scale={even_w}:{even_h}"));
+        }
+        if self.mirror_v {
+            filters.push(format!("split=2[mva][mvb];[mva]crop=iw:trunc(ih/4)*2:0:0[mvt];[mvb]crop=iw:trunc(ih/4)*2:0:0,vflip[mvu];[mvt][mvu]vstack,scale={even_w}:{even_h}"));
+        }
         if self.flicker > 0.4 { filters.push(format!("eq=brightness='{:.4}*sin(t*37)*sin(t*91+1.3)':eval=frame", (self.flicker/100.0)*0.45*0.5)); }
         let shake = (self.shake/100.0).clamp(0.0,0.1);
         if shake > 0.0005 {
@@ -464,5 +534,50 @@ mod tests {
         let neon = neon_edges(&style, 360, &[]);
         assert_eq!(ours.replace(&neon, old_edge), reference);
         assert_eq!(adj.filters(640,360).join(","),fixture["adjust_filters"].as_str().unwrap());
+    }
+    #[test]
+    fn default_effects_add_no_filters_and_new_looks_do() {
+        assert!(VideoEffects::default().filters(1280, 720).is_empty());
+        let mut fx = VideoEffects::default();
+        fx.glow = 50.0;
+        assert!(fx.filters(1280, 720).join(",").contains("blend=all_mode=screen"));
+    }
+
+    /// Each added look must be accepted by the real ffmpeg, keep the picture
+    /// size and change the picture.
+    #[test]
+    fn every_added_look_renders_in_real_ffmpeg() {
+        let ffmpeg = crate::media::ffmpeg_path();
+        let render = |fx: &VideoEffects| -> Option<Vec<u8>> {
+            let chain = fx.filters(640, 360).join(",");
+            let vf = if chain.is_empty() { "format=yuv420p".to_string() } else { format!("format=yuv420p,{chain}") };
+            let out = std::process::Command::new(&ffmpeg).args(["-v", "error", "-f", "lavfi", "-i",
+                "testsrc2=size=640x360:rate=10:d=2", "-vf", &vf, "-frames:v", "8", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+                .output().ok()?;
+            assert!(out.status.success(), "ffmpeg rejected {vf}: {}", String::from_utf8_lossy(&out.stderr));
+            Some(out.stdout)
+        };
+        let Some(base) = render(&VideoEffects::default()) else { eprintln!("ffmpeg unavailable; skipped"); return; };
+        assert_eq!(base.len(), 640 * 360 * 3 * 8);
+        let looks: Vec<(&str, Box<dyn Fn(&mut VideoEffects)>)> = vec![
+            ("auto enhance", Box::new(|f| f.auto_enhance = true)),
+            ("s-curve", Box::new(|f| f.s_curve = 70.0)),
+            ("matte fade", Box::new(|f| f.fade = 70.0)),
+            ("glow", Box::new(|f| f.glow = 70.0)),
+            ("directional blur", Box::new(|f| { f.dir_blur = 20.0; f.dir_blur_angle = 45.0; })),
+            ("tilt-shift", Box::new(|f| f.tilt_shift = 80.0)),
+            ("vhs", Box::new(|f| f.vhs = 70.0)),
+            ("sketch", Box::new(|f| f.sketch = 100.0)),
+            ("echo", Box::new(|f| f.echo = 80.0)),
+            ("mirror h", Box::new(|f| f.mirror_h = true)),
+            ("mirror v", Box::new(|f| f.mirror_v = true)),
+        ];
+        for (name, set) in looks {
+            let mut fx = VideoEffects::default();
+            set(&mut fx);
+            let out = render(&fx).unwrap();
+            assert_eq!(out.len(), base.len(), "{name} changed the picture size");
+            assert_ne!(out, base, "{name} left the picture unchanged");
+        }
     }
 }

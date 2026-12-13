@@ -154,7 +154,9 @@
         {/if}
       {/each}
       {#if thinking}
-        <div class="card" role="status">
+        <div class="card" class:motion={ambient} role="status">
+          <div class="row">Thinking <i class="dot d1"></i><i class="dot d2"></i><i class="dot d3"></i></div>
+          <div class="loop"><EmptyScene animated={ambient} /></div>
           {#each steps as text, n (n)}
             <div class="step" class:live={n === steps.length - 1}>
               {#if n < steps.length - 1}<EditorIcon name="check" size={13} />{:else}<i></i>{/if}
@@ -163,6 +165,8 @@
           {:else}
             <div class="step live"><i></i>Reading your request…</div>
           {/each}
+          <div class="shim" style:width="90%"></div>
+          <div class="shim" style:width="64%"></div>
         </div>
       {:else if messages.length === 0}
         <div class="hint" class:motion={ambient}>
@@ -238,6 +242,16 @@
   .hint span { font-size: 12px; text-wrap: balance; }
   .card { display: grid; gap: 5px; }
   .card, .msg.celine { padding: 9px 11px; border-radius: 8px; background: rgba(18,16,22,.64); border: 1px solid rgba(255,255,255,.12); }
+  .loop { color: var(--muted); opacity: .85; padding: 2px 4px; }
+  .loop :global(svg.scene) { width: 100%; height: auto; display: block; }
+  .row { display: flex; align-items: center; gap: 5px; color: var(--soft); }
+  .dot { width: 4px; height: 4px; border-radius: 50%; background: #fff; opacity: .5; }
+  .card.motion .dot { animation: dots 1.2s infinite; }
+  .card.motion .d2 { animation-delay: .15s; } .card.motion .d3 { animation-delay: .3s; }
+  @keyframes dots { 0%, 80%, 100% { opacity: .25; transform: translateY(0) } 40% { opacity: 1; transform: translateY(-3px) } }
+  .shim { height: 8px; border-radius: 4px; margin-top: 3px; background: linear-gradient(90deg, rgba(255,255,255,.06) 0, rgba(255,255,255,.22) 50%, rgba(255,255,255,.06) 100%); background-size: 160px 100%; background-repeat: no-repeat; }
+  .card.motion .shim { animation: shimmer 1.6s linear infinite; }
+  @keyframes shimmer { 0% { background-position: -160px 0 } 100% { background-position: 320px 0 } }
   .step { display: flex; align-items: center; gap: 8px; color: var(--muted); }
   .step.live { color: var(--soft); }
   .step i { flex: none; margin-inline: 3.5px; width: 6px; height: 6px; border-radius: 50%; background: var(--rose); }
