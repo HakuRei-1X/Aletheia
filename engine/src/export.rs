@@ -39,18 +39,29 @@ fn available(request: &ExportRequest, encoder: Encoder, cancel: &AtomicBool) -> 
     let picture = format!("color=size={}x{}:rate={}", p.export_width, p.export_height, p.fps);
     cmd.args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", &picture]);
     request.settings.configure(&mut cmd, p, encoder);
+    // The same encoder options on the same FFmpeg give the same answer for
+    // the life of the app; a cancelled or timed-out probe is not remembered.
+    static KNOWN: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
+    let key = format!("{:?}", cmd);
+    if let Some(&(_, known)) = KNOWN.lock().unwrap().iter().find(|(k, _)| *k == key) { return known; }
+    let result = probe_encoder(cmd, cancel);
+    if let Some(answer) = result { KNOWN.lock().unwrap().push((key, answer)); }
+    result.unwrap_or(false)
+}
+
+fn probe_encoder(mut cmd: std::process::Command, cancel: &AtomicBool) -> Option<bool> {
     let Ok(mut child) = cmd.args(["-an", "-frames:v", "1", "-f", "null", "-"])
-        .stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
+        .stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return Some(false) };
     let started = std::time::Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
+            Ok(Some(status)) => return Some(status.success()),
             Ok(None) if !cancel.load(Ordering::Acquire) && started.elapsed() < Duration::from_secs(8) =>
-                thread::sleep(Duration::from_millis(30)),
+                thread::sleep(Duration::from_millis(10)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return false;
+                return None;
             }
         }
     }
@@ -67,9 +78,16 @@ fn export(request: &ExportRequest, tx: &Sender<ExportEvent>, cancel: &AtomicBool
         .tempfile_in(parent).map_err(|e| format!("Cannot create export file: {e}"))?.into_temp_path();
     let job = render::prepare(project, RenderTarget::Export, true)?;
     let mut last_error = "Unknown export failure".to_string();
-    for &encoder in Encoder::candidates(request.hardware) {
+    // Ask every hardware encoder at once instead of one after another; the
+    // preference order below is unchanged.
+    let candidates = Encoder::candidates(request.hardware);
+    let usable: Vec<bool> = thread::scope(|scope| {
+        let probes: Vec<_> = candidates.iter().map(|&encoder| scope.spawn(move || available(request, encoder, cancel))).collect();
+        probes.into_iter().map(|probe| probe.join().unwrap_or(false)).collect()
+    });
+    for (&encoder, usable) in candidates.iter().zip(usable) {
         if cancel.load(Ordering::Acquire) { return Ok(false); }
-        if !available(request, encoder, cancel) { continue; }
+        if !usable { continue; }
         if cancel.load(Ordering::Acquire) { return Ok(false); }
         let mut cmd = background_ffmpeg();
         cmd.args(["-hide_banner", "-loglevel", "error", "-stats_period", "0.3",
