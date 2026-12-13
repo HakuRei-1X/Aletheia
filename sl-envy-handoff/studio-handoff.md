@@ -23,6 +23,18 @@ portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
 
+## Speed work on 0.9.70 (no version bump) · 2026-12-14
+
+- **Exact stills and Play no longer decode clips from the start of the file.** `render::clip_seek_points` and `preview::clip_seeks` let each clip input start about 0.25 s before the frame it needs (`-ss X -noaccurate_seek -itsoffset X`, so timestamps match a plain input). The clip's first-frame PTS is probed once (`clip_origin`) and replaces STARTPTS, so every kept frame keeps its timestamp. In a concatenated timeline, clips that end before the frame become black stand-ins with the same frame count (`clip_frames`, probed once), because `concat` places the next clip from the frame count; their frames are trimmed off right after `concat`. Positioned (overlay) clips are seeked directly. Excluded: grain, echo, VHS, speed ranges, AI mattes. Motion blur keeps a 1 s history; otherwise 3 frames.
+- **Pixel proof:** ignored test `clip_seeks_render_the_same_pixels_as_a_full_decode` (preview.rs) compares seeked and full-decode stills byte for byte on concat, positioned, single trimmed, motion-blur and looks projects, near every cut. Two failures it caught are fixed: a seeked earlier concat clip shifted later clips, and the last two frames before a cut.
+- **Warm-up:** `Frames::set_project` probes the clip origins, frame counts and FFmpeg options on a background thread.
+- **Export:** hardware encoders are probed in parallel and the answer is kept for the session.
+- **FFmpeg launch cost:** a fresh static FFmpeg (228 MB) takes about 0.85–1 s to start on this PC on every launch; a shared-DLL build (Gyan 9.1 shared, winget `Gyan.FFmpeg.Shared`) takes about 40–60 ms after its first launch. The app uses whichever FFmpeg is beside it or on PATH; shipping a shared build is a packaging decision.
+- **Release exe paths:** Rust embeds source paths (the builder's user folder). `build_studio.cmd` now remaps them; the clean build was not checked yet.
+- **Measured** (`qa-audio/bench`, `bench.mjs` through the app's own commands, 960×540 Exact stills, 8 uncached times, medians, same static FFmpeg beside each build): 1080p60 single trimmed clip 2.19–2.77 s on 0.9.67–0.9.70, 0.48 s now (0.46 s with the shared FFmpeg); three-clip cut project 10.6–11.2 s on 0.9.69–0.9.70, 0.74 s now. Scrub (native draft) unchanged at about 90 ms. Play start 1.0 s, 0.18 s with the shared FFmpeg.
+- **Checked:** engine 172 tests plus the pixel test, Studio 73, UI 47/47, svelte-check 0/0, built-app `--follow-up`, `--frame-style` and `--lyric-phrasing`.
+- **Not checked:** 4K, HEVC and effects benchmarks across builds (paused), export wall time, hardware decode, playback frame drops, Céline latency.
+
 ## Aletheia 0.9.61 · 2026-12-14
 
 - **Frame style is real now** (Codex built the UI in 6cd6878; this adds the engine). `Project.frame` is `FrameStyle { crop, blurred, blur }` in `engine/src/model.rs`: crop is "fit", "fill" or a ratio like "4:3"; the default is not saved. `Edit::Frame` (validated, one Undo step) lives in `session.rs`, and the frame rides in `Part::Format`.
