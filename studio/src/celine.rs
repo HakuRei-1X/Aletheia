@@ -274,7 +274,7 @@ fn ask_model(app: &AppHandle, request: &str, history: &[String], project: &Proje
     let explicit=request.split_once(':').filter(|(prefix,_)|prefix.trim().eq_ignore_ascii_case("plan")).map(|(_,s)|s.trim());
     let lower=request.to_lowercase();
     let worker_edit = matches!(swarm::understand(request, project, playhead),swarm::Intent::Plan(..))
-        || ["beat","ducking","reframe","promo","speed ramp","montage","fades","color grade","neon edges","close gaps"].iter().any(|key|lower.contains(key));
+        || ["beat","ducking","reframe","promo","speed ramp","montage","fades","color grade","neon edges","close gaps"].iter().any(|key|assistant::mentions(request,key));
     let speech=lower.contains("transcrib") || swarm::recorded_lyrics(request) || lower.contains("whisper");
     if explicit.is_some() || (worker_edit && !speech && sl_envy_engine::reflow::requested(request).is_none()
         && !lower.contains("original lyrics") && !lower.ends_with('?')) {

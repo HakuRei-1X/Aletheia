@@ -23,6 +23,7 @@ pub mod keyframe;
 pub mod lyric_check;
 pub mod lyric_selection;
 pub mod legacy;
+pub mod local_server;
 pub mod media;
 pub mod model;
 pub mod preview;

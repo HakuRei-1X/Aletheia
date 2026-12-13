@@ -352,31 +352,6 @@
                   "type": "object",
                   "properties": {
                     "kind": {
-                      "const": "add_lyric"
-                    },
-                    "text": {
-                      "type": "string",
-                      "maxLength": 512
-                    },
-                    "start": {
-                      "type": "number"
-                    },
-                    "end": {
-                      "type": "number"
-                    }
-                  },
-                  "required": [
-                    "kind",
-                    "text",
-                    "start",
-                    "end"
-                  ],
-                  "additionalProperties": false
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "kind": {
                       "const": "lyric_timing"
                     },
                     "index": {
