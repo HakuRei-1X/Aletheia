@@ -8,6 +8,7 @@ use tauri::{AppHandle, Emitter};
 
 #[derive(Serialize)]
 pub struct DraftView {
+    pub group:u32,
     pub id: u32,
     pub title: String,
     pub lines: Vec<String>,

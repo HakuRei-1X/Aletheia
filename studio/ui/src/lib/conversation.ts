@@ -274,6 +274,7 @@ export function createEditorConversation(transport: ChatTransport, backend: Chat
         }
         case 'keep': {
           const message = draftMessage(intent.id, false)!;
+          const group = message.drafts?.find(d => d.id === intent.id)?.group;
           const kept = await backend.keep(intent.id);
           if (!isCurrent() || kept.session_id !== active.sessionId) return;
           const latest = kept.revision >= state.revision;
@@ -281,7 +282,11 @@ export function createEditorConversation(transport: ChatTransport, backend: Chat
           update({
             previewing: null,
             undoable: latest ? intent.id : null,
-            messages: state.messages.map((current) => current.id === message.id ? { ...message, kept: intent.id } : current),
+            messages: state.messages.map((current) => {
+              if (current.id === message.id) return { ...message, kept: intent.id };
+              if (group !== undefined && current.drafts?.some(d => d.group === group)) return { ...current, kept: null };
+              return current;
+            }),
           });
           if (latest) await actions.onkept(kept);
           break;

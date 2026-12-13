@@ -506,9 +506,14 @@ async fn celine(handle: tauri::AppHandle, app: State<'_, App>, request: String, 
     let _guard = TurnGuard(&app.chat);
     use sl_envy_engine::items::Item;
     let selection=selection.or_else(||selected_clip.map(Item::Clip)).or_else(||selected_audio.map(Item::Audio));
+    if let Some(follow)=drafts::FollowUp::parse(&request) {
+        let _publish=app.chat.lock().unwrap();
+        if active.stop.load(std::sync::atomic::Ordering::Acquire) { return Err("Request cancelled.".into()); }
+        return with_session(&app,|s|app.drafts.lock().unwrap().follow(s,follow,&request));
+    }
     let (base,project,context)=with_session(&app,|s|{
         if selection.is_some_and(|item|!item.exists(&s.project)){return Err("Select the item again.".into());}
-        Ok((drafts::Base::from(&*s),s.project.clone(),app.drafts.lock().unwrap().context(selection)))
+        Ok((drafts::Base::from(&*s),s.project.clone(),app.drafts.lock().unwrap().context(selection,s)))
     })?;
     let stop = active.stop.clone();
     let (mut turn, patches) = tauri::async_runtime::spawn_blocking(move ||
@@ -533,9 +538,10 @@ async fn celine(handle: tauri::AppHandle, app: State<'_, App>, request: String, 
         }
         let mut held = app.drafts.lock().unwrap();
         let group = held.next_group();
+        if turn.drafts.len()>1 {held.mark_choices(group);}
         let views = turn.drafts.into_iter().zip(patches).map(|(draft,patch)| {
             let id = held.store(s.id(),group,patch,&draft.title,&draft.lines);
-            celine::DraftView { id, title: draft.title, lines: draft.lines, review: std::mem::take(&mut turn.review) }
+            celine::DraftView { id, group, title: draft.title, lines: draft.lines, review: std::mem::take(&mut turn.review) }
         }).collect();
         Ok(celine::Answer { reply: turn.reply, drafts: views, action: turn.action, spotlight: turn.spotlight,
             seek: turn.seek, matches: turn.matches })
@@ -564,7 +570,7 @@ fn keep_draft(app: State<'_, App>, id: u32) -> Result<Update, String> {
     with_session(&app, |session| {
         let project = app.drafts.lock().unwrap().get(session, id)?;
         session.adopt(project);
-        app.drafts.lock().unwrap().kept(id);
+        app.drafts.lock().unwrap().kept(id,session.history.checkpoint());
         refresh_project(&app, session);
         Ok(update(session))
     })

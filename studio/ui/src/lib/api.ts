@@ -181,7 +181,7 @@ export type CelineReviewTarget =
   | { kind: 'item'; item: ItemId; time: number }
   | { kind: 'control'; page: 'Audio' | 'Deliver'; control: string };
 export interface CelineCheck { name: string; outcome: 'passed' | 'failed'; detail: string; target: CelineReviewTarget | null }
-export interface CelineDraft { id: number; title: string; lines: string[]; review?: CelineCheck[] }
+export interface CelineDraft { id: number; group?: number; title: string; lines: string[]; review?: CelineCheck[] }
 export interface SpokenMatch { start: number; end: number; text: string }
 export interface CelineAnswer { seek?: number; matches?: SpokenMatch[]; reply: string; drafts: CelineDraft[]; action?: string; spotlight?: CelineSpotlight }
 let demoDraftId = 0;

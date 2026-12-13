@@ -108,7 +108,7 @@
         {#if message.drafts}
           {#each message.drafts as d (d.id)}
             <div class="draft" class:on={$conversation.previewing === d.id && message.kept === undefined}>
-              <strong>{d.title}</strong>
+              <strong>{d.title} · #{d.id}</strong>
               <ul>{#each d.lines as line}<li>{line}</li>{/each}</ul>
               {#if d.review?.length}
                 <details class="review">

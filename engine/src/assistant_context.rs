@@ -20,6 +20,8 @@ pub struct Change {
     pub id: u32,
     pub title: String,
     pub lines: Vec<String>,
+    pub target:String,
+    pub sections:Vec<String>,
 }
 
 impl Change {
@@ -27,12 +29,14 @@ impl Change {
         Self {
             id,
             title: text(title, 64),
+            target:String::new(),sections:Vec::new(),
             lines: lines.iter().take(3).map(|s| text(s, 72)).collect(),
         }
     }
 
     fn as_data(&self, status: &str) -> Value {
         json!({"id":self.id,"status":status,"title":text(&self.title,48),
+            "target":text(&self.target,40),"sections":self.sections,
             "changes":self.lines.iter().take(2).map(|s|text(s,56)).collect::<Vec<_>>()})
     }
 }

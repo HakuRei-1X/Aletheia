@@ -9,6 +9,10 @@ use sl_envy_engine::{
 };
 use std::collections::VecDeque;
 
+mod follow_up;
+pub use follow_up::FollowUp;
+use follow_up::{Kept, Subject};
+
 const CAPACITY: usize = 16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -32,6 +36,8 @@ struct Section {
 }
 pub struct Patch {
     sections: Vec<Section>,
+    subject: Subject,
+    requires: Option<u64>,
 }
 
 impl Patch {
@@ -98,7 +104,12 @@ impl Patch {
                 });
             }
         }
-        Ok(Self { sections })
+        let subject = Subject::infer(before, after, &sections);
+        Ok(Self {
+            sections,
+            subject,
+            requires: None,
+        })
     }
     pub fn check(&self, live: &Project) -> Result<(), String> {
         for s in &self.sections {
@@ -146,7 +157,10 @@ pub struct Drafts {
     last_id: u32,
     entries: VecDeque<Draft>,
     offered: Option<Change>,
-    kept: Option<Change>,
+    history: VecDeque<Kept>,
+    kept_count: u32,
+    focus: Option<u32>,
+    ambiguous: Option<u32>,
 }
 struct Draft {
     id: u32,
@@ -160,14 +174,24 @@ impl Drafts {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.offered = None;
-        self.kept = None;
+        self.history.clear();
+        self.kept_count = 0;
+        self.focus = None;
+        self.ambiguous = None;
     }
-    pub fn context(&self, selection: Option<Item>) -> Context {
+    pub fn context(&self, selection: Option<Item>, s: &Session) -> Context {
         Context {
             selection,
             offered: self.offered.clone(),
-            kept: self.kept.clone(),
+            kept: self
+                .history
+                .back()
+                .filter(|k| s.history.contains_checkpoint(k.checkpoint))
+                .map(|k| k.draft.description.clone()),
         }
+    }
+    pub fn mark_choices(&mut self, group: u32) {
+        self.ambiguous = Some(group);
     }
     pub fn next_group(&self) -> u32 {
         self.last_id + 1
@@ -182,7 +206,16 @@ impl Drafts {
     ) -> u32 {
         self.last_id += 1;
         let id = self.last_id;
-        let description = Change::new(id, title, lines);
+        self.focus = Some(id);
+        let mut description = Change::new(id, title, lines);
+        description.target = patch.subject.label();
+        description.sections = patch
+            .sections
+            .iter()
+            .filter(|s| s.after.is_some())
+            .take(5)
+            .map(|s| format!("{:?}", s.part))
+            .collect();
         self.offered = Some(description.clone());
         self.entries.push_back(Draft {
             id,
@@ -196,21 +229,33 @@ impl Drafts {
         }
         id
     }
-    pub fn kept(&mut self, id: u32) {
-        if let Some(d) = self.entries.iter().find(|d| d.id == id) {
-            let group = d.group;
-            self.kept = Some(d.description.clone());
+    pub fn kept(&mut self, id: u32, checkpoint: u64) {
+        if let Some(index) = self.entries.iter().position(|d| d.id == id) {
+            let draft = self.entries.remove(index).unwrap();
+            let group = draft.group;
+            self.focus = Some(id);
+            self.kept_count += 1;
+            self.history.push_back(Kept {
+                draft,
+                checkpoint,
+                ordinal: self.kept_count,
+            });
+            if self.history.len() > CAPACITY {
+                self.history.pop_front();
+            }
             self.entries.retain(|d| d.group != group);
             self.offered = self.entries.back().map(|d| d.description.clone());
         }
     }
     pub fn get(&self, s: &Session, id: u32) -> Result<Project, String> {
-        self.entries
+        let patch = &self
+            .entries
             .iter()
             .find(|d| d.id == id && d.session == s.id())
             .ok_or("That draft expired. Ask for a new draft.")?
-            .patch
-            .merge(&s.project)
+            .patch;
+        patch.check_origin(s)?;
+        patch.merge(&s.project)
     }
 }
 
@@ -240,7 +285,7 @@ mod tests {
         assert_eq!(merged.song_volume, 0.35);
         assert_ne!(merged.style.bold, original);
         s.adopt(merged);
-        drafts.kept(id);
+        drafts.kept(id, s.history.checkpoint());
         assert!(drafts.get(&s, id).is_err());
         assert!(s.apply(Edit::Undo).unwrap());
         assert_eq!(s.project.song_volume, 0.35);
@@ -277,12 +322,12 @@ mod tests {
         s.project.song = Some("other.wav".into());
         assert!(drafts.get(&s, first).err().unwrap().contains("Audio mix"));
         assert!(drafts.get(&Session::new_project(), other).is_err());
-        drafts.kept(other);
+        drafts.kept(other, s.history.checkpoint());
         assert!(drafts.get(&s, first).is_err());
         assert!(drafts.get(&s, later).is_ok());
         drafts.clear();
         assert!(drafts.get(&s, later).is_err());
-        assert!(drafts.context(None).kept.is_none());
+        assert!(drafts.context(None, &s).kept.is_none());
         assert!(drafts.store(s.id(), 4, style(&s.project), "Next", &[]) > later);
     }
 }
