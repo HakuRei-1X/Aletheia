@@ -17,11 +17,32 @@ and [Céline plan and acceptance checks](../CELINE-GOAL.md). The original 101
 Classic checks passed. The expanded goal is open. The readiness entry
 below is historical. Keep Exact playback and the existing visual design.
 
-Next, extend Céline revisions to audio levels and clip controls. Continue
+Next, audit command coverage and route Join clips and cinematic bars through Preview and Keep. Continue
 investigating 1440p120 playback drops. Cover every user-facing Studio command,
 portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
+
+## Aletheia 0.9.55 · 2026-12-13
+
+113/117 done (96.6%). Three partial and one missing. 337 default tests
+passed. Windows tests/studio-audio-follow-up.mjs covers main song and
+separate track volume, changing selection, clip mute and speed, timing,
+limits, Preview, Undo and a stale proposal after Split. Repeated the
+pop-out, numbered reversal, real local-model and lyric grouping checks.
+Installer and portable icon resources, installation, import, and removal
+passed. Both builds are unsigned. FFmpeg and AI runtimes remain separate.
+
+Follow-ups are explicit built-in controls on the focused proposal. A
+relative follow-up adjusts gain by ten percentage points or speed by a
+factor of 1.25 in either direction. Exact values accept whole percentages
+and clip speeds rounded to hundredths. Unsupported or mixed targets need
+clarification. Steps affecting linked sections cannot be reversed separately.
+
+Four alternating runs per build, 24 forward seeks and 24 uncached jumps.
+Forward and jump medians in milliseconds were 1.70 and 15.60 (.52), 1.75
+and 16.75 (.53), 1.70 and 16.35 (.54), 1.80 and 15.60 (.55). All had 20
+forward cache hits. No playback changes. See tests/scrub-0.9.55.json.
 
 ## Aletheia 0.9.54 · 2026-12-13
 

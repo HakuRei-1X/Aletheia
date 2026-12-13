@@ -214,12 +214,33 @@ pass. Run the implementation from that file in order.
 | Project and selection context | Done | Bounded snapshots prioritize the selected item across all seven kinds. Includes recent draft summaries, effects, levels, ducking, beats and format as space allows. See 0.9.51 and CELINE-GOAL.md. |
 | Stop an active Céline turn | Done | Both windows share one turn ID. Stop ends local inference, disconnects the HTTP client or cancels the turn’s private Whisper job. |
 | Drafts across unrelated edits | Done | Merges compatible sections at Preview and Keep. Rejects conflicts during or after inference. See 0.9.52. |
-| Draft-aware follow-ups | Partial | Numbered variations and reversals work across windows. Individual independent steps support reversal by ID. Broader revisions remain. |
+| Draft-aware follow-ups | Done | Tested both windows, numbered revisions, independent step reversal, captions, looks, track levels, clip speed and mute. Linked steps require a whole-draft reversal or new edit. |
 | Every user-facing Studio command and feature | Partial | Audit and test execution of each action, including controls outside the planner and help table. |
 | Portable AI for low-spec Windows PCs | Partial | Package and test offline CPU operation, resource limits and model discovery on a clean PC. |
 | Editing quality against Sol and Sonnet | Missing | Compare equivalent editing tasks and actual results against identified references. |
 | Reference searches and public links with consent | Done | Live Wikipedia and public page checks, one approval per lookup, no automatic edits. Optional Brave integration tested with fixtures only. |
 | Report potentially harmful Céline behavior | Partial | Report review and copy work. Private receiver tested locally. No live inbox is configured for automatic delivery after approval. |
+
+### Aletheia 0.9.55 · 2026-12-13
+
+113/117 done (96.6%). Three partial and one missing. 337 default tests
+passed. Windows tests/studio-audio-follow-up.mjs covers main song and
+separate track volume, changing selection, clip mute and speed, timing,
+limits, Preview, Undo and a stale proposal after Split. Repeated the
+pop-out, numbered reversal, real local-model and lyric grouping checks.
+Installer and portable icon resources, installation, import, and removal
+passed. Both builds are unsigned. FFmpeg and AI runtimes remain separate.
+
+Follow-ups are explicit built-in controls on the focused proposal. A
+relative follow-up adjusts gain by ten percentage points or speed by a
+factor of 1.25 in either direction. Exact values accept whole percentages
+and clip speeds rounded to hundredths. Unsupported or mixed targets need
+clarification. Steps affecting linked sections cannot be reversed separately.
+
+Four alternating runs per build, 24 forward seeks and 24 uncached jumps.
+Forward and jump medians in milliseconds were 1.70 and 15.60 (.52), 1.75
+and 16.75 (.53), 1.70 and 16.35 (.54), 1.80 and 15.60 (.55). All had 20
+forward cache hits. No playback changes. See tests/scrub-0.9.55.json.
 
 ### Aletheia 0.9.54 · 2026-12-13
 
