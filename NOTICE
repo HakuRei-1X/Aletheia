@@ -1,0 +1,26 @@
+Aletheia (formerly Sl-Envy Studio)
+Copyright 2026 Rei (https://github.com/HakuRei-1X)
+Original project: https://github.com/HakuRei-1X/sl-envy
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Attribution (Apache License 2.0, section 4):
+Any redistribution of this software or of a work derived from it, in source or
+binary form, must keep the copyright notice above and include the attribution
+in this NOTICE file, as section 4(d) of the License describes. Please credit
+"Rei (https://github.com/HakuRei-1X)" visibly, for example in an About
+screen, README or credits section.
+
+The names "Aletheia" and "Celine", and the Aletheia logo, are not licensed
+under the Apache License (section 6). A fork must use its own name and logo.
+
+Third-party components:
+- Liberation Sans fonts (assets/fonts), SIL Open Font License 1.1;
+  see assets/fonts/Liberation-Sans-LICENSE.txt.
+- Rust crates and npm packages listed in Cargo.lock, studio/Cargo.lock and
+  studio/ui/package-lock.json, under their own licenses.
+- FFmpeg is not part of this repository. It is run as a separate program.
+  Builds from gyan.dev are licensed under the GPL v3; anyone who ships FFmpeg
+  with this app must follow FFmpeg's license, including offering its source.
+- Optional local AI runtimes (llama.cpp, whisper.cpp) and models are not part
+  of this repository and keep their own licenses.
