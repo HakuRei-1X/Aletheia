@@ -108,10 +108,11 @@ pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[
         if let Some(concern) = safety::screen_request(request) { return Ok(plain(concern.message())); }
         return ask_model(app, request, history, project, playhead, job, context);
     }
-    if let Some(question)=assistant::clarify_target(request) {return Ok(plain(question));}
     let lower=request.to_lowercase();
     let command=direct_command(&lower);
+    // Match only exact, affirmative button requests before asking which edit to undo.
     if let Some(turn)=commands::route(command,project,playhead,context,options)?{return Ok(turn)}
+    if let Some(question)=assistant::clarify_target(request) {return Ok(plain(question));}
     if command=="generate captions" {
         if options.busy{return Err("Wait for the current media job to finish.".into())}
         return work(app,job,vec![swarm::Step::MusicLyrics],0.,"Generate captions",project,playhead,None,selected_audio,Targets::default());
