@@ -10,61 +10,77 @@
   let front = $state<HTMLCanvasElement>();
   let leaving = $state(false);
 
-  const CURSORS = 60, CELL = 68, FIRST = 0.35, BUILD = 1.15, GLASS_OUT = 2.7;
+  const CURSORS = 70, TS = 24, FIRST = 0.35, BUILD = 1.3, SPREAD = 2.1;
   const ease = (v: number) => { v = Math.min(1, Math.max(0, v)); return v * v * (3 - 2 * v); };
   const out = (v: number) => 1 - (1 - Math.min(1, Math.max(0, v))) ** 3;
   const phase = (t: number, a: number, b: number) => Math.min(1, Math.max(0, (t - a) / (b - a)));
   let seed = 7;
   const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
 
-  type Hop = { at: number; dur: number; x0: number; y0: number; cx: number; cy: number; x1: number; y1: number; tile: number };
-  type Walker = { hops: Hop[]; start: [number, number]; tint: number };
+  type Hop = { at: number; dur: number; x0: number; y0: number; cx: number; cy: number; x1: number; y1: number };
+  type Walker = { hops: Hop[]; start: [number, number]; tint: number; x: number; y: number; t: number };
 
   onMount(() => {
     if (reducedMotion() || !back || !front) { ondone(); return; }
     const bctx = back.getContext('2d')!, fctx = front.getContext('2d')!;
     const begin = performance.now();
-    let skipped: number | null = null, frame = 0, finish = 4.4;
+    let skipped: number | null = null, frame = 0, finish = 5.8, planned = false;
     seed = (Date.now() % 100000) + 7;
     const skip = () => { const t = (performance.now() - begin) / 1000; if (skipped === null && t > 0.25) { skipped = t; leaving = true; } };
     addEventListener('pointerdown', skip); addEventListener('keydown', skip);
 
-    // Tiles and walkers are planned once from the window size.
-    const W = innerWidth, H = innerHeight;
-    const cols = Math.ceil(W / CELL), rows = Math.ceil(H / CELL), total = cols * rows;
-    const order = [...Array(total).keys()];
-    for (let i = total - 1; i > 0; i--) { const j = (rnd() * (i + 1)) | 0; [order[i], order[j]] = [order[j], order[i]]; }
+    const W = innerWidth, H = innerHeight, cols = Math.ceil(W / TS), rows = Math.ceil(H / TS), total = cols * rows;
     const revealAt = new Float32Array(total).fill(-1);
     const edge = (): [number, number] => { const k = (rnd() * 4) | 0, u = rnd();
       return k === 0 ? [u * W, -30] : k === 1 ? [W + 30, u * H] : k === 2 ? [u * W, H + 30] : [-30, u * H]; };
+    const hop = (wk: Walker, x1: number, y1: number, dur: number, wait = 0): number => {
+      const at = wk.t + wait;
+      wk.hops.push({ at, dur, x0: wk.x, y0: wk.y, cx: (wk.x + x1) / 2 + (rnd() - .5) * 220, cy: (wk.y + y1) / 2 + (rnd() - .5) * 220, x1, y1 });
+      wk.x = x1; wk.y = y1; wk.t = at + dur; return at + dur;
+    };
     const walkers: Walker[] = [];
-    const per = Math.ceil(total / CURSORS);
-    let last = 0;
     for (let n = 0; n < CURSORS; n++) {
-      const start = edge();
-      const hops: Hop[] = [];
-      let x = start[0], y = start[1], t = FIRST + rnd() * 0.5;
-      // Wander over the logo with random hops first, then start clicking tiles.
-      const wander = 1 + ((rnd() * 3) | 0);
-      for (let k = 0; k < wander; k++) {
-        const nx = rnd() * W, ny = rnd() * H, dur = 0.35 + rnd() * 0.35;
-        hops.push({ at: t, dur, x0: x, y0: y, cx: (x + nx) / 2 + (rnd() - .5) * 260, cy: (y + ny) / 2 + (rnd() - .5) * 260, x1: nx, y1: ny, tile: -1 });
-        x = nx; y = ny; t += dur + rnd() * 0.12;
-      }
-      t = Math.max(t, BUILD + rnd() * 0.4);
-      for (let k = 0; k < per; k++) {
-        const tile = order[n * per + k];
-        if (tile === undefined) break;
-        const nx = (tile % cols + 0.5) * CELL + (rnd() - .5) * CELL * 0.5, ny = (Math.floor(tile / cols) + 0.5) * CELL + (rnd() - .5) * CELL * 0.5;
-        const dur = 0.16 + rnd() * 0.2;
-        hops.push({ at: t, dur, x0: x, y0: y, cx: (x + nx) / 2 + (rnd() - .5) * 180, cy: (y + ny) / 2 + (rnd() - .5) * 180, x1: nx, y1: ny, tile });
-        revealAt[tile] = t + dur;
-        x = nx; y = ny; t += dur + 0.03 + rnd() * 0.08;
-      }
-      last = Math.max(last, t);
-      walkers.push({ hops, start, tint: rnd() });
+      const start = edge(), wk: Walker = { hops: [], start, tint: rnd(), x: start[0], y: start[1], t: FIRST + rnd() * 0.5 };
+      // Wander at random over the logo until the rebuild starts.
+      for (let k = 0, more = 1 + ((rnd() * 3) | 0); k < more; k++) hop(wk, rnd() * W, rnd() * H, 0.4 + rnd() * 0.4, rnd() * 0.12);
+      walkers.push(wk);
     }
-    finish = last + 0.9;
+
+    // The interface under every tile: whichever element is there owns the tile.
+    const plan = () => {
+      const groups = new Map<Element, number[]>();
+      for (let i = 0; i < total; i++) {
+        const el = document.elementFromPoint(Math.min(W - 1, ((i % cols) + 0.5) * TS), Math.min(H - 1, (Math.floor(i / cols) + 0.5) * TS));
+        const key = el ?? document.documentElement;
+        (groups.get(key) ?? groups.set(key, []).get(key)!).push(i);
+      }
+      // Surfaces tend to appear before the small controls on them, but in no strict order.
+      const list = [...groups.values()].map((g) => [g, g.length * (0.4 + rnd() * 1.2)] as const).sort((p, q) => q[1] - p[1]).map((p) => p[0]);
+      const crew = Math.min(CURSORS, Math.max(24, Math.ceil(list.length / 3)));
+      let last = BUILD;
+      list.forEach((tiles, rank) => {
+        const wk = walkers[rank % crew];
+        const planned = BUILD + (rank / list.length) * SPREAD;
+        const dur = 0.45 + Math.min(0.6, tiles.length / 300) + rnd() * 0.2;
+        const clicks = Math.min(3, Math.ceil(tiles.length / 8));
+        const order = [...tiles].sort(() => rnd() - .5);
+        const spot = (i: number): [number, number] => [((i % cols) + 0.3 + rnd() * 0.4) * TS, (Math.floor(i / cols) + 0.3 + rnd() * 0.4) * TS];
+        const wait = Math.max(0, planned - wk.t);
+        // Arrive, then hop between random tiles of the piece; each click opens that tile.
+        const [fx, fy] = spot(order[0]);
+        const arrived = hop(wk, fx, fy, 0.35 + rnd() * 0.25, wait);
+        revealAt[order[0]] = arrived;
+        for (let k = 1; k < clicks; k++) {
+          const [nx, ny] = spot(order[k]);
+          revealAt[order[k]] = hop(wk, nx, ny, 0.2 + rnd() * 0.18, 0.03 + rnd() * 0.1);
+        }
+        const from = arrived, to = Math.max(wk.t, arrived + dur);
+        for (let k = clicks; k < order.length; k++) revealAt[order[k]] = from + rnd() * (to - from);
+        last = Math.max(last, to, wk.t);
+      });
+      finish = last + 0.9;
+      planned = true;
+    };
 
     const cursor = (c: CanvasRenderingContext2D, x: number, y: number, alpha: number, tint: number) => {
       c.save(); c.translate(x, y); c.rotate((tint - .5) * 0.5); c.globalAlpha = alpha;
@@ -81,6 +97,7 @@
       for (const c of [back!, front!]) if (c.width !== Math.round(w * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
       let t = (performance.now() - begin) / 1000;
       if (skipped !== null) t = Math.max(t, skipped) + (t - skipped) * 2.5;
+      if (!planned && t > 0.9) plan();
       if (t >= finish || (skipped !== null && t > Math.max(BUILD, skipped) + 0.35)) { ondone(); return; }
       bctx.setTransform(dpr, 0, 0, dpr, 0, 0); fctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       bctx.globalCompositeOperation = 'source-over'; bctx.globalAlpha = 1; bctx.clearRect(0, 0, w, h); fctx.clearRect(0, 0, w, h);
@@ -89,9 +106,9 @@
       const palette = [[245, 103, 148], [138, 92, 255], [197, 53, 101], [255, 190, 150]];
       palette.forEach(([r, g, b], i) => {
         const a = t * (0.5 + i * 0.13) + i * 1.7, x = w / 2 + Math.cos(a) * w * 0.17, y = h / 2 + Math.sin(a * 1.3) * h * 0.2;
-        const rad = Math.min(w, h) * (0.3 + i * 0.03) * out(phase(t, 0, 0.8));
+        const rad = Math.min(w, h) * (0.22 + i * 0.02) * out(phase(t, 0, 0.8));
         const g2 = bctx.createRadialGradient(x, y, 0, x, y, Math.max(1, rad));
-        g2.addColorStop(0, `rgba(${r},${g},${b},.7)`); g2.addColorStop(1, `rgba(${r},${g},${b},0)`);
+        g2.addColorStop(0, `rgba(${r},${g},${b},.3)`); g2.addColorStop(1, `rgba(${r},${g},${b},0)`);
         bctx.fillStyle = g2; bctx.fillRect(0, 0, w, h);
       });
       bctx.globalAlpha = 1;
@@ -99,7 +116,7 @@
       bctx.globalCompositeOperation = 'destination-out';
       // Whole device pixels with shared edges, so no seams show between tiles.
       bctx.setTransform(1, 0, 0, 1, 0, 0);
-      const cell = CELL * dpr;
+      const cell = TS * dpr;
       for (let i = 0; i < total; i++) {
         const r = revealAt[i];
         if (r < 0 || t < r) continue;
@@ -126,7 +143,7 @@
       }
       frame = requestAnimationFrame(draw);
     };
-    frame = requestAnimationFrame(draw);
+    draw(); // first frame is painted with the page, so the interface never shows early
     return () => { cancelAnimationFrame(frame); removeEventListener('pointerdown', skip); removeEventListener('keydown', skip); };
   });
 </script>
@@ -151,15 +168,15 @@
 <canvas class="startup cursors" bind:this={front} aria-hidden="true"></canvas>
 
 <style>
-  .startup { background: #0a0608; position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 1000; pointer-events: none; }
-  .cursors { z-index: 1002; background: transparent; }
+  .startup { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 1000; pointer-events: none; }
+  .cursors { z-index: 1002; }
   .stage { position: fixed; inset: 0; z-index: 1001; display: grid; place-items: center; pointer-events: none; }
   .glass {
     position: relative; overflow: hidden; display: grid; justify-items: center; gap: 12px; padding: 30px 46px 26px;
     border-radius: 38px; background: linear-gradient(145deg, rgba(255,255,255,.2), rgba(255,255,255,.06));
     backdrop-filter: blur(26px) saturate(1.7); -webkit-backdrop-filter: blur(26px) saturate(1.7);
     box-shadow: inset 0 0 0 1px rgba(255,255,255,.3), inset 0 1.5px 0 rgba(255,255,255,.5), inset 0 -12px 30px rgba(255,255,255,.05), 0 30px 80px rgba(0,0,0,.45);
-    animation: glass-in .75s cubic-bezier(.2,1.35,.4,1) both, glass-out .5s ease-in 2.7s forwards;
+    animation: glass-in .75s cubic-bezier(.2,1.35,.4,1) both, glass-out .5s ease-in 2.6s forwards;
   }
   strong { font: 700 30px/1 'Inter Variable', 'Segoe UI', sans-serif; letter-spacing: -.02em; color: #fff; }
   .leaving .glass { animation: glass-out .2s ease-in forwards; }
