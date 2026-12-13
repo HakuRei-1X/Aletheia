@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { workspaceCommand, type DeliverAction } from './lib/workspaceCommands';
   import { productName, version } from '../../tauri.conf.json';
   import { remapLines } from './lib/lyricSelection';
   import Tracks from './lib/Tracks.svelte';
@@ -1017,7 +1018,58 @@
   }
 
   // Céline presses the app's own buttons by their action-search names.
+  let fileMenu = $state<{showRecent: () => Promise<void>}>();
+  let deliverPanel = $state<{request: (action:DeliverAction, index:number) => Promise<void>}>();
+  async function requestWorkspace({action,index}: NonNullable<ReturnType<typeof workspaceCommand>>) {
+    if (!current || projectDialog || videoChoice || trackSettings || prefsOpen) {
+      throw Error('Close the current dialog and try again in an open project.');
+    }
+    const {session_id,revision} = current;
+    const checkSession = () => {
+      if (current?.session_id !== session_id || current.revision !== revision) {
+        throw Error('The project changed. Ask again.');
+      }
+    };
+    switch (action.kind) {
+      case 'video': return openVideos();
+      case 'rename': projectDialog = 'rename'; return;
+      case 'autosaves': projectDialog = 'autosaves'; return;
+      case 'recent':
+        if (!fileMenu) throw Error('The File menu is unavailable.');
+        return fileMenu.showRecent();
+      case 'report':
+        if (!legacyReport) throw Error('There is no import report for this project.');
+        projectDialog = 'report'; return;
+      case 'library': pick('Media'); return;
+      case 'srt':
+        if (!current.project.lyrics.length) throw Error('Add lyrics before saving subtitles.');
+        return srt(true);
+      case 'quit':
+        if (window.confirm('Quit Aletheia? Save your edits first if you need a copy.')) return windowAction('close');
+        return;
+      case 'openRecent':
+      case 'restore': {
+        const autosave = action.kind === 'restore';
+        const entries = autosave ? await listAutosaves() : await recentProjects();
+        checkSession();
+        const entry = entries[index];
+        if (!entry) throw Error('That entry is unavailable. Check the File menu.');
+        if (!window.confirm(`Leave this project and open “${entry.name || entry.path}” from ${entry.path}?`)) return;
+        checkSession();
+        return autosave ? restoreDraft(entry.path) : open(entry.path);
+      }
+      default:
+        if (!deliverPanel) pick('Deliver');
+        await tick();
+        checkSession();
+        if (!deliverPanel) throw Error('Deliver is unavailable.');
+        return deliverPanel.request(action, index);
+    }
+  }
+
   function runAction(name: string) {
+    const request = workspaceCommand(name);
+    if (request) return requestWorkspace(request);
     const a = actions.find((x) => x.name === name && x.enabled !== false);
     if (!a) throw new Error(`${name} isn't available right now.`);
     if (['New project','Open project'].includes(name) && current?.can_undo &&
@@ -1083,7 +1135,7 @@
 {#if splash}<Splash ondone={() => (splash = false)} />{/if}
 <div class="app" class:focus={focusView || previewFull} class:previewFull>
   <header class="top glass" class:light={topbar === 'light'} data-tauri-drag-region>
-    <FileMenu onvideo={() => openVideos()} canSave={!!project} hasReport={!!legacyReport} onsrt={srt} onnew={fresh} onopen={() => open()} onopenpath={(p) => open(p)}
+    <FileMenu bind:this={fileMenu} onvideo={() => openVideos()} canSave={!!project} hasReport={!!legacyReport} onsrt={srt} onnew={fresh} onopen={() => open()} onopenpath={(p) => open(p)}
       onautosave={restore} onsave={save} onimport={() => addMedia()} onlibrary={() => pick('Media')}
       onrecovery={() => projectDialog = 'autosaves'} onreport={() => projectDialog = 'report'} onrename={() => projectDialog = 'rename'}
       ondeliver={() => pick('Deliver')} onquit={() => windowAction('close')} />
@@ -1130,7 +1182,7 @@
     <Look bind:this={lookPanel} {project} {selected} {playhead} onedit={change} onselect={(item) => (selected = item)} onimport={() => addMedia()}
       {gameplayMask} ongameplay={analyzeGameplay} oncancelgameplay={stopGameplay} />
     {:else if pane === 'Deliver' && project}
-    <Deliver {project} onedit={async (edit) => { await change(edit); }} onsrt={() => srt(true)}
+    <Deliver bind:this={deliverPanel} {project} onedit={async (edit) => { await change(edit); }} onsrt={() => srt(true)}
       hardware={prefs?.hardware_export ?? true} onhardware={setHardwareExport} />
     {:else}
     {#if pane === 'Media'}

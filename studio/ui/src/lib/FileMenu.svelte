@@ -17,6 +17,10 @@
     open = !open;
     if (open) [recent, drafts] = await Promise.all([recentProjects().catch(() => []), autosaves().catch(() => [])]);
   }
+  export async function showRecent() {
+    if (!open) await toggle();
+    if (!recent.length) throw Error('No recent projects are available.');
+  }
   const run = (f: () => void) => () => { open = false; f(); };
 </script>
 

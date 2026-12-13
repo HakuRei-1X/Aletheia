@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
+  import { confirmJob, permitsJobAction, type DeliverAction } from './workspaceCommands';
   import {
     exportQueue, exportVideo, onExportQueue, outputSizes, reveal, updateExport,
     type Edit, type ExportJob, type ExportOptions, type ExportQueue, type ProjectView,
@@ -84,11 +85,47 @@
     catch (failure) { error = String(failure); }
   }
 
-  async function setHardware(input: HTMLInputElement) {
+  async function setHardware(enabled: boolean, input?: HTMLInputElement) {
     savingHardware = true;
-    try { await onhardware(input.checked); }
-    catch (failure) { error = String(failure); input.checked = hardware; }
+    try { await onhardware(enabled); }
+    catch (failure) { error = String(failure); if (input) input.checked = hardware; }
     finally { savingHardware = false; }
+  }
+  let queueHeading: HTMLHeadingElement;
+  const canStart = $derived(!picking && !savingHardware && project.duration > 0);
+
+  export async function request(action: DeliverAction, index: number) {
+    error = '';
+    switch (action.kind) {
+      case 'target': return pickTarget(action.value);
+      case 'quality': quality = action.value; return;
+      case 'bitrate':
+        if (target !== 'custom') throw Error('Choose Original before setting a bitrate.');
+        multiplier = action.value;
+        return;
+      case 'hardware':
+        if (savingHardware) throw Error('Wait for encoding preferences to finish saving.');
+        if (hardware !== action.value) await setHardware(action.value);
+        break;
+      case 'export':
+        if (!canStart) throw Error('Add media or lyrics and wait for any current save to finish.');
+        await start();
+        break;
+      case 'queue':
+        accept(await exportQueue());
+        await tick();
+        queueHeading?.scrollIntoView({block:'nearest'});
+        return;
+      case 'job': {
+        if (queue.revision < 0) accept(await exportQueue());
+        const job = await confirmJob(queue.jobs,index,action.value,text => window.confirm(text),exportQueue);
+        if (!job) return;
+        if (action.value === 'reveal') return reveal(job.path);
+        await updateJob(job.id,action.value);
+        break;
+      }
+    }
+    if (error) throw Error(error);
   }
 </script>
 
@@ -155,17 +192,17 @@
       {/each}
     </div>
     <label class="check">
-      <input type="checkbox" checked={hardware} disabled={savingHardware} onchange={(event) => setHardware(event.currentTarget)} />
+      <input type="checkbox" checked={hardware} disabled={savingHardware} onchange={(event) => setHardware(event.currentTarget.checked, event.currentTarget)} />
       <span title="Automatically tries NVIDIA NVENC, AMD AMF and Intel Quick Sync. Turn off to use CPU only.">Automatic GPU encoding with CPU fallback</span>
     </label>
     <div class="actions">
-      <button class="primary" disabled={picking || savingHardware || project.duration <= 0} onclick={start}>Add to render queue…</button>
+      <button class="primary" disabled={!canStart} onclick={start}>Add to render queue…</button>
       <button class="ghost" disabled={!project.lyrics.length} onclick={onsrt}>Save lyrics (.srt)…</button>
     </div>
     {#if project.duration <= 0}<p class="note">Add media or lyrics to export video.</p>{/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
 
-    <h3>Render queue</h3>
+    <h3 bind:this={queueHeading}>Render queue</h3>
     {#if !queue.jobs.length}<p class="note">Queue is empty.</p>{/if}
     {#each queue.jobs as job (job.id)}
       {@const name = job.path.split(/[\\/]/).pop() ?? job.path}
@@ -182,14 +219,16 @@
         {/if}
         {#if job.error}<p class="error">{job.error}</p>{/if}
         <div class="actions">
-          {#if job.status === 'running'}
+          {#if permitsJobAction(job,'cancel')}
             <button class="ghost" onclick={() => updateJob(job.id, 'cancel')}>Cancel</button>
-          {:else if job.status === 'queued'}
-            <button class="ghost" onclick={() => updateJob(job.id, 'remove')}>Remove</button>
-          {:else if job.status === 'failed' || job.status === 'cancelled'}
+          {/if}
+          {#if permitsJobAction(job,'retry')}
             <button class="ghost" onclick={() => updateJob(job.id, 'retry')}>Retry</button>
+          {/if}
+          {#if permitsJobAction(job,'remove')}
             <button class="ghost" onclick={() => updateJob(job.id, 'remove')}>Remove</button>
-          {:else if job.status === 'done'}
+          {/if}
+          {#if permitsJobAction(job,'reveal')}
             <button class="ghost" onclick={() => reveal(job.path)}>Show in folder</button>
           {/if}
         </div>
