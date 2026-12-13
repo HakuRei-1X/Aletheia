@@ -70,6 +70,9 @@
         <path d="M3 7v4"/><path d="M7 3v12"/><path d="M11 5v8"/><path d="M15 7.5v3"/>
       </svg>
       <strong>Céline</strong>
+      <span class="wave" class:run={ambient} class:busy={thinking} aria-hidden="true">
+        {#each Array(16) as _, i}<i style:--i={i}></i>{/each}
+      </span>
       <span class="status">{!$conversation.ready ? 'Connecting' : thinking ? 'Working' : 'Ready'}</span>
       <button class="ib gear" title="Check a reference" aria-label="Check a reference" disabled={busy}
         onclick={() => checkReference(referenceIntent($conversation.composer) ?? {source:'web', input:$conversation.composer}, !!$conversation.composer)}>
@@ -221,9 +224,14 @@
     box-shadow: inset 0 0 0 1px rgba(255,255,255,.16), inset 0 1px 0 rgba(255,255,255,.2);
     --muted: #d0c8d3;
   }
-  header { background: rgba(18,16,22,.42); display: flex; align-items: center; height: 34px; flex: none; gap: 2px;
+  header { background: rgba(18,16,22,.42); display: flex; align-items: center; height: 46px; flex: none; gap: 2px;
     padding: 0 7px 0 12px; border-bottom: 1px solid var(--hair); }
   header strong { margin-left: 5px; font-size: 13px; }
+  .wave { flex: 1; min-width: 0; margin: 0 8px 0 10px; height: 100%; display: flex; align-items: center; justify-content: space-between; overflow: hidden; }
+  .wave i { flex: none; width: 3px; height: 3px; border-radius: 50%; background: rgba(255,255,255,.34); }
+  .wave.run i { animation: wave 1.9s ease-in-out infinite; animation-delay: calc(var(--i) * -.12s); }
+  .wave.busy i { background: var(--rose); animation-duration: 1.1s; }
+  @keyframes wave { 0%, 100% { transform: translateY(5px); opacity: .35 } 50% { transform: translateY(-5px); opacity: 1 } }
   .status { margin-left: auto; padding-right: 6px; color: var(--muted); font-size: 11px; }
   .signal { width: 17px; height: 17px; flex: none; fill: none; stroke: var(--rose); stroke-linecap: round; stroke-width: 1.8; }
   .signal.running path { transform-origin: center; animation: meter .88s ease-in-out infinite alternate; }

@@ -21,7 +21,7 @@
 </script>
 
 <div class="veil" class:leaving aria-hidden="true">
-  <div class="mark">
+  <div class="stack">
     <div class="loop"><EmptyScene animated /></div>
     <div class="brand">
       <img src="/aletheia-mark.svg" alt="" draggable="false" />
@@ -32,16 +32,17 @@
 
 <style>
   .veil {
-    position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; pointer-events: none;
-    background: rgba(10,10,12,.46); backdrop-filter: blur(9px); -webkit-backdrop-filter: blur(9px);
+    position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; pointer-events: none; overflow: hidden;
+    background: rgba(10,10,12,.72); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
     animation: veil-in .3s ease-out both;
   }
   .veil.leaving { animation: veil-out .45s ease-in forwards; }
-  .mark { display: grid; gap: 14px; width: 380px; color: rgba(236,232,240,.82); }
+  .stack { display: grid; justify-items: center; gap: 12px; width: min(340px, 70vw); }
+  .loop { width: 100%; color: #fff; opacity: .55; }
   .loop :global(svg.scene) { width: 100%; height: auto; display: block; }
-  .brand { display: flex; align-items: center; gap: 12px; justify-self: start; }
-  .brand img { width: 56px; height: auto; flex: none; }
-  .brand span { font: 700 26px/1 'Inter Variable', 'Segoe UI', sans-serif; letter-spacing: -.02em; color: #fff; animation: name-in .7s ease-out .35s both; }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand img { width: 40px; height: auto; flex: none; }
+  .brand span { font: 700 34px/1 'Inter Variable', 'Segoe UI', sans-serif; letter-spacing: -.025em; color: #fff; animation: name-in .7s ease-out .35s both; }
   @keyframes veil-in { from { opacity: 0; } }
   @keyframes veil-out { to { opacity: 0; } }
   @keyframes name-in { from { opacity: 0; transform: translateX(-8px); } }
