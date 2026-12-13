@@ -17,11 +17,48 @@ and [Céline plan and acceptance checks](../CELINE-GOAL.md). The original 101
 Classic checks passed. The expanded goal is open. The readiness entry
 below is historical. Keep Exact playback and the existing visual design.
 
-Next, audit command coverage and route Join clips and cinematic bars through Preview and Keep. Continue
+Next, extend [the command inventory](../COMMANDS.md) beyond action search and test additional UI states. Continue
 investigating 1440p120 playback drops. Cover every user-facing Studio command,
 portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
+
+## Aletheia 0.9.56 · 2026-12-13
+
+113/117 done (96.6%). Three partial and one missing. 342 default tests
+passed, 67 ignored. Svelte check passed. The action-search audit covers
+57 labels and eight additional selection commands. The exact user
+requests use built-in shortcuts. Join clips, Cinematic bars and Detect
+beats now wait for Keep. Undo edit and Redo edit use editor history.
+The full command audit, portable AI, model comparison and live report
+delivery remain open.
+
+Windows tests/studio-commands.mjs verified all 39 UI dispatch names
+without activating file operations. The composer exercised Preview,
+Keep, Undo and Redo. Project tests covered stale bars after split,
+join, clip layers, mute, detach, multi-line review, merge, locks, beat
+detection and beat cuts. Real local inference, selected-clip targeting,
+step reversal, lyric grouping, volume, pop-out and spotlight checks passed.
+Tested setup, import with and without FFmpeg, uninstall and both icons.
+Unsigned portable and NSIS builds. FFmpeg and AI runtimes remain separate.
+
+Four alternating runs per version, 24 forward seeks (20 hits) and
+24 uncached jumps per build. A separate playback test used a clean
+2560×1440 H.264 120 fps clip for four 3.5-second samples per build.
+FPS uses WebView2 total frames minus drops per second, median of runs.
+This does not measure the physical display, effects or long projects.
+See tests/scrub-0.9.56.json and tests/playback-0.9.56.json.
+
+| Version | Forward ms | Jump ms | FPS | Drops | Start ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0.9.53 | 1.65 | 15.45 | 120.01 | 0 | 419.9 |
+| 0.9.54 | 1.50 | 16.00 | 119.98 | 0 | 420.4 |
+| 0.9.55 | 1.50 | 14.50 | 120.01 | 0 | 416.3 |
+| 0.9.56 | 1.40 | 16.40 | 120.00 | 0 | 417.6 |
+
+No playback changes. Versus .55 the forward median fell 6.7%, while jumps
+took 13.1% longer. These differences may reflect run variability. This
+comparison shows no new 20% gain or general performance ceiling.
 
 ## Aletheia 0.9.55 · 2026-12-13
 

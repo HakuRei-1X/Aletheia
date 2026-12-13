@@ -176,6 +176,13 @@ scratch. Do not treat a successful speech test as proof of singing accuracy.
    exports and destructive operations, use the app's normal dialogs and
    confirmations. No raw shell, arbitrary backend calls or invented success.
    Fail coverage checks when an editor action lacks a mapping or test.
+   In 0.9.56 [COMMANDS.md](COMMANDS.md) covers all 57 action-search labels
+   and eight additional selection commands. The 39 UI routes accept direct
+   user requests only. Project changes use previewable proposals. Windows
+   verified dispatch, real chat history actions, beat analysis, clip edits
+   and lyric multi-selection. Next audit commands outside the palette and
+   exercise remaining enabled and disabled states. The full inventory is
+   still open.
 10. **Make local AI portable.** Provide a relocatable offline runtime and
     compact quantized model option with relative discovery, version and
     integrity checks, and documented redistribution rights. Include the

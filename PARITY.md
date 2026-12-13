@@ -215,11 +215,48 @@ pass. Run the implementation from that file in order.
 | Stop an active Céline turn | Done | Both windows share one turn ID. Stop ends local inference, disconnects the HTTP client or cancels the turn’s private Whisper job. |
 | Drafts across unrelated edits | Done | Merges compatible sections at Preview and Keep. Rejects conflicts during or after inference. See 0.9.52. |
 | Draft-aware follow-ups | Done | Tested both windows, numbered revisions, independent step reversal, captions, looks, track levels, clip speed and mute. Linked steps require a whole-draft reversal or new edit. |
-| Every user-facing Studio command and feature | Partial | Audit and test execution of each action, including controls outside the planner and help table. |
+| Every user-facing Studio command and feature | Partial | [57 action-search labels and eight selection commands](COMMANDS.md) mapped. Audit remaining controls and test all execution states. |
 | Portable AI for low-spec Windows PCs | Partial | Package and test offline CPU operation, resource limits and model discovery on a clean PC. |
 | Editing quality against Sol and Sonnet | Missing | Compare equivalent editing tasks and actual results against identified references. |
 | Reference searches and public links with consent | Done | Live Wikipedia and public page checks, one approval per lookup, no automatic edits. Optional Brave integration tested with fixtures only. |
 | Report potentially harmful Céline behavior | Partial | Report review and copy work. Private receiver tested locally. No live inbox is configured for automatic delivery after approval. |
+
+### Aletheia 0.9.56 · 2026-12-13
+
+113/117 done (96.6%). Three partial and one missing. 342 default tests
+passed, 67 ignored. Svelte check passed. The action-search audit covers
+57 labels and eight additional selection commands. The exact user
+requests use built-in shortcuts. Join clips, Cinematic bars and Detect
+beats now wait for Keep. Undo edit and Redo edit use editor history.
+The full command audit, portable AI, model comparison and live report
+delivery remain open.
+
+Windows tests/studio-commands.mjs verified all 39 UI dispatch names
+without activating file operations. The composer exercised Preview,
+Keep, Undo and Redo. Project tests covered stale bars after split,
+join, clip layers, mute, detach, multi-line review, merge, locks, beat
+detection and beat cuts. Real local inference, selected-clip targeting,
+step reversal, lyric grouping, volume, pop-out and spotlight checks passed.
+Tested setup, import with and without FFmpeg, uninstall and both icons.
+Unsigned portable and NSIS builds. FFmpeg and AI runtimes remain separate.
+
+Four alternating runs per version, 24 forward seeks (20 hits) and
+24 uncached jumps per build. A separate playback test used a clean
+2560×1440 H.264 120 fps clip for four 3.5-second samples per build.
+FPS uses WebView2 total frames minus drops per second, median of runs.
+This does not measure the physical display, effects or long projects.
+See tests/scrub-0.9.56.json and tests/playback-0.9.56.json.
+
+| Version | Forward ms | Jump ms | FPS | Drops | Start ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0.9.53 | 1.65 | 15.45 | 120.01 | 0 | 419.9 |
+| 0.9.54 | 1.50 | 16.00 | 119.98 | 0 | 420.4 |
+| 0.9.55 | 1.50 | 14.50 | 120.01 | 0 | 416.3 |
+| 0.9.56 | 1.40 | 16.40 | 120.00 | 0 | 417.6 |
+
+No playback changes. Versus .55 the forward median fell 6.7%, while jumps
+took 13.1% longer. These differences may reflect run variability. This
+comparison shows no new 20% gain or general performance ceiling.
 
 ### Aletheia 0.9.55 · 2026-12-13
 
