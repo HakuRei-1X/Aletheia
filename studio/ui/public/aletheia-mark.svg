@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="148 205 728 598">
+  <title>Aletheia</title>
+  <defs>
+    <linearGradient id="ribbon" x1=".3" y1=".03" x2=".7" y2="1">
+      <stop stop-color="#ffb7cc"/>
+      <stop offset=".57" stop-color="#f56794"/>
+      <stop offset="1" stop-color="#c53565"/>
+    </linearGradient>
+    <linearGradient id="ivory" x2=".56" y2="1">
+      <stop stop-color="#fffdfc"/>
+      <stop offset="1" stop-color="#ffdae1"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#ribbon)" d="M424 284Q452 219 512 219Q572 219 600 284L862 789H726Q687 789 667 748L512 411Z"/>
+  <path fill="url(#ivory)" d="M162 789L424 284Q452 219 512 219Q546 219 570 241C540 240 526 274 514 301L328 748Q309 789 270 789Z"/>
+  <path fill="url(#ivory)" d="M426 578Q426 554 447 566L597 652Q618 665 597 678L447 764Q426 776 426 752Z"/>
+</svg>

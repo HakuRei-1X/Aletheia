@@ -24,7 +24,7 @@
   <div class="mark">
     <div class="loop"><EmptyScene animated /></div>
     <div class="brand">
-      <img src="/aletheia.svg" alt="" draggable="false" />
+      <img src="/aletheia-mark.svg" alt="" draggable="false" />
       <span>Aletheia</span>
     </div>
   </div>
@@ -40,7 +40,7 @@
   .mark { display: grid; gap: 14px; width: 380px; color: rgba(236,232,240,.82); }
   .loop :global(svg.scene) { width: 100%; height: auto; display: block; }
   .brand { display: flex; align-items: center; gap: 12px; justify-self: start; }
-  .brand img { width: 46px; height: 46px; flex: none; }
+  .brand img { width: 56px; height: auto; flex: none; }
   .brand span { font: 700 26px/1 'Inter Variable', 'Segoe UI', sans-serif; letter-spacing: -.02em; color: #fff; animation: name-in .7s ease-out .35s both; }
   @keyframes veil-in { from { opacity: 0; } }
   @keyframes veil-out { to { opacity: 0; } }
