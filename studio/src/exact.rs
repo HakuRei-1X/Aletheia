@@ -71,6 +71,7 @@ pub(crate) fn direct(p: &Project) -> Option<Source> {
         || !p.slows.is_empty()
 
         || p.show_lyrics && !p.lyrics.is_empty()
+        || !p.frame.is_default()
         || p.show_images && !p.images.is_empty()
         || p.show_adjustments && !p.adjustments.is_empty()
 
@@ -292,7 +293,8 @@ mod tests {
         assert!(needs_mix(&p));
         p.clips[0].fps = f64::NAN;
         assert!(direct(&p).is_none());
-        let edits: [fn(&mut Project); 7] = [
+        let edits: [fn(&mut Project); 8] = [
+            |p| p.frame.blurred = true,
             |p: &mut Project| p.motion_blur = true,
             |p| p.clips[0].speed = 0.5,
             |p| p.export_height = 1920,

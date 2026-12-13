@@ -555,6 +555,51 @@ impl Default for ImageOverlay {
     }
 }
 
+/// Framing for pictures whose shape differs from the canvas. `crop` is "fit"
+/// (whole picture, empty space around it), "fill" (cover the canvas) or a ratio
+/// such as "4:3" or "2.39:1" that the picture is cropped to and then fitted.
+/// The empty space is black or a blurred, enlarged copy of the picture.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FrameStyle {
+    pub crop: String,
+    pub blurred: bool,
+    /// Blur strength, 0 to 100.
+    pub blur: u8,
+}
+
+impl Default for FrameStyle {
+    fn default() -> Self { Self { crop: "fit".into(), blurred: false, blur: 45 } }
+}
+
+impl FrameStyle {
+    pub fn is_default(&self) -> bool { *self == Self::default() }
+
+    /// The ratio a picture is cropped to before it is fitted, if any.
+    /// `canvas` is the output's width over its height.
+    pub fn crop_ratio(&self, canvas: f64) -> Option<f64> {
+        match self.crop.as_str() {
+            "fit" => None,
+            "fill" => Some(canvas),
+            other => Self::parse_ratio(other),
+        }
+    }
+
+    pub fn parse_ratio(text: &str) -> Option<f64> {
+        let (a, b) = text.split_once(':')?;
+        let (a, b) = (a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?);
+        (a.is_finite() && b.is_finite() && a > 0.0 && b > 0.0 && a / b >= 0.2 && a / b <= 5.0).then_some(a / b)
+    }
+
+    pub fn is_valid_crop(text: &str) -> bool { matches!(text, "fit" | "fill") || Self::parse_ratio(text).is_some() }
+
+    /// True when this style changes how a picture of `aspect` is drawn.
+    pub fn changes_picture(&self, canvas: f64, aspect: f64) -> bool {
+        if self.crop_ratio(canvas).is_some_and(|r| (r - aspect).abs() > 0.002) { return true; }
+        self.blurred && (aspect - canvas).abs() > 0.002
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CinematicBars {
@@ -629,6 +674,9 @@ pub struct Project {
     pub fps: f64,
     pub export_width: u32,
     pub export_height: u32,
+    /// How each picture sits in the canvas when its shape differs.
+    #[serde(skip_serializing_if = "FrameStyle::is_default")]
+    pub frame: FrameStyle,
     /// Music ducking: music and sound tracks dip under dialogue ranges.
     pub ducking: Ducking,
 }
@@ -690,7 +738,7 @@ impl Default for Project {
             lyrics: vec![], style: Style::default(), text_looks: Vec::new(),
             motion_blur: false, motion_samples: 3, shutter_angle: None, smooth_shutter: false,
             slows: Vec::new(), slow_mode: "flow".into(), video_effects: Default::default(), adjustments: Vec::new(), show_adjustments: true,
-            bars: CinematicBars::default(), cinematic_bars: Vec::new(), images: vec![], fps: 60.0, export_width: 1920, export_height: 1080, ducking: Ducking::default(),
+            bars: CinematicBars::default(), cinematic_bars: Vec::new(), images: vec![], fps: 60.0, export_width: 1920, export_height: 1080, frame: FrameStyle::default(), ducking: Ducking::default(),
         }
     }
 }

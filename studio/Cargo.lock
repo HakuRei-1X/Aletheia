@@ -18,6 +18,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "aletheia"
+version = "0.9.61"
+dependencies = [
+ "dom_query",
+ "image",
+ "jpeg-encoder",
+ "rfd",
+ "serde",
+ "serde_json",
+ "sl-envy-engine",
+ "tauri",
+ "tauri-build",
+ "tempfile",
+]
+
+[[package]]
 name = "alloc-no-stdlib"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3477,22 +3493,6 @@ dependencies = [
  "tempfile",
  "windows 0.58.0",
  "zip",
-]
-
-[[package]]
-name = "aletheia"
-version = "0.9.60"
-dependencies = [
- "dom_query",
- "image",
- "jpeg-encoder",
- "rfd",
- "serde",
- "serde_json",
- "sl-envy-engine",
- "tauri",
- "tauri-build",
- "tempfile",
 ]
 
 [[package]]

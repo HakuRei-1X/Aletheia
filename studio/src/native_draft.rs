@@ -62,6 +62,7 @@ fn clean_tick(p:&Project, at:f64) -> Option<f64> {
 impl NativeDraft {
     pub fn jpeg(&mut self, project: &Project, at: f64, width: u32, height: u32, draft_request: bool,
                 cancelled: impl Fn() -> bool) -> Option<Vec<u8>> {
+        if !project.frame.is_default() { return None; }
         let at=if draft_request {at} else {clean_tick(project, at)?};
         let (clip, source_time) = native_draft_source(project, at)?;
         if cancelled() || width.max(height) > 2560 || width.min(height) > 1440 || clip.width > 16384 || clip.height > 16384 { return None; }

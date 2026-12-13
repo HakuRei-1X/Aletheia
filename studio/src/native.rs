@@ -101,6 +101,9 @@ fn exact_picture_reason(project: &Project) -> Option<&'static str> {
     {
         return Some("Picture effects");
     }
+    if !project.frame.is_default() {
+        return Some("Frame style");
+    }
     if project.show_video && project.clips.iter().any(|clip| clip.chroma_key.is_some()) {
         return Some("Foreground masks");
     }

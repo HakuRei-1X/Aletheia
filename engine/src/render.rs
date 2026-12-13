@@ -1216,10 +1216,33 @@ fn build_graph_at(
         let fades = clip_fades(clip, "fade");
         let padding = if clip.chroma_key.is_some() { String::new() } else { format!(",{pad}:black") };
         let base_format = if clip.chroma_key.as_ref().is_some_and(|key| !key.use_color) { "rgba" } else { "yuv420p" };
-        graph.push(format!(
-            "[{i}:v]trim=start={:.6}:end={:.6},setpts={pts},fps={shutter_fps:.6}{prefix_trim},{scale}{padding},setsar=1,format={base_format}[base{i}]",
-            clip.source_start, clip.source_end
-        ));
+        let framing = if clip.chroma_key.is_some() { None } else {
+            frame_plan(&project.frame, clip.width, clip.height, w, h)
+        };
+        match framing {
+            Some(FramePlan { crop, blur_sigma: Some(sigma) }) => {
+                graph.push(format!(
+                    "[{i}:v]trim=start={:.6}:end={:.6},setpts={pts},fps={shutter_fps:.6}{prefix_trim}{crop},split=2[fa{i}][fb{i}]",
+                    clip.source_start, clip.source_end
+                ));
+                let small = format!("scale={}:{}", (w / 4).max(2), (h / 4).max(2));
+                let soften = if sigma > 0.0 { format!(",gblur=sigma={:.3}", sigma / 4.0) } else { String::new() };
+                graph.push(format!(
+                    "[fb{i}]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},{small}{soften},scale={w}:{h}{scale_flags}[fbg{i}]"
+                ));
+                graph.push(format!("[fa{i}]{scale}[ffg{i}]"));
+                graph.push(format!(
+                    "[fbg{i}][ffg{i}]overlay=(W-w)/2:(H-h)/2,setsar=1,format={base_format}[base{i}]"
+                ));
+            }
+            other => {
+                let crop = other.map(|plan| plan.crop).unwrap_or_default();
+                graph.push(format!(
+                    "[{i}:v]trim=start={:.6}:end={:.6},setpts={pts},fps={shutter_fps:.6}{prefix_trim}{crop},{scale}{padding},setsar=1,format={base_format}[base{i}]",
+                    clip.source_start, clip.source_end
+                ));
+            }
+        }
         let mut picture=crate::slow::append(&mut graph,project,i,at,clip.duration());
         if let Some(key) = &clip.chroma_key {
             if key.lyric_depth_only && !key.matte_preview {
@@ -1709,6 +1732,80 @@ mod tests {
         p
     }
 
+    fn framed(width: u32, height: u32, frame: crate::model::FrameStyle) -> Project {
+        let mut p = Project::default();
+        p.export_width = 640;
+        p.export_height = 360;
+        p.fps = 30.0;
+        p.frame = frame;
+        p.clips.push(Clip {
+            path: "frame-source.mp4".into(), name: "Source".into(),
+            source_start: 0.0, source_end: 1.0, media_duration: None, chroma_key: None, fps: 30.0,
+            width, height, timeline_start: None, track: 0, uid: 0, timeline_color: None, fade_in: 0.0, fade_out: 0.0, has_audio: false, speed: 1.0, muted: false,
+        });
+        p
+    }
+
+    #[test]
+    fn default_frame_style_leaves_the_graph_exactly_as_before() {
+        let plain = build_graph(&framed(640, 480, Default::default()), None, RenderTarget::Export, false).unwrap();
+        assert!(plain.contains("scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2:black,setsar=1"));
+        assert!(!plain.contains("gblur") && !plain.contains("crop=w="));
+        // A blurred background does nothing when the picture already fills the canvas.
+        let same = crate::model::FrameStyle { blurred: true, ..Default::default() };
+        assert_eq!(build_graph(&framed(1280, 720, same), None, RenderTarget::Export, false).unwrap().contains("gblur"), false);
+    }
+
+    #[test]
+    fn frame_style_crops_and_blurs_in_the_shared_graph() {
+        let blurred = crate::model::FrameStyle { blurred: true, ..Default::default() };
+        let g = build_graph(&framed(640, 480, blurred.clone()), None, RenderTarget::Export, false).unwrap();
+        assert!(g.contains("split=2[fa0][fb0]") && g.contains("gblur=sigma="));
+        assert!(g.contains("overlay=(W-w)/2:(H-h)/2"));
+        let cropped = crate::model::FrameStyle { crop: "1:1".into(), ..Default::default() };
+        let g = build_graph(&framed(640, 480, cropped), None, RenderTarget::Export, false).unwrap();
+        assert!(g.contains("crop=w='trunc(min(iw\\,ih*1.000000)/2)*2'") && !g.contains("gblur"));
+        // Fill covers the canvas, so there is no empty space to blur.
+        let fill = crate::model::FrameStyle { crop: "fill".into(), blurred: true, blur: 80 };
+        let g = build_graph(&framed(640, 480, fill), None, RenderTarget::Export, false).unwrap();
+        assert!(g.contains("crop=w=") && !g.contains("gblur"));
+        // Chroma-keyed clips keep the old framing.
+        let mut keyed = framed(640, 480, blurred);
+        keyed.clips[0].chroma_key = Some(Default::default());
+        assert!(!build_graph(&keyed, None, RenderTarget::Export, false).unwrap().contains("gblur"));
+    }
+
+    /// Renders a real 4:3 red picture into a 16:9 canvas with ffmpeg.
+    #[test]
+    fn blurred_background_fills_the_empty_sides_with_the_picture() {
+        let dir = std::env::temp_dir().join(format!("sl-envy-frame-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ffmpeg = crate::media::ffmpeg_path();
+        let source = dir.join("frame-source.mp4");
+        let made = std::process::Command::new(&ffmpeg).args(["-v", "error", "-y", "-f", "lavfi", "-i",
+            "color=c=red:s=640x480:r=30:d=1", "-pix_fmt", "yuv420p"]).arg(&source).status();
+        if !made.is_ok_and(|s| s.success()) { eprintln!("ffmpeg unavailable; skipped"); return; }
+        let pixel = |frame: crate::model::FrameStyle, x: u32| -> [u8; 3] {
+            let mut p = framed(640, 480, frame);
+            p.clips[0].path = source.clone();
+            let graph = build_graph(&p, None, RenderTarget::Export, false).unwrap();
+            let out = std::process::Command::new(&ffmpeg).args(["-v", "error", "-y", "-i"]).arg(&source)
+                .args(["-filter_complex", &graph, "-map", "[vout]", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+                .output().unwrap();
+            assert!(out.status.success(), "ffmpeg rejected the graph: {graph}: {}", String::from_utf8_lossy(&out.stderr));
+            let at = (180 * 640 + x as usize) * 3;
+            let q = &out.stdout[at..at + 3];
+            [q[0], q[1], q[2]]
+        };
+        let black = pixel(Default::default(), 10);
+        assert!(black.iter().all(|&c| c < 30), "plain fit leaves the side black: {black:?}");
+        let blur = pixel(crate::model::FrameStyle { blurred: true, ..Default::default() }, 10);
+        assert!(blur[0] > 150 && blur[1] < 90, "blurred side should be red: {blur:?}");
+        let centre = pixel(crate::model::FrameStyle { blurred: true, ..Default::default() }, 320);
+        assert!(centre[0] > 200 && centre[1] < 60);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn capped_display_keeps_full_rate_master_and_absent_font_uses_bundled_face() {
         let mut project = example();
@@ -2065,3 +2162,22 @@ mod tests {
     }
 }
 
+
+/// How the frame style changes one clip's picture: an optional crop filter
+/// (with a leading comma) and, when the empty space shows a blurred copy,
+/// the blur's sigma at the output size.
+struct FramePlan { crop: String, blur_sigma: Option<f64> }
+
+fn frame_plan(frame: &crate::model::FrameStyle, source_w: u32, source_h: u32, w: u32, h: u32) -> Option<FramePlan> {
+    if source_w == 0 || source_h == 0 || w == 0 || h == 0 { return None; }
+    let canvas = w as f64 / h as f64;
+    let aspect = source_w as f64 / source_h as f64;
+    if !frame.changes_picture(canvas, aspect) { return None; }
+    let target = frame.crop_ratio(canvas).filter(|r| (r - aspect).abs() > 0.002);
+    let crop = target.map_or(String::new(), |r| format!(
+        ",crop=w='trunc(min(iw\\,ih*{r:.6})/2)*2':h='trunc(min(ih\\,iw/{r:.6})/2)*2'"));
+    let shown = target.unwrap_or(aspect);
+    let blur_sigma = (frame.blurred && (shown - canvas).abs() > 0.002)
+        .then(|| f64::from(frame.blur.min(100)) / 100.0 * f64::from(w.min(h)) / 12.0);
+    Some(FramePlan { crop, blur_sigma })
+}

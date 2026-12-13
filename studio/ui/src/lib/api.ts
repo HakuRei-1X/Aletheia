@@ -52,6 +52,7 @@ export type Edit =
   | { op: 'videolook'; action: Record<string, unknown> }
   | { op: 'motionlook'; action: Record<string, unknown> }
   | { op: 'output'; name?: string; fps?: number; size?: OutputSize }
+  | { op: 'frame'; crop?: string; blurred?: boolean; blur?: number }
   | { op: 'tool'; name: string; at?: number; value?: unknown }
   | { op: 'undo' } | { op: 'redo' };
 export interface DragRequest { item: ItemId; handle: Handle; delta: number; scale: number; snap: boolean; snap_beats: boolean; beat_track?: number; playhead: number; bypass: boolean }
@@ -68,6 +69,7 @@ export interface Mixer {
 }
 export interface ProjectView {
   name: string; path: string; duration: number; full_duration: number; fps: number; width: number; height: number;
+  frame?: { crop: string; blurred: boolean; blur: number };
   media: MediaItem[]; clips: Item[]; lyrics: LyricItem[]; audio: Item[]; images: Item[]; effects: Item[]; beats: number[];
   clip_sources?: WaveRef[]; clip_fades?: [number, number][]; audio_fades?: [number, number][];
   clip_order?: number[]; clip_mutes?: boolean[]; audio_mutes?: boolean[]; video_gaps?: [number, number][];

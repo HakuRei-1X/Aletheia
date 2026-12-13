@@ -23,6 +23,16 @@ portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
 
+## Aletheia 0.9.61 · 2026-12-14
+
+- **Frame style is real now** (Codex built the UI in 6cd6878; this adds the engine). `Project.frame` is `FrameStyle { crop, blurred, blur }` in `engine/src/model.rs`: crop is "fit", "fill" or a ratio like "4:3"; the default is not saved. `Edit::Frame` (validated, one Undo step) lives in `session.rs`, and the frame rides in `Part::Format`.
+- **One graph draws it.** `render.rs` `frame_plan` adds the crop and, for a blurred background, splits each clip: an enlarged copy blurred at quarter size sits under the fitted picture (`overlay`). Preview and export share it. Chroma-keyed clips keep the old black padding (known gap).
+- **Exact only.** A non-default frame turns off direct play (`exact.rs`) and native draft frames (`native_draft.rs`).
+- **UI:** the Frame style panel in Look and Deliver edits the project; the "preview only" wording is gone. The blur slider commits on release so a drag is one Undo step.
+- **Céline's empty state** now cycles five clicky gestures (scrub, cut, snap, trim, keep) in `EmptyScene.svelte`; still when motion is off.
+- **Checked:** engine 170 tests, Studio 73, UI 47/47, svelte-check 0/0. A real ffmpeg render test proves a 4:3 red picture leaves black sides by default and red sides when blurred. `tests/studio-frame-style.mjs` (smoke `--frame-style`, fixture `qa-audio/frame-style.json`) passes in the built app. `--stop`, `--worker-plan` (use `commands.json`, not `audio.json`) and `--follow-up` pass.
+- **Not checked:** a real export run through the app's export queue, speed against earlier builds, hardware encoders, the other Codex GUI commits visually, or Céline controlling Frame style by text (no command yet).
+
 ## Aletheia 0.9.60 · 2026-12-14
 
 Céline no longer writes lyrics or songs (Rei, 2026-12-14: she only operates

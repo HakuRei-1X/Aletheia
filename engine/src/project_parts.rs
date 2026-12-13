@@ -103,7 +103,7 @@ pub fn read_part(p: &Project, part: Part) -> Vec<u8> {
         Part::Ramps => serde_json::to_vec(&(&p.slows, &p.slow_mode)),
         Part::Adjustments => serde_json::to_vec(&(&p.adjustments, p.show_adjustments)),
         Part::Style => serde_json::to_vec(&p.style),
-        Part::Format => serde_json::to_vec(&(p.export_width, p.export_height)),
+        Part::Format => serde_json::to_vec(&(p.export_width, p.export_height, &p.frame)),
         Part::Effects => serde_json::to_vec(&p.video_effects),
         Part::Ducking => serde_json::to_vec(&p.ducking),
         Part::Audio => serde_json::to_vec(&AudioPart {
@@ -153,7 +153,7 @@ pub fn write_part(p: &mut Project, part: Part, bytes: &[u8]) -> Result<(), Strin
         }
         Part::Style => p.style = serde_json::from_slice(bytes).map_err(bad)?,
         Part::Format => {
-            (p.export_width, p.export_height) = serde_json::from_slice(bytes).map_err(bad)?
+            (p.export_width, p.export_height, p.frame) = serde_json::from_slice(bytes).map_err(bad)?
         }
         Part::Effects => p.video_effects = serde_json::from_slice(bytes).map_err(bad)?,
         Part::Ducking => p.ducking = serde_json::from_slice(bytes).map_err(bad)?,

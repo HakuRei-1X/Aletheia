@@ -55,10 +55,11 @@
   $effect(() => editorConversation.setProject(current?.session_id ?? null, current?.revision ?? 0));
   let playhead = $state(0);
   let selected = $state<ItemId | null>(null);
-  let mockup = $state<{session:number; value:FrameStyle} | null>(null);
-  const frame = $derived(mockup && mockup.session === current?.session_id ? mockup.value : defaultFrame);
+  const frame = $derived<FrameStyle>(project?.frame
+    ? { crop: project.frame.crop as FrameStyle['crop'], background: project.frame.blurred ? 'blur' : 'black', blur: project.frame.blur }
+    : defaultFrame);
   function changeFrame(value: FrameStyle) {
-    if (current) mockup = {session: current.session_id, value};
+    void change({ op: 'frame', crop: value.crop, blurred: value.background === 'blur', blur: value.blur });
   }
   let chosenLines = $state<number[]>([]);
   let lyricAnchor = $state<number | null>(null);

@@ -10,8 +10,8 @@
     onframe: (next: FrameStyle) => void;
   } = $props();
 
-  // This is a poster mockup. Never replace a viewer frame or change the
-  // queued export while the renderer has no corresponding project setting.
+  // The sample is a poster. The real frame style is a project setting that the
+  // Exact preview and every export draw with the same filter graph.
   const path = $derived(posterSource(project, selected));
   const url = $derived(path ? thumbUrl(path) : '');
   let poster = $state<{url: string; aspect: number} | null>(null);
@@ -19,6 +19,7 @@
   const aspect = $derived(project.width / project.height || 16/9);
   const ratio = $derived(aspectLabel(project.width, project.height));
   const box = $derived(frameBox(aspect, ready ? poster!.aspect : aspect, frame.crop));
+  let live = $state<number | null>(null);
   const blur = $derived(frame.background === 'blur');
   const changed = $derived(frame.crop !== defaultFrame.crop || frame.background !== defaultFrame.background || frame.blur !== defaultFrame.blur);
 </script>
@@ -26,7 +27,6 @@
 <section class="framing" aria-label="Frame style">
   <header>
     <h3>Frame style</h3>
-    <span>Preview only</span>
     <button class="ib" disabled={!changed} onclick={() => onframe({...defaultFrame})}>Reset</button>
   </header>
   <div class="layout">
@@ -35,7 +35,7 @@
         <div class="canvas" style:aspect-ratio={aspect}
           style:width={`min(100%, ${aspect * 100}cqh)`} role="img" aria-label={`Frame preview, ${ratio} canvas`}>
           {#if ready && blur && box.gaps}
-            <img class="backdrop" src={url} alt="" style:filter={`blur(${1 + frame.blur * .085}px)`} />
+            <img class="backdrop" src={url} alt="" style:filter={`blur(${1 + (live ?? frame.blur) * .085}px)`} />
           {/if}
           {#if url}
             {#key url}
@@ -72,24 +72,25 @@
         </div>
       </div>
       {#if blur}
-        <label class="amount">Blur strength <output>{frame.blur}%</output>
+        <label class="amount">Blur strength <output>{live ?? frame.blur}%</output>
           <input type="range" aria-label="Blur strength" min="1" max="100" value={frame.blur}
-            oninput={event => onframe({...frame, blur:event.currentTarget.valueAsNumber})} />
+            oninput={event => (live = event.currentTarget.valueAsNumber)}
+            onchange={event => { live = null; onframe({...frame, blur:event.currentTarget.valueAsNumber}); }} />
         </label>
       {/if}
     </div>
   </div>
   <p aria-live="polite">{#if ready && !box.gaps && blur}The video covers the canvas. No background is visible.
     {:else if blur}A blurred copy fills the empty space.
-    {:else}Try a crop without changing the canvas.{/if}
-    Frame styles aren’t saved or exported yet.</p>
+    {:else}Crop the picture without changing the canvas.{/if}
+    The preview and export use this style.</p>
 </section>
 
 <style>
   .framing { container-type: inline-size; flex: none; display: grid; gap: 8px; padding-bottom: 10px; border-bottom: 1px solid var(--hair); }
   header { display: flex; align-items: center; gap: 10px; }
   h3 { margin: 0; color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
-  header span, .sample, p { color: var(--muted); font-size: 11px; }
+  .sample, p { color: var(--muted); font-size: 11px; }
   header button { margin-left: auto; height: 24px; padding: 0 5px; font-size: 11px; }
   .layout { display: grid; grid-template-columns: minmax(0,1fr) minmax(144px, 1fr); gap: 12px; }
   .sample { display: grid; gap: 4px; grid-template-rows: 1fr auto; text-align: center; min-width: 0; }

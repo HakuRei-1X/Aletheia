@@ -3,7 +3,7 @@
 use crate::{
     beats::{self, Source},
     items::{self, Handle, Item},
-    model::{AudioTrack, Clip, Project},
+    model::{AudioTrack, Clip, FrameStyle, Project},
     storage::{self, History},
 };
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,7 @@ pub enum Edit {
     Split { at: f64, snap_beats: bool, beat_track: Option<usize> },
     Delete { item: Item },
     Timeline { item: Item, action: TimelineAction },
+    Frame { crop: Option<String>, blurred: Option<bool>, blur: Option<u8> },
     Paste { at: f64 },
     Fade { item: Item, incoming: bool, seconds: f64 },
     CloseGap { at: f64, include_layers: bool },
@@ -361,6 +362,18 @@ impl Session {
                 if let Some(name) = name { p.name = name.trim().to_owned(); }
                 p.fps = fps;
                 (p.export_width, p.export_height) = size;
+            }
+            Edit::Frame { crop, blurred, blur } => {
+                if crop.as_deref().is_some_and(|c| !FrameStyle::is_valid_crop(c)) {
+                    return Err("Pick fit, fill or a ratio such as 4:3.".into());
+                }
+                let next = FrameStyle {
+                    crop: crop.unwrap_or_else(|| p.frame.crop.clone()),
+                    blurred: blurred.unwrap_or(p.frame.blurred),
+                    blur: blur.map(|b| b.min(100)).unwrap_or(p.frame.blur),
+                };
+                if next == p.frame { return Ok(false); }
+                p.frame = next;
             }
             Edit::Tool { name, at, value } => {
                 let on = value.as_bool();
@@ -944,6 +957,23 @@ mod tests {
         assert!(session.apply(Edit::Undo).unwrap());
         assert_eq!((session.project.name.as_str(), session.project.fps, session.project.export_width, session.project.export_height),
             (before.0.as_str(), before.1, before.2, before.3));
+    }
+
+    #[test]
+    fn frame_style_is_validated_undoable_and_only_saved_when_changed() {
+        let mut s = session();
+        assert!(!serde_json::to_string(&s.project).unwrap().contains("\"frame\""));
+        assert!(s.apply(serde_json::from_str(r#"{"op":"frame","crop":"5:0"}"#).unwrap()).is_err());
+        assert!(s.apply(serde_json::from_str(r#"{"op":"frame","crop":"wide"}"#).unwrap()).is_err());
+        assert!(!s.history.can_undo());
+        assert!(!s.apply(serde_json::from_str(r#"{"op":"frame","crop":"fit","blur":45}"#).unwrap()).unwrap());
+        assert!(s.apply(serde_json::from_str(r#"{"op":"frame","crop":"4:3","blurred":true,"blur":250}"#).unwrap()).unwrap());
+        assert_eq!((s.project.frame.crop.as_str(), s.project.frame.blurred, s.project.frame.blur), ("4:3", true, 100));
+        let saved = serde_json::to_string(&s.project).unwrap();
+        let back: crate::model::Project = serde_json::from_str(&saved).unwrap();
+        assert_eq!(back.frame, s.project.frame);
+        assert!(s.apply(Edit::Undo).unwrap());
+        assert!(s.project.frame.is_default());
     }
 
     #[test]

@@ -12,6 +12,7 @@ pub struct ProjectView {
     pub fps: f64,
     pub width: u32,
     pub height: u32,
+    pub frame: sl_envy_engine::model::FrameStyle,
     pub media: Vec<MediaItem>,
     pub clips: Vec<Item>,
     pub clip_order: Vec<usize>,
@@ -245,6 +246,7 @@ impl ProjectView {
             fps: project.fps,
             width: project.export_width,
             height: project.export_height,
+            frame: project.frame.clone(),
             media,
             clips,
             clip_sources: project.clips.iter().map(|clip| WaveRef {
