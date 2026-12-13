@@ -9,6 +9,7 @@
   import { liquid } from './liquid';
   import LavaLamp from './LavaLamp.svelte';
   import EditorIcon from './EditorIcon.svelte';
+  import EmptyScene from './EmptyScene.svelte';
   import { reducedMotion } from './goo';
 
   let { conversation, popped = false, onpopout, onclose, ambient = true, settingsRequest = 0 }: {
@@ -165,19 +166,7 @@
         </div>
       {:else if messages.length === 0}
         <div class="hint" class:motion={ambient}>
-          <svg viewBox="0 0 124 38" width="124" height="38" aria-hidden="true">
-            <g fill="none" stroke="currentColor">
-              <path d="M2 9.5h120" opacity=".36" />
-              <path d="M8.5 6v3m9-5v5m9-3v3m9-3v3m9-5v5m9-3v3m9-3v3m9-5v5m9-3v3m9-3v3m9-5v5m9-3v3m9-3v3" />
-            </g>
-            <g fill="currentColor">
-              <rect x="8" y="13" width="39" height="7" rx="1.5" opacity=".4"/>
-              <rect x="49" y="13" width="41" height="7" rx="1.5"/>
-              <rect x="92" y="13" width="24" height="7" rx="1.5" opacity=".4"/>
-            </g>
-            <path d="M24 24.5h86m-86 3h86" stroke="currentColor" stroke-width="1.5" stroke-dasharray="1.5 1.5" opacity=".65"/>
-            <g class="cursor" fill="var(--rose)"><path d="M68 2h8v5l-4 4-4-4Z"/><path d="M72 10v24" stroke="var(--rose)" /></g>
-          </svg>
+          <EmptyScene animated={ambient} />
           <p>Edits start as drafts</p>
           <span>Preview a change, then choose Keep to apply it.</span>
         </div>
@@ -244,11 +233,9 @@
   .body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 14px; overflow-y: auto; }
   .hint { margin: auto; text-align: center; padding: 16px 12px; width: 100%; color: var(--soft);
     border-radius: 8px; background: rgba(18,16,22,.52); border: 1px solid rgba(255,255,255,.1); line-height: 1.55; }
-  .hint svg { color: color-mix(in srgb, var(--muted) 58%, transparent); }
+  .hint :global(svg) { color: color-mix(in srgb, var(--muted) 58%, transparent); }
   .hint p { color: var(--text); margin: 8px 0 3px; font-weight: 600; }
   .hint span { font-size: 12px; text-wrap: balance; }
-  .motion .cursor { animation: cue-in .38s var(--ease-out); }
-  @keyframes cue-in { from { transform: translateX(-23px); opacity: 0; } }
   .card { display: grid; gap: 5px; }
   .card, .msg.celine { padding: 9px 11px; border-radius: 8px; background: rgba(18,16,22,.64); border: 1px solid rgba(255,255,255,.12); }
   .step { display: flex; align-items: center; gap: 8px; color: var(--muted); }
