@@ -17,38 +17,62 @@ function host(): SVGSVGElement {
   return svg;
 }
 
-/** Signed distance from a point to a rounded rectangle's edge (negative inside). */
-function sdf(x: number, y: number, w: number, h: number, r: number) {
-  const qx = Math.abs(x - w / 2) - (w / 2 - r), qy = Math.abs(y - h / 2) - (h / 2 - r);
-  return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
+// A round bevel on an otherwise flat pane. The normal leans away
+// from the viewer at the edge. Snell's law gives the ray angle in glass.
+// Only the near interface is modeled. Strength sets apparent thickness.
+export function bevelRay(depth: number, index = 1.5) {
+  const sine = Math.min(1, Math.max(0, 1 - depth));
+  const angle = Math.asin(sine);
+  return Math.tan(angle - Math.asin(sine / index));
 }
 
-/** R/G hold the x/y shift (128 = none); B holds a specular term for the rim. */
-function displacementMap(w: number, h: number, radius: number, bezel: number): string {
-  const s = 1;
-  const cw = Math.max(2, Math.round(w * s)), ch = Math.max(2, Math.round(h * s));
-  const c = document.createElement('canvas');
-  c.width = cw; c.height = ch;
-  const g = c.getContext('2d')!;
-  const img = g.createImageData(cw, ch), px = img.data;
-  const e = 0.75;
-  for (let j = 0; j < ch; j++) for (let i = 0; i < cw; i++) {
-    const x = (i + 0.5) / s, y = (j + 0.5) / s;
-    const d = -sdf(x, y, w, h, radius); // distance inside the edge
-    let dx = 0, dy = 0;
-    if (d >= 0 && d < bezel) {
-      // Surface normal from the SDF gradient.
-      const nx = sdf(x + e, y, w, h, radius) - sdf(x - e, y, w, h, radius);
-      const ny = sdf(x, y + e, w, h, radius) - sdf(x, y - e, w, h, radius);
-      const len = Math.hypot(nx, ny) || 1;
-      // A convex "squircle" bezel: steep at the rim, flat toward the centre.
-      const t = 1 - d / bezel;
-      const k = t * t * (3 - 2 * t) * t;
-      dx = -(nx / len) * k; dy = -(ny / len) * k;
+// R/G encode a sampling offset, B is reflected light from the upper
+// left and a weaker highlight from the opposite side. Foreground text
+// never goes through the lens. Mirror the geometry across both axes.
+export function lensPixels(data: Uint8ClampedArray, w: number, h: number, radius: number, bezel: number) {
+  const r = Math.max(1, Math.min(radius, w / 2, h / 2));
+  const band = Math.max(1, Math.min(bezel, w / 2, h / 2));
+  const normalizer = 127 / bevelRay(0);
+  // Most of the map is flat. Fill it in a single pass, then visit
+  // just the edge strips. Canvas ImageData is RGBA.
+  const neutral = new Uint8Array([128, 128, 0, 255]);
+  new Uint32Array(data.buffer, data.byteOffset, w * h).fill(new Uint32Array(neutral.buffer)[0]);
+  for (let y = 0; y < Math.ceil(h / 2); y++) {
+    const v = y + .5;
+    const limit = v <= Math.max(r,band) ? Math.ceil(w / 2) : Math.ceil(band);
+    for (let x = 0; x < limit; x++) {
+      const u = x + .5;
+      const a = Math.max(0, r - u), b = Math.max(0, r - v);
+      const length = Math.sqrt(a*a + b*b);
+      const distance = length ? r - length : Math.min(u, v);
+      if (distance < 0 || distance >= band) continue;
+      const nx = length ? a / length : Number(u < v);
+      const ny = length ? b / length : Number(u >= v);
+      const magnitude = normalizer * bevelRay(distance / band);
+      const dx = Math.round(nx * magnitude), dy = Math.round(ny * magnitude);
+      const light = 210 * Math.exp(-distance / 1.65);
+      for (let i = 0; i < 4; i++) {
+        const sx = i & 1 ? -1 : 1, sy = i & 2 ? -1 : 1;
+        const o = 4 * ((sy > 0 ? y : h - y - 1) * w + (sx > 0 ? x : w - x - 1));
+        data[o] = 128 + sx * dx;
+        data[o+1] = 128 + sy * dy;
+        const dot = .6 * sx * nx + .8 * sy * ny;
+        data[o+2] = light * dot * dot * (dot > 0 ? 1 : .44);
+      }
     }
-    const o = (j * cw + i) * 4;
-    px[o] = 128 + dx * 127; px[o + 1] = 128 + dy * 127; px[o + 2] = 128; px[o + 3] = 255;
   }
+}
+
+function displacementMap(w: number, h: number, radius: number, bezel: number) {
+  // Keep the resize cost and the displaced backdrop texture bounded
+  // when a user maximizes a separate Céline window.
+  const scale = Math.min(1, 640 / Math.max(w, h));
+  const c = document.createElement('canvas');
+  c.width = Math.max(2, Math.round(w * scale));
+  c.height = Math.max(2, Math.round(h * scale));
+  const g = c.getContext('2d')!;
+  const img = g.createImageData(c.width, c.height);
+  lensPixels(img.data, c.width, c.height, radius * scale, bezel * scale);
   g.putImageData(img, 0, 0);
   return c.toDataURL();
 }
@@ -57,6 +81,7 @@ export interface LiquidOptions { radius?: number; bezel?: number; strength?: num
 
 /** Svelte action: `<div use:liquid={{ radius: 14 }}>`. */
 export function liquid(node: HTMLElement, options: LiquidOptions = {}) {
+  if (!CSS.supports('backdrop-filter', 'url(#glass)') || !('SVGFEDisplacementMapElement' in window)) return;
   const id = `liquid-${++counter}`;
   const ns = 'http://www.w3.org/2000/svg';
   const filter = document.createElementNS(ns, 'filter');
@@ -72,14 +97,24 @@ export function liquid(node: HTMLElement, options: LiquidOptions = {}) {
   const shift = document.createElementNS(ns, 'feDisplacementMap');
   shift.setAttribute('in', 'soft'); shift.setAttribute('in2', 'map');
   shift.setAttribute('xChannelSelector', 'R'); shift.setAttribute('yChannelSelector', 'G');
-  filter.append(image, blur, shift);
+  shift.setAttribute('result', 'refracted');
+  blur.setAttribute('edgeMode', 'duplicate');
+  const glint = document.createElementNS(ns, 'feColorMatrix');
+  glint.setAttribute('in', 'map');
+  glint.setAttribute('values', '0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 1 0 0');
+  glint.setAttribute('result', 'reflection');
+  const finish = document.createElementNS(ns, 'feComposite');
+  finish.setAttribute('in', 'reflection');
+  finish.setAttribute('in2', 'refracted');
+  finish.setAttribute('operator', 'over');
+  filter.append(image, blur, shift, glint, finish);
   host().appendChild(filter);
 
   let opts = options, last = '';
   const draw = () => {
     const w = Math.round(node.offsetWidth), h = Math.round(node.offsetHeight);
     if (w < 4 || h < 4) return;
-    const radius = opts.radius ?? 14, bezel = opts.bezel ?? Math.min(44, Math.min(w, h) / 3);
+    const radius = opts.radius ?? 14, bezel = opts.bezel ?? Math.min(22, Math.min(w, h) / 4);
     const key = `${w}x${h}:${radius}:${bezel}`;
     if (key !== last) {
       last = key;
@@ -87,8 +122,8 @@ export function liquid(node: HTMLElement, options: LiquidOptions = {}) {
       image.setAttribute('width', String(w)); image.setAttribute('height', String(h));
       filter.setAttribute('width', String(w)); filter.setAttribute('height', String(h));
     }
-    blur.setAttribute('stdDeviation', String(opts.blur ?? 3));
-    shift.setAttribute('scale', String(opts.strength ?? 70));
+    blur.setAttribute('stdDeviation', String(opts.blur ?? 5));
+    shift.setAttribute('scale', String(opts.strength ?? 24));
     node.style.backdropFilter = `url(#${id}) saturate(1.3)`;
     node.classList.add('liquid-on');
   };
@@ -96,7 +131,7 @@ export function liquid(node: HTMLElement, options: LiquidOptions = {}) {
   observer.observe(node);
   draw();
   return {
-    update(next: LiquidOptions) { opts = next; last = ''; draw(); },
+    update(next: LiquidOptions) { opts = next; draw(); },
     destroy() { observer.disconnect(); filter.remove(); node.style.backdropFilter = ''; node.classList.remove('liquid-on'); },
   };
 }
