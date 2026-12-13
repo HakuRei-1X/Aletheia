@@ -71,6 +71,7 @@ impl swarm::Tools for Hands<'_> {
 
 /// The outcome of one chat turn.
 pub struct Turn {
+    pub targets:Targets,
     pub steps: Vec<swarm::Step>,
     pub reply: String,
     pub drafts: Vec<assistant::Drafted>,
@@ -82,7 +83,7 @@ pub struct Turn {
 }
 
 fn plain(reply: impl Into<String>) -> Turn {
-    Turn { steps: Vec::new(), reply: reply.into(), drafts: Vec::new(), action: None, spotlight: None, review: Vec::new(), seek: None, matches: Vec::new() }
+    Turn { targets:Targets::default(), steps: Vec::new(), reply: reply.into(), drafts: Vec::new(), action: None, spotlight: None, review: Vec::new(), seek: None, matches: Vec::new() }
 }
 
 fn guidance(request: &str) -> Option<Turn> {
@@ -135,6 +136,18 @@ pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[
         swarm::Intent::Refused(concern) => return Ok(plain(concern.message())),
         swarm::Intent::Plan(mut steps, seconds, summary) => {
             let targets=context.bind_steps(request,&mut steps)?;
+            targets.relative_volume(request,project,&mut steps)?;
+            let mut summary=summary;
+            if let Some(level)=steps.iter().find_map(|step|match step {
+                swarm::Step::MusicVolume(value)=>Some(*value), _=>None
+            }) {
+                if let Some(name)=targets.track.map(|i|format!("audio track {}",i+1))
+                    .or_else(||targets.main_song.then(||"main song".to_owned())) {
+                    let label=format!("{name} volume {:.0}%",level*100.);
+                    summary=summary.split(", ").map(|part|if part.starts_with("music volume "){label.as_str()}else{part})
+                        .collect::<Vec<_>>().join(", ");
+                }
+            }
             return work(app, job, steps, seconds, &summary, project, playhead, None,
                 if targets.main_song { None } else { selected_audio },targets);
         }
@@ -210,7 +223,7 @@ fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seco
         let drafts = if changed {
             vec![assistant::Drafted {writes:trace.finish(),title:capitalise(summary),lines,project:run.draft}]
         } else {vec![]};
-        return Ok(Turn { steps, drafts, review:run.review, ..plain(reply) });
+        return Ok(Turn { targets,steps, drafts, review:run.review, ..plain(reply) });
     }
     let music = matches!(steps.as_slice(), [swarm::Step::MusicLyrics]);
     let reply = match (&failure, changed) {
@@ -241,7 +254,7 @@ fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seco
         (Some(why), false) => format!("I couldn't do that: {why}."),
     };
     let drafts = if changed { vec![assistant::Drafted {writes:trace.finish(), title: if music { "Whisper · recorded lyrics".into() } else { capitalise(summary) }, lines, project: run.draft }] } else { Vec::new() };
-    Ok(Turn { steps, drafts, review: run.review, ..plain(reply) })
+    Ok(Turn { targets,steps, drafts, review: run.review, ..plain(reply) })
 }
 
 fn capitalise(text: &str) -> String {

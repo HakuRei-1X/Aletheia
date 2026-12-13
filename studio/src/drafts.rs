@@ -113,6 +113,33 @@ impl Patch {
             writes: vec![],
         })
     }
+    pub fn with_targets(
+        mut self,
+        steps: &[Step],
+        targets: sl_envy_engine::assistant_context::Targets,
+    ) -> Self {
+        if steps
+            .iter()
+            .any(|step| matches!(step, Step::MusicVolume(_)))
+            && self
+                .sections
+                .iter()
+                .filter(|part| part.after.is_some())
+                .all(|part| part.part == Part::Audio)
+            && steps
+                .iter()
+                .all(|step| matches!(step, Step::MusicVolume(_) | Step::Review | Step::NeedMedia))
+        {
+            self.subject = if let Some(i) = targets.track {
+                Subject::Track(i)
+            } else if targets.main_song {
+                Subject::Song
+            } else {
+                Subject::Mix
+            };
+        }
+        self
+    }
     pub fn traced(mut self, writes: Vec<Vec<Part>>) -> Self {
         self.writes = writes;
         self

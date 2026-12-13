@@ -521,7 +521,7 @@ async fn celine(handle: tauri::AppHandle, app: State<'_, App>, request: String, 
             sl_envy_engine::assistant::check_turn()?;
             celine::step(&handle, "Reading your project");
             let turn = celine::ask(&handle, &active.speech, &request, &history, &project, playhead, &context)?;
-            let patches = turn.drafts.iter().map(|d| drafts::Patch::between(&project, &d.project, &turn.steps).map(|p|p.traced(d.writes.clone())))
+            let patches = turn.drafts.iter().map(|d| drafts::Patch::between(&project, &d.project, &turn.steps).map(|p|p.with_targets(&turn.steps,turn.targets).traced(d.writes.clone())))
                 .collect::<Result<Vec<_>,String>>()?;
             Ok::<_,String>((turn, patches))
         })

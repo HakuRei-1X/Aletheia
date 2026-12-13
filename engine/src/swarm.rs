@@ -406,7 +406,7 @@ pub fn plan(t: &str, project: &Project, playhead: f64) -> Option<(Vec<Step>, f64
         steps.push(Step::Transcript { why: "to find the dialogue" });
         steps.push(Step::DuckUnderDialogue);
         summary.push("lower music under dialogue".into());
-    } else if has(t, &["music", "song", "background track"]) && has(t, &["volume", "lower", "quieter", "louder", "raise", "turn down", "turn up", "%"]) {
+    } else if has(t, &["music", "song", "background track","selected audio","selected track","this track"]) && has(t, &["volume", "lower", "quieter", "louder", "raise", "turn down", "turn up", "%"]) {
         let current = project.audio_tracks.first().map(|a| a.volume).unwrap_or(project.song_volume);
         let v = percent(t).map(|p| (p / 100.0) as f32)
             .unwrap_or(if has(t, &["louder", "raise", "turn up"]) { (current * 1.3).min(2.0) } else { current * 0.6 });

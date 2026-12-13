@@ -1,0 +1,53 @@
+// A five-second video, one separate audio track, and a main song (video.json).
+import assert from 'node:assert/strict';
+export async function checkAudioFollowUp({evaluate}) {
+  const invoke=(cmd,args={})=>evaluate(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)},${JSON.stringify(args)})`);
+  const edit=edit=>invoke('edit',{edit});
+  const ask=async(request,selection=null)=>{
+    const result=await invoke('celine',{request,selection,playhead:0,history:[]});
+    assert.equal(result.drafts.length,1,JSON.stringify(result));
+    return result.drafts[0];
+  };
+  const keep=async({id})=>(await invoke('keep_draft',{id})).project;
+  const read=async(item,key)=>(await invoke('inspect',{item})).properties.find(p=>p.key===key).value;
+  const track={kind:'audio',index:0}, clip=index=>({kind:'clip',index});
+  const volume=()=>read(track,'volume');
+  const near=(v,n)=>assert.ok(Math.abs(v-n)<0.0001, v+' != '+n);
+  const initial=await volume();
+  const main=await ask('set the main song volume to 50%');
+  near((await keep(main)).mixer.song_volume,0.5);
+  const quiet=await ask('make the main song quieter');
+  assert.match(quiet.title,/30%/);
+  near((await keep(quiet)).mixer.song_volume,0.3);
+  near(await volume(),initial);
+  near((await keep(await ask('make it louder',track))).mixer.song_volume,0.4);
+  near(await volume(),initial);
+  await ask('set the selected audio track volume to 70%',track);
+  const follow=await ask('make it quieter',clip(0));
+  near(await volume(),initial);
+  await invoke('preview_draft',{id:follow.id});
+  near(await volume(),initial);
+  await invoke('preview_draft',{id:null});
+  near((await keep(follow)).mixer.song_volume,0.4);
+  near(await volume(),0.6);
+  await keep(await ask('set it to 55%',clip(0)));
+  near(await volume(),0.55);
+  await assert.rejects(ask('set it to 250%'),/200%/);
+  await edit({op:'undo'});
+  near(await volume(),0.6);
+  console.log('Main song, selected audio, changed selection, preview, limits and undo passed.');
+  await edit({op:'split',at:2,snap_beats:false});
+  await ask('mute the selected clip',clip(1));
+  const accelerated=await ask('can you make it faster?',clip(0));
+  assert.deepEqual((await keep(accelerated)).clip_mutes,[false,true]);
+  near(await read(clip(1),'speed'),1.25);
+  near(await read(clip(0),'speed'),1);
+  const exact=await keep(await ask('set it to 1.5x',clip(0)));
+  near(exact.clips[1].end-exact.clips[1].start,2);
+  assert.deepEqual((await keep(await ask('unmute it',clip(0)))).clip_mutes,[false,false]);
+  near(await read(clip(1),'speed'),1.5);
+  const stale=await ask('slow it down');
+  await edit({op:'split',at:1,snap_beats:false});
+  await assert.rejects(keep(stale),/Video clips changed/);
+  console.log('Clip focus, speed, timing, mute and stale draft checks passed.');
+}

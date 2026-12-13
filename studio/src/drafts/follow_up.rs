@@ -15,6 +15,10 @@ pub(super) enum Subject {
     Captions,
     Line(usize),
     Grade,
+    Clip(usize),
+    Track(usize),
+    Song,
+    Mix,
     Other,
 }
 
@@ -26,6 +30,28 @@ impl Subject {
             return Self::Other;
         }
         match first {
+            Some(Part::Clips) if p.clips.len() == q.clips.len() => {
+                let mut target = None;
+                for (i, (a, b)) in p.clips.iter().zip(&q.clips).enumerate() {
+                    if a.uid != b.uid
+                        || a.path != b.path
+                        || a.source_start != b.source_start
+                        || a.source_end != b.source_end
+                        || a.track != b.track
+                        || a.timeline_start != b.timeline_start
+                    {
+                        return Self::Other;
+                    }
+                    if (a.speed, a.muted, a.fade_in, a.fade_out)
+                        != (b.speed, b.muted, b.fade_in, b.fade_out)
+                    {
+                        if target.replace(i).is_some() {
+                            return Self::Other;
+                        }
+                    }
+                }
+                target.map_or(Self::Other, Self::Clip)
+            }
             Some(Part::Style) => Self::Captions,
             Some(Part::Effects) => Self::Grade,
             Some(Part::Lyrics) if p.lyrics.len() == q.lyrics.len() => {
@@ -52,6 +78,10 @@ impl Subject {
             Self::Line(i) => format!("caption {}", i + 1),
             Self::Captions => "caption style".into(),
             Self::Grade => "video effects".into(),
+            Self::Clip(i) => format!("clip {}", i + 1),
+            Self::Track(i) => format!("audio track {}", i + 1),
+            Self::Song => "main song".into(),
+            Self::Mix => "song and music tracks".into(),
             Self::Other => "project".into(),
         }
     }
@@ -64,16 +94,64 @@ pub enum FollowUp {
     UndoOrdinal(u32),
     UndoLast,
     Resize(bool),
+    Gain(bool),
+    Rate(bool),
+    SetLevel(u16),
+    SetRate(u16),
+    Mute(bool),
     Another,
+    InvalidLevel,
     Clarify,
 }
 impl FollowUp {
     pub fn parse(request: &str) -> Option<Self> {
-        let lower = request.trim().trim_end_matches(['.', '!']).to_lowercase();
+        let lower = request
+            .trim()
+            .trim_end_matches(['.', '!', '?'])
+            .to_lowercase();
         let words: Vec<_> = lower.split_whitespace().collect();
         let terms = words.strip_prefix(&["please"]).unwrap_or(&words);
         let terms = terms.strip_suffix(&["please"]).unwrap_or(terms);
+        let terms = terms
+            .strip_prefix(&["can", "you"])
+            .or_else(|| terms.strip_prefix(&["can", "u"]))
+            .unwrap_or(terms);
+        let terms = terms.strip_prefix(&["please"]).unwrap_or(terms);
         Some(match terms {
+            ["make", "it" | "that", "quieter" | "softer"]
+            | ["quieter"]
+            | ["turn", "it", "down"] => Self::Gain(false),
+            ["make", "it" | "that", "louder"] | ["louder"] | ["turn", "it", "up"] => {
+                Self::Gain(true)
+            }
+            ["make", "it" | "that", "faster"] | ["faster"] | ["speed", "it", "up"] => {
+                Self::Rate(true)
+            }
+            ["make", "it" | "that", "slower"] | ["slower"] | ["slow", "it", "down"] => {
+                Self::Rate(false)
+            }
+            ["mute", "it" | "that"] => Self::Mute(true),
+            ["unmute", "it" | "that"] => Self::Mute(false),
+            ["set" | "change" | "make", "it" | "that", "to", n] | ["make", "it" | "that", n]
+                if n.ends_with('%') || n.ends_with(['x', '×']) =>
+            {
+                if let Some(percent) = n.strip_suffix('%') {
+                    percent
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|v| *v <= 200)
+                        .map(Self::SetLevel)
+                        .unwrap_or(Self::InvalidLevel)
+                } else {
+                    n.strip_suffix(['x', '×'])
+                        .unwrap_or_default()
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|v| (0.25..=2.).contains(v))
+                        .map(|v| Self::SetRate((v * 100.).round() as u16))
+                        .unwrap_or(Self::InvalidLevel)
+                }
+            }
             ["undo" | "revert", "that" | "it"]
             | ["undo" | "revert", "the", "last", "draft" | "one"] => Self::UndoLast,
             ["undo" | "revert", "draft", n] | ["undo" | "revert", n] if n.starts_with('#') => {
@@ -201,6 +279,79 @@ impl Patch {
 
 fn revise(p: &mut Project, subject: Subject, action: &FollowUp) -> Result<String, String> {
     match (subject, action) {
+        (
+            Subject::Track(_) | Subject::Song | Subject::Mix,
+            FollowUp::Gain(_) | FollowUp::SetLevel(_),
+        ) => {
+            let before = match subject {
+                Subject::Track(i) => {
+                    p.audio_tracks
+                        .get(i)
+                        .ok_or("That audio track is gone.")?
+                        .volume
+                }
+                _ => p.song_volume,
+            };
+            let value = match action {
+                FollowUp::SetLevel(n) => *n as f32 / 100.,
+                FollowUp::Gain(true) => (before + 0.1).min(2.),
+                _ => (before - 0.1).max(0.),
+            };
+            if value == before {
+                return Err("That volume is already set.".into());
+            }
+            match subject {
+                Subject::Track(i) => p.audio_tracks[i].volume = value,
+                Subject::Song => p.song_volume = value,
+                Subject::Mix => {
+                    p.song_volume = value;
+                    for t in &mut p.audio_tracks {
+                        t.volume = value;
+                    }
+                }
+                _ => unreachable!(),
+            }
+            Ok(format!(
+                "{} volume from {:.0}% to {:.0}%",
+                subject.label(),
+                before * 100.,
+                value * 100.
+            ))
+        }
+        (Subject::Clip(i), FollowUp::Rate(_) | FollowUp::SetRate(_) | FollowUp::Mute(_)) => {
+            let clip = p.clips.get_mut(i).ok_or("That clip is gone.")?;
+            if let FollowUp::Mute(on) = action {
+                if !clip.has_audio {
+                    return Err("This clip has no audio.".into());
+                }
+                if clip.muted == *on {
+                    return Err("The clip already has that mute setting.".into());
+                }
+                clip.muted = *on;
+                return Ok(format!(
+                    "{} clip {}",
+                    if *on { "Mute" } else { "Unmute" },
+                    i + 1
+                ));
+            }
+            let old = clip.effective_speed();
+            let speed = match action {
+                FollowUp::SetRate(n) => *n as f64 / 100.,
+                FollowUp::Rate(true) => (old * 1.25).min(2.),
+                _ => (old / 1.25).max(0.25),
+            };
+            if (speed - old).abs() < 1e-8 {
+                return Err("That speed is already set.".into());
+            }
+            clip.speed = speed;
+            if clip.fade_in.max(clip.fade_out) > clip.duration() / 2. {
+                return Err("That speed would leave too little time for the clip fades. Shorten the fades first.".into());
+            }
+            Ok(format!(
+                "Clip {} speed from {old:.2}× to {speed:.2}×",
+                i + 1
+            ))
+        }
         (Subject::Captions | Subject::Line(_), FollowUp::Resize(up)) => {
             if p.lock_lyrics {
                 return Err("Unlock Lyrics to resize the captions.".into());
@@ -248,10 +399,9 @@ fn revise(p: &mut Project, subject: Subject, action: &FollowUp) -> Result<String
             p.style.apply_text_fx(name);
             Ok(format!("Try the {name} caption style"))
         }
-        _ => Err(
-            "Which part should I change? Name the captions, a specific line, or the video look."
-                .into(),
-        ),
+        _ => {
+            Err("Which item should I change? Name the clip, track, caption, or video look.".into())
+        }
     }
 }
 
@@ -278,6 +428,9 @@ impl Drafts {
             });
         }
         let (patch, group, title, lines) = match action {
+            FollowUp::InvalidLevel => {
+                return Err("Use 0–200% for volume or 0.25×–2× for clip speed.".into())
+            }
             FollowUp::Clarify => {
                 return Err("Which kept draft? Use its number, for example “undo #2”.".into())
             }
@@ -323,7 +476,13 @@ impl Drafts {
                 let lines=vec![format!("Restore the affected sections of kept edit {}. Other sections stay as they are.",k.ordinal)];
                 (patch, self.next_group(), title, lines)
             }
-            FollowUp::Resize(_) | FollowUp::Another => {
+            FollowUp::Gain(_)
+            | FollowUp::Rate(_)
+            | FollowUp::SetLevel(_)
+            | FollowUp::SetRate(_)
+            | FollowUp::Mute(_)
+            | FollowUp::Resize(_)
+            | FollowUp::Another => {
                 let id = self
                     .focus
                     .ok_or("Which draft do you mean? Ask for a caption or video look first.")?;
@@ -359,6 +518,7 @@ impl Drafts {
                 let line = revise(&mut next, d.patch.subject, &action)?;
                 let mut patch = Patch::between(&s.project, &next, &[])?;
                 patch.requires = requires;
+                patch.subject = d.patch.subject;
                 // A refinement of an unkept proposal still needs its source dependencies.
                 for dep in &d.patch.sections {
                     if dep.after.is_none() && !patch.sections.iter().any(|x| x.part == dep.part) {
@@ -369,7 +529,9 @@ impl Drafts {
                         });
                     }
                 }
-                let mut lines = if group == d.group {
+                let mut lines = if group == d.group
+                    && !matches!(action, FollowUp::Gain(_) | FollowUp::SetLevel(_))
+                {
                     d.description.lines.clone()
                 } else {
                     vec![]
@@ -507,6 +669,78 @@ mod tests {
             assert!(answer.reply.contains('?'));
             assert!(answer.action.is_none() && answer.drafts.is_empty());
         }
+    }
+
+    #[test]
+    fn relative_track_edits_keep_the_original_target() {
+        use sl_envy_engine::{assistant_context::Targets, model::AudioTrack};
+        let mut s = Session::new_project();
+        let mut d = Drafts::default();
+        let mut p = s.project.clone();
+        p.audio_tracks = vec![
+            AudioTrack::default(),
+            AudioTrack {
+                volume: 0.5,
+                ..Default::default()
+            },
+        ];
+        p.song_volume = 0.8;
+        s.adopt(p);
+        let target = Targets {
+            track: Some(1),
+            ..Default::default()
+        };
+        let mut steps = [Step::MusicVolume(0.6)];
+        target
+            .relative_volume("make selected track quieter", &s.project, &mut steps)
+            .unwrap();
+        assert_eq!(steps[0], Step::MusicVolume(0.3));
+        let mut q = s.project.clone();
+        q.audio_tracks[1].volume = 0.3;
+        let patch = Patch::between(&s.project, &q, &steps)
+            .unwrap()
+            .with_targets(&steps, target);
+        d.store(s.id(), 1, patch, "Music", &[]);
+        let quieter = ask(&mut d, &s, "make it quieter").unwrap();
+        let proposed = d.get(&s, quieter).unwrap();
+        assert!((proposed.audio_tracks[1].volume - 0.2).abs() < 0.0001);
+        assert_eq!(proposed.audio_tracks[0].volume, s.project.audio_tracks[0].volume);
+        assert_eq!(proposed.song_volume, 0.8);
+        keep(&mut d, &mut s, quieter);
+        let fixed = ask(&mut d, &s, "set it to 55%").unwrap();
+        assert_eq!(d.get(&s, fixed).unwrap().audio_tracks[1].volume, 0.55);
+        assert!(ask(&mut d, &s, "set it to 300%").is_err());
+        assert!(ask(&mut d, &s, "make it faster").is_err());
+        s.history.saved();
+    }
+
+    #[test]
+    fn clip_variation_keeps_neighbors_and_rejects_conflicts() {
+        let mut s = Session::new_project();
+        let mut d = Drafts::default();
+        let mut p = s.project.clone();
+        p.clips = serde_json::from_value(serde_json::json!(
+            ([1, 2].map(|uid| serde_json::json!({
+                "uid":uid,"path":"take.mp4","name":"Take","source_start":0.0,"source_end":6.0,
+                "fps":30.0,"width":640,"height":360,"has_audio":true
+            })))
+        ))
+        .unwrap();
+        s.adopt(p);
+        offer(&mut d, &s, |q| q.clips[1].muted = true);
+        let id = ask(&mut d, &s, "make it faster").unwrap();
+        let preview = d.get(&s, id).unwrap();
+        assert_eq!(preview.clips[0].speed, 1.);
+        assert_eq!(preview.clips[1].speed, 1.25);
+        assert!(preview.clips[1].muted);
+        keep(&mut d, &mut s, id);
+        let id = ask(&mut d, &s, "set it to 1.5x").unwrap();
+        assert_eq!(d.get(&s, id).unwrap().clips[1].duration(), 4.);
+        s.project.clips.swap(0, 1);
+        assert!(d.get(&s, id).is_err());
+        assert!(ask(&mut d, &s, "slow it down").is_err());
+        assert!(FollowUp::parse("don't make it faster").is_none());
+        s.history.saved();
     }
 
     #[test]

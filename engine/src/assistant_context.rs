@@ -421,6 +421,25 @@ impl Context {
 }
 
 impl Targets {
+    /// Built-in relative volume commands must start from the requested source.
+    /// Explicit percentages and model-supplied absolute levels stay unchanged.
+    pub fn relative_volume(self,request:&str,p:&Project,steps:&mut [crate::swarm::Step])->Result<(),String>{
+        use crate::swarm::{Step,has};
+        if request.contains('%') || !steps.iter().any(|s|matches!(s,Step::MusicVolume(_))){return Ok(())}
+        let current=if let Some(i)=self.track {
+            p.audio_tracks.get(i).ok_or("Select the audio track again.")?.volume
+        }else if self.main_song {
+            p.song_volume
+        }else{return Ok(())};
+        let up=has(&request.to_lowercase(),&["louder","raise","turn up"]);
+        for step in steps {
+            if let Step::MusicVolume(value)=step {
+                *value=if up{(current*1.3).min(2.)}else{current*0.6};
+            }
+        }
+        Ok(())
+    }
+
     /// Apply selection-specific controls on the draft, without changing
     /// the global lyric style or resetting the rest of the mixer.
     pub fn execute(
