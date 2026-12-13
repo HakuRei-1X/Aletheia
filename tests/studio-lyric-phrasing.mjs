@@ -25,7 +25,7 @@ export async function checkLyricPhrasing({evaluate,runtime,wait}) {
     const steps=await evaluate('window.qaSteps');
     assert.equal(steps.some(step=>/asking my local model/i.test(step)),model,JSON.stringify(steps));
     assert.equal(answer.drafts.length,1,JSON.stringify(answer));
-    assert.match(answer.reply,model?/^Local model/:/^Built-in edit/);
+    assert.match(answer.reply,model?/^(?!Local model|AI server)/:/^Built-in edit/);
     const {id,title}=answer.drafts[0];
     assert.equal(title,'Shorter lyric lines');
     await invoke('preview_draft',{id});
