@@ -258,14 +258,32 @@ impl Session {
 
     /// Applies an edit. Returns false when nothing changed.
     pub fn apply(&mut self, edit: Edit) -> Result<bool, String> {
-        let p = &mut self.project;
+        if matches!(edit,Edit::Undo|Edit::Redo) {
+            let Some(project) = self.history.undo(matches!(edit, Edit::Redo)) else { return Ok(false) };
+            self.project = project;
+            self.revision += 1;
+            return Ok(true);
+        }
+        if !Self::apply_to(&mut self.project,edit,self.copied_clip.as_ref())? { return Ok(false); }
+        self.project.assign_media_colors();
+        self.revision += 1;
+        self.history.changed(&self.project, false);
+        let _ = self.history.sync(false);
+        Ok(true)
+    }
+
+    /// Evaluate the same editor operation without touching session history,
+    /// autosave or the clipboard. A failed proposal discards its private copy.
+    pub fn preview_edit(project:&Project, edit:Edit)->Result<Option<Project>,String>{
+        let mut candidate=project.clone();
+        if !Self::apply_to(&mut candidate,edit,None)? {return Ok(None);}
+        candidate.assign_media_colors();
+        Ok(Some(candidate))
+    }
+
+    fn apply_to(p:&mut Project,edit:Edit,copied_clip:Option<&Clip>)->Result<bool,String>{
         match edit {
-            Edit::Undo | Edit::Redo => {
-                let Some(project) = self.history.undo(matches!(edit, Edit::Redo)) else { return Ok(false) };
-                self.project = project;
-                self.revision += 1;
-                return Ok(true);
-            }
+            Edit::Undo|Edit::Redo=>return Err("History commands require the live editor.".into()),
             Edit::Times { item, start, end, track_delta } => {
                 if !item.exists(p) { return Err("That item is gone.".into()); }
                 if matches!(item, Item::Lyric(_)) && p.lock_lyrics { return Err("The lyrics are locked.".into()); }
@@ -300,10 +318,10 @@ impl Session {
             }
             Edit::Split { at, snap_beats, beat_track } => {
                 let beat = if snap_beats {
-                    let end = self.project.duration();
-                    self.beat_marks(beat_track).nearest(at, beats::SNAP_SECONDS, 0.0, end)
+                    let end = p.duration();
+                    Source::active(p,beat_track).map(|source| beats::marks(p,&source)).unwrap_or_default().nearest(at, beats::SNAP_SECONDS, 0.0, end)
                 } else { None };
-                if self.project.split_near_beat(at, beat).is_none() { return Ok(false); }
+                if p.split_near_beat(at, beat).is_none() { return Ok(false); }
             }
             Edit::Set { item, key, value } => {
                 if matches!(item, Item::Lyric(_)) && p.lock_lyrics { return Err("The lyrics are locked.".into()); }
@@ -456,7 +474,7 @@ impl Session {
                 if !edit_lyrics(p, action)? { return Ok(false); }
             }
             Edit::Timeline { item, action } => timeline_action(p, item, action)?,
-            Edit::Paste { at } => append_clip(p, self.copied_clip.clone().ok_or("Copy a clip first.")?, at)?,
+            Edit::Paste { at } => append_clip(p, copied_clip.cloned().ok_or("Copy a clip first.")?, at)?,
             Edit::CloseGap { at, include_layers } => {
                 let gap = p.video_gaps().into_iter().find(|&(start, end)| at >= start && at < end)
                     .ok_or("There is no video gap here.")?;
@@ -484,10 +502,6 @@ impl Session {
                 }
             }
         }
-        self.project.assign_media_colors();
-        self.revision += 1;
-        self.history.changed(&self.project, false);
-        let _ = self.history.sync(false);
         Ok(true)
     }
 
