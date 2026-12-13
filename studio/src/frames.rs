@@ -202,6 +202,9 @@ impl Frames {
     }
 
     pub fn set_project(&self, project: Project) {
+        // Read clip start frames and FFmpeg's options off the preview path, once per file.
+        let warm = project.clone();
+        let _ = thread::Builder::new().name("preview-warm-up".into()).spawn(move || preview::warm_up(&warm));
         let (lock, wake) = &*self.shared;
         let mut shared = lock.lock().unwrap();
         shared.project = Some(Arc::new(project));

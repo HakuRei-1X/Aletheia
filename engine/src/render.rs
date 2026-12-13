@@ -29,7 +29,14 @@ impl Drop for RenderJob {
 }
 
 pub fn add_inputs(cmd: &mut Command, project: &Project) {
-    add_audio_inputs(cmd, project);
+    add_inputs_seeking(cmd, project, &[]);
+}
+
+/// The normal inputs, with clip inputs that skip ahead where `seeks` allows.
+/// `-itsoffset` equal to the seek cancels the shift that `-ss` applies, so
+/// timestamps are the same as without the seek.
+pub fn add_inputs_seeking(cmd: &mut Command, project: &Project, seeks: &[Option<ClipSeek>]) {
+    add_clip_and_audio_inputs(cmd, project, seeks);
     // Still images are decoded once and repeated as timed overlays. The exact
     // same input list is used by the preview player and MP4 exporter.
     if !project.show_images { return; }
@@ -1010,7 +1017,22 @@ fn video_input_count(project: &Project) -> usize {
 }
 
 pub fn add_audio_inputs(cmd: &mut Command, project: &Project) {
-    for clip in &project.clips[..video_input_count(project)] { cmd.arg("-i").arg(&clip.path); }
+    add_clip_and_audio_inputs(cmd, project, &[]);
+}
+
+fn add_clip_and_audio_inputs(cmd: &mut Command, project: &Project, seeks: &[Option<ClipSeek>]) {
+    for (i, clip) in project.clips[..video_input_count(project)].iter().enumerate() {
+        match seeks.get(i).copied().flatten() {
+            Some(ClipSeek::From { seconds, .. }) => {
+                let at = format!("{seconds:.6}");
+                cmd.arg("-ss").arg(&at).arg("-noaccurate_seek").arg("-itsoffset").arg(&at);
+            }
+            // The graph does not read this input; keep its index with a tiny one.
+            Some(ClipSeek::StandIn { .. }) => { cmd.args(["-f", "lavfi", "-i", "nullsrc=s=16x16:d=0.04"]); continue; }
+            None => {}
+        }
+        cmd.arg("-i").arg(&clip.path);
+    }
     if !project.music_enabled() { return; }
     if let Some(song) = &project.song { cmd.arg("-i").arg(song); }
     for track in &project.audio_tracks { cmd.arg("-i").arg(&track.path); }
@@ -1146,7 +1168,71 @@ pub fn build_graph(
     target: RenderTarget,
     with_audio: bool,
 ) -> Result<String, String> {
-    build_graph_at(project, subtitles, target, with_audio, None, None, None, Path::new("."))
+    build_graph_at(project, subtitles, target, with_audio, None, None, None, &[], Path::new("."))
+}
+
+/// How a preview may read a clip without decoding all of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ClipSeek {
+    /// Start decoding at `seconds` of the source. `origin_pts` is the
+    /// timestamp of the clip's first frame (the first at or after
+    /// `source_start`), subtracted in place of STARTPTS so every kept frame
+    /// keeps the exact same timestamp.
+    From { seconds: f64, origin_pts: i64 },
+    /// A concatenated clip that ends before the preview's history: `frames`
+    /// black frames at the graph rate stand in for it. `concat` places the
+    /// next clip from the frame count, so the timing is unchanged, and the
+    /// stand-in frames are trimmed off before any effect or caption.
+    StandIn { frames: u64 },
+}
+
+/// What `clip_seek_points` allows for one clip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SeekPoint { From(f64), StandIn }
+
+/// Clips whose history before a preview time cannot change the picture: no
+/// temporal noise, no echo trails, no speed ranges and no AI mattes (their
+/// mask movie runs on its own clock).
+fn clip_seeks_allowed(project: &Project) -> bool {
+    let fx = &project.video_effects;
+    project.show_video && project.slows.is_empty() && fx.grain <= 0.5 && fx.echo <= 0.5 && fx.vhs <= 0.5
+        && project.clips.iter().all(|c| c.chroma_key.as_ref().is_none_or(|k| k.ai.is_none()) && c.fps > 0.0)
+}
+
+/// How much picture before a preview time can affect it. With the stateful
+/// looks excluded by `clip_seeks_allowed`, only the motion-blur shutter looks
+/// back; three frames cover FPS conversion.
+fn preview_history(project: &Project) -> f64 {
+    let tick = 1.0 / project.fps.max(1.0);
+    if project.motion_blur { 1.0 + 12.0 * tick } else { 3.0 * tick }
+}
+
+/// For a preview that starts at timeline time `at`, the source time each clip
+/// may skip to. Every clip keeps `preview_history`
+/// before `at`, and a clip that ends earlier keeps its last second so its
+/// segment still ends at the same time. Small skips are not worth a seek.
+pub fn clip_seek_points(project: &Project, at: f64) -> Vec<Option<SeekPoint>> {
+    if !at.is_finite() || !clip_seeks_allowed(project) { return vec![None; project.clips.len()]; }
+    let history = preview_history(project);
+    // `concat` places each clip after the previous one using that clip's frame
+    // count, so in a concatenated timeline only the clip on screen may skip
+    // frames. Positioned clips are placed by their own timestamps.
+    let concatenated = !project.clips.iter().any(|c| c.timeline_start.is_some() || c.chroma_key.is_some());
+    project.clips.iter().zip(project.clip_starts()).map(|(clip, start)| {
+        let length = clip.duration();
+        // The frame-counted end can also differ from the nominal one by a frame,
+        // so the last frames before a cut keep the full decode.
+        let margin = if concatenated { 2.0 / project.fps.max(1.0) } else { 0.0 };
+        let local = if at + margin >= start + length {
+            if concatenated {
+                let before_history = at - history - margin >= start + length;
+                return (before_history && !project.motion_blur && length > 0.5).then_some(SeekPoint::StandIn);
+            }
+            length - history
+        } else if at >= start { at - start - history } else { return None };
+        let source = clip.source_start + local.max(0.0) * clip.effective_speed() - 0.25;
+        (source > clip.source_start + 1.0).then_some(SeekPoint::From(source))
+    }).collect()
 }
 
 fn build_graph_at(
@@ -1157,6 +1243,7 @@ fn build_graph_at(
     preview_at: Option<f64>,
     display_fps: Option<f64>,
     input_seek: Option<f64>,
+    clip_seeks: &[Option<ClipSeek>],
     asset_dir: &Path,
 ) -> Result<String, String> {
     if project.duration() <= 0.0 {
@@ -1203,7 +1290,12 @@ fn build_graph_at(
             return Err(format!("Clip {} is too short", i + 1));
         }
         let speed = clip.effective_speed();
+        if let Some(ClipSeek::StandIn { frames }) = clip_seeks.get(i).copied().flatten() {
+            graph.push(format!("color=c=black:s={w}x{h}:r={fps:.6},trim=end_frame={frames},setsar=1,format=yuv420p[v{i}]"));
+            continue;
+        }
         let pts = if input_seek.is_some() { "PTS".to_owned() }
+            else if let Some(ClipSeek::From { origin_pts, .. }) = clip_seeks.get(i).copied().flatten() { format!("(PTS-{origin_pts})/{speed:.6}") }
             else { format!("(PTS-STARTPTS)/{speed:.6}") };
         let shutter_fps = if project.motion_blur && fps < project.fps {
             // Keep more captured motion samples before reducing the rate for display.
@@ -1356,7 +1448,10 @@ fn build_graph_at(
         let pad = if tail > 0.0 {
             format!(",tpad=stop_mode=add:stop_duration={tail:.9}")
         } else { String::new() };
-        graph.push(format!("{videos}concat=n={}:v=1:a=0{pad}[video]", project.clips.len()));
+        // Stand-in frames end before the preview's history; drop them here.
+        let stand_ins = clip_seeks.iter().any(|seek| matches!(seek, Some(ClipSeek::StandIn { .. })));
+        let skip = preview_at.filter(|_| stand_ins).map(|at| format!(",trim=start={:.6}", (at - preview_history(project)).max(0.0))).unwrap_or_default();
+        graph.push(format!("{videos}concat=n={}:v=1:a=0{pad}{skip}[video]", project.clips.len()));
     }
     if with_audio {
         // The audio stems are authored in one place for both MP4 and native playback.
@@ -1612,11 +1707,17 @@ pub fn paused_preview_input_seek(project: &Project, at: f64) -> Option<f64> {
 }
 
 pub fn add_preview_inputs(cmd: &mut Command, project: &Project, input_seek: Option<f64>) {
+    add_preview_inputs_seeking(cmd, project, input_seek, &[]);
+}
+
+pub fn add_preview_inputs_seeking(cmd: &mut Command, project: &Project, input_seek: Option<f64>, seeks: &[Option<ClipSeek>]) {
     if let Some(seek) = input_seek {
         // Retain the preceding keyframe and its timestamps for VFR gaps.
         cmd.args(["-copyts", "-noaccurate_seek", "-ss"]).arg(format!("{seek:.6}"));
+        add_inputs(cmd, project);
+    } else {
+        add_inputs_seeking(cmd, project, seeks);
     }
-    add_inputs(cmd, project);
 }
 
 fn write_caption_fonts(project: &Project, directory: &Path) -> Result<Vec<&'static str>, String> {
@@ -1652,24 +1753,36 @@ fn write_caption_fonts(project: &Project, directory: &Path) -> Result<Vec<&'stat
 }
 
 pub fn prepare(project: &Project, target: RenderTarget, with_audio: bool) -> Result<RenderJob, String> {
-    prepare_at(project, target, with_audio, None, None, None)
+    prepare_at(project, target, with_audio, None, None, None, &[])
 }
 
 pub fn prepare_preview(project: &Project, width: u32, height: u32, at: f64,
                        input_seek: Option<f64>) -> Result<RenderJob, String> {
-    prepare_at(project, RenderTarget::Preview { width, height }, false, Some(at), None, input_seek)
+    prepare_at(project, RenderTarget::Preview { width, height }, false, Some(at), None, input_seek, &[])
+}
+
+/// A still whose clip inputs may skip ahead (see `clip_seek_points`).
+pub fn prepare_preview_seeking(project: &Project, width: u32, height: u32, at: f64,
+                               input_seek: Option<f64>, seeks: &[Option<ClipSeek>]) -> Result<RenderJob, String> {
+    let seeks = if input_seek.is_some() { &[][..] } else { seeks };
+    prepare_at(project, RenderTarget::Preview { width, height }, false, Some(at), None, input_seek, seeks)
 }
 
 pub fn prepare_playback(project: &Project, width: u32, height: u32, at: f64, display_fps: f64) -> Result<RenderJob, String> {
-    prepare_at(project, RenderTarget::Preview { width, height }, false, Some(at), Some(display_fps), None)
+    prepare_at(project, RenderTarget::Preview { width, height }, false, Some(at), Some(display_fps), None, &[])
 }
 
 pub fn prepare_live_preview(project: &Project, width: u32, height: u32, at: f64, display_fps: f64) -> Result<RenderJob, String> {
-    prepare_at(project, RenderTarget::LivePreview { width, height }, false, Some(at), Some(display_fps), None)
+    prepare_at(project, RenderTarget::LivePreview { width, height }, false, Some(at), Some(display_fps), None, &[])
+}
+
+pub fn prepare_live_preview_seeking(project: &Project, width: u32, height: u32, at: f64, display_fps: f64,
+                                    seeks: &[Option<ClipSeek>]) -> Result<RenderJob, String> {
+    prepare_at(project, RenderTarget::LivePreview { width, height }, false, Some(at), Some(display_fps), None, seeks)
 }
 
 fn prepare_at(project: &Project, target: RenderTarget, with_audio: bool, preview_at: Option<f64>,
-              display_fps: Option<f64>, input_seek: Option<f64>) -> Result<RenderJob, String> {
+              display_fps: Option<f64>, input_seek: Option<f64>, clip_seeks: &[Option<ClipSeek>]) -> Result<RenderJob, String> {
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)
         .unwrap_or_default().as_nanos();
     let directory = std::env::temp_dir().join(format!(
@@ -1702,7 +1815,7 @@ fn prepare_at(project: &Project, target: RenderTarget, with_audio: bool, preview
                     .map_err(|e| e.to_string())?;
             }
         }
-        let graph = build_graph_at(project, ass.as_deref(), target, with_audio, preview_at, display_fps, input_seek, &directory)?;
+        let graph = build_graph_at(project, ass.as_deref(), target, with_audio, preview_at, display_fps, input_seek, clip_seeks, &directory)?;
         #[cfg(test)]
         eprintln!("prepare graph build: {:.1} ms", began.elapsed().as_secs_f64() * 1e3);
         fs::write(&script, graph).map_err(|e| e.to_string())?;
@@ -1814,7 +1927,7 @@ mod tests {
         assert!(ass.contains("Style: Main,Liberation Sans,"));
         assert_eq!(project.style.font, "Impact");
         let target = RenderTarget::Preview { width: 640, height: 360 };
-        let capped = build_graph_at(&project, None, target, false, None, Some(60.0), None, Path::new(".")).unwrap();
+        let capped = build_graph_at(&project, None, target, false, None, Some(60.0), None, &[], Path::new(".")).unwrap();
         let uncapped = build_graph(&project, None, target, false).unwrap();
         assert_eq!(capped.split("[master]").next(), uncapped.split("[master]").next());
         assert!(capped.contains("[master]fps=60.000000,scale="));
@@ -1826,7 +1939,7 @@ mod tests {
         let mut project = example();
         project.motion_blur = true;
         let target = RenderTarget::LivePreview { width: 640, height: 360 };
-        let live = build_graph_at(&project, None, target, false, None, Some(60.0), None, Path::new(".")).unwrap();
+        let live = build_graph_at(&project, None, target, false, None, Some(60.0), None, &[], Path::new(".")).unwrap();
         let exact = build_graph(&project, None, RenderTarget::Export, false).unwrap();
         assert!(live.contains("fps=120.000000,scale=640:360:"));
         assert!(live.contains(",fps=60.000000[v0]"));
@@ -2136,7 +2249,7 @@ mod tests {
         let output = build_graph(&project, subtitles, RenderTarget::Export, false).unwrap();
         let live = build_graph_at(&project, subtitles, RenderTarget::LivePreview {
             width:project.export_width, height:project.export_height
-        }, false, Some(0.0), Some(30.0), None, Path::new(".")).unwrap();
+        }, false, Some(0.0), Some(30.0), None, &[], Path::new(".")).unwrap();
         // Live decoding requests explicit scale flags. The effect chain and
         // subtitle passes must otherwise be identical at the same size and rate.
         assert!(live.contains("ass=filename=") && live.contains("noise=alls="));

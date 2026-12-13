@@ -48,7 +48,7 @@ pub fn still_jpeg(project: &Project, width: u32, height: u32, at: f64) -> Result
 }
 
 pub fn still_jpeg_until(project:&Project,width:u32,height:u32,at:f64,cancel:impl Fn()->bool)->Result<Vec<u8>,String>{
-    match render_still(project, width, height, at, cancel) {
+    match render_still(project, width, height, at, cancel, true) {
         Err(error) if error.contains("no picture") => black_jpeg(width, height),
         other => other,
     }
@@ -65,22 +65,26 @@ fn black_jpeg(width: u32, height: u32) -> Result<Vec<u8>, String> {
     if output.stdout.starts_with(&[0xFF, 0xD8]) { Ok(output.stdout) } else { Err("FFmpeg returned no picture.".into()) }
 }
 
-fn render_still(project: &Project, width: u32, height: u32, at: f64, cancel:impl Fn()->bool) -> Result<Vec<u8>, String> {
+fn render_still(project: &Project, width: u32, height: u32, at: f64, cancel:impl Fn()->bool, skip_ahead: bool) -> Result<Vec<u8>, String> {
     if project.duration() <= 0.0 {
         return Err("The project has no timeline yet.".into());
     }
     let (width, height) = (even(width), even(height));
     let at = at.clamp(0.0, (project.duration() - 0.001).max(0.0));
-    // Seek the input near the frame instead of decoding from the start, when the
-    // source starts at zero and the cut allows it (the same rule as the egui viewer).
-    let input_seek = render::paused_preview_input_seek(project, at).filter(|_| {
-        let clip = &project.clips[0];
-        source_duration(&clip.path).is_some_and(|duration| (duration - clip.source_end).abs() < 0.001)
-    });
-    let job = render::prepare_preview(project, width, height, at, input_seek)?;
+    // Start each clip's decode about a second before the frame, keeping its
+    // timestamps. Otherwise seek the input near the frame when the source starts
+    // at zero and the cut allows it (the same rule as the egui viewer).
+    let seeks = if skip_ahead { clip_seeks(project, at, project.fps) } else { Vec::new() };
+    let input_seek = if seeks.iter().any(Option::is_some) { None } else {
+        render::paused_preview_input_seek(project, at).filter(|_| {
+            let clip = &project.clips[0];
+            source_duration(&clip.path).is_some_and(|duration| (duration - clip.source_end).abs() < 0.001)
+        })
+    };
+    let job = render::prepare_preview_seeking(project, width, height, at, input_seek, &seeks)?;
     let mut cmd = media::background_ffmpeg();
     cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-filter_complex_threads", "4"]);
-    render::add_preview_inputs(&mut cmd, project, input_seek);
+    render::add_preview_inputs_seeking(&mut cmd, project, input_seek, &seeks);
     cmd.arg(media::graph_file_option()).arg(&job.script)
         .args(["-map", "[vout]", "-an", "-ss"]).arg(format!("{at:.6}"))
         .args(["-frames:v", "1"]);
@@ -125,6 +129,91 @@ fn render_still(project: &Project, width: u32, height: u32, at: f64, cancel:impl
 
 type SourceKey = (PathBuf, SystemTime, u64);
 
+/// Clip inputs a preview at `at` can start decoding later, each with the
+/// timestamp of the clip's first frame (see `render::ClipSeek`). A clip whose
+/// first frame cannot be read keeps its normal input.
+/// `rate` is the frame rate of the preview graph (the project rate for stills).
+pub fn clip_seeks(project: &Project, at: f64, rate: f64) -> Vec<Option<render::ClipSeek>> {
+    render::clip_seek_points(project, at).into_iter().zip(&project.clips).map(|(point, clip)| match point? {
+        render::SeekPoint::From(seconds) =>
+            Some(render::ClipSeek::From { seconds, origin_pts: clip_origin(&clip.path, clip.source_start)? }),
+        render::SeekPoint::StandIn => Some(render::ClipSeek::StandIn { frames: clip_frames(clip, rate)? }),
+    }).collect()
+}
+
+/// How many frames a clip's chain gives the graph's `concat` at `rate`: the
+/// same trim, timestamps and FPS conversion as the render graph, counted
+/// after a full decode. Probed once per file version, cut and rate.
+fn clip_frames(clip: &crate::model::Clip, rate: f64) -> Option<u64> {
+    type Key = (PathBuf, SystemTime, u64, String);
+    static CACHE: Mutex<Option<HashMap<Key, Option<u64>>>> = Mutex::new(None);
+    let metadata = std::fs::metadata(&clip.path).ok()?;
+    let chain = format!("trim=start={:.6}:end={:.6},setpts=(PTS-STARTPTS)/{:.6},fps={rate:.6}",
+        clip.source_start, clip.source_end, clip.effective_speed());
+    let key = (clip.path.clone(), metadata.modified().ok()?, metadata.len(), chain.clone());
+    if let Some(known) = CACHE.lock().unwrap().get_or_insert_with(HashMap::new).get(&key) {
+        return *known;
+    }
+    let mut cmd = media::background_ffmpeg();
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-i"]).arg(&clip.path)
+        .args(["-map", "0:v:0", "-an", "-vf"]).arg(&chain);
+    if media::graph_file_option() == "-/filter_complex" { cmd.args(["-fps_mode", "passthrough"]); } else { cmd.args(["-vsync", "0"]); }
+    let output = cmd.args(["-f", "null", "-progress", "pipe:1", "-"]).stderr(Stdio::null()).output().ok()?;
+    let frames = output.status.success().then(|| String::from_utf8_lossy(&output.stdout).lines()
+        .filter_map(|line| line.strip_prefix("frame=")?.trim().parse::<u64>().ok()).last()).flatten();
+    CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, frames);
+    frames
+}
+
+/// Probes the first frame of every clip that a later preview could seek past,
+/// so the first still after opening a project does not pay for it.
+pub fn warm_up(project: &Project) {
+    let _ = media::graph_file_option();
+    if !project.show_video { return; }
+    if let [clip] = project.clips.as_slice() { let _ = source_duration(&clip.path); }
+    for clip in &project.clips {
+        if clip.source_start > 0.0 || clip.duration() > 2.0 { let _ = clip_origin(&clip.path, clip.source_start); }
+    }
+    // Every clip but the last can be replaced by its frame count in a concatenated timeline.
+    if project.clips.len() > 1 && !project.motion_blur
+        && !project.clips.iter().any(|c| c.timeline_start.is_some() || c.chroma_key.is_some()) {
+        for clip in &project.clips[..project.clips.len() - 1] { let _ = clip_frames(clip, project.fps); }
+    }
+}
+
+/// The timestamp (in the stream's time base) of the first frame that
+/// `trim=start=<source_start>` keeps, read the same way the render graph
+/// reads it. Probed once per file version and start.
+fn clip_origin(path: &Path, source_start: f64) -> Option<i64> {
+    type Key = (PathBuf, SystemTime, u64, String);
+    static CACHE: Mutex<Option<HashMap<Key, Option<i64>>>> = Mutex::new(None);
+    let metadata = std::fs::metadata(path).ok()?;
+    let start = format!("{source_start:.6}");
+    let key = (path.to_owned(), metadata.modified().ok()?, metadata.len(), start.clone());
+    if let Some(known) = CACHE.lock().unwrap().get_or_insert_with(HashMap::new).get(&key) {
+        return *known;
+    }
+    let mut cmd = media::background_ffmpeg();
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "info"]);
+    let seek = source_start - 1.0;
+    if seek > 0.0 {
+        let seek = format!("{seek:.6}");
+        cmd.arg("-ss").arg(&seek).arg("-noaccurate_seek").arg("-itsoffset").arg(&seek);
+    }
+    let output = cmd.arg("-i").arg(path)
+        .args(["-map", "0:v:0", "-an", "-vf"]).arg(format!("trim=start={start},showinfo@clip_origin=checksum=0"))
+        .args(["-frames:v", "1", "-f", "null", "-"])
+        .stdout(Stdio::null()).output().ok()?;
+    let origin = output.status.success().then(|| first_shown_pts(&String::from_utf8_lossy(&output.stderr), "showinfo@clip_origin")).flatten();
+    CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, origin);
+    origin
+}
+
+fn first_shown_pts(log: &str, name: &str) -> Option<i64> {
+    log.lines().find(|line| line.contains(name) && line.contains("] n:"))?
+        .split_once("pts:")?.1.split_whitespace().next()?.parse().ok()
+}
+
 /// The duration of a source whose video starts at time zero, probed once per file version.
 fn source_duration(path: &Path) -> Option<f64> {
     static CACHE: Mutex<Option<HashMap<SourceKey, Option<f64>>>> = Mutex::new(None);
@@ -161,10 +250,12 @@ impl Stream {
             return Err("The project has no timeline yet.".into());
         }
         let (width, height) = (even(width), even(height));
-        let job = render::prepare_live_preview(project, width, height, at, rate)?;
+        let graph_rate = if project.slows.is_empty() { project.fps.min(rate) } else { project.fps };
+        let seeks = clip_seeks(project, at, graph_rate);
+        let job = render::prepare_live_preview_seeking(project, width, height, at, rate, &seeks)?;
         let mut cmd = media::background_ffmpeg();
         cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-filter_complex_threads", "4"]);
-        render::add_preview_inputs(&mut cmd, project, None);
+        render::add_preview_inputs_seeking(&mut cmd, project, None, &seeks);
         cmd.arg(media::graph_file_option()).arg(&job.script)
             .args(["-map", "[vout]", "-an", "-ss"]).arg(format!("{at:.6}"));
         if media::graph_file_option() == "-/filter_complex" {
@@ -310,6 +401,75 @@ mod tests {
         let mut playback = Stream::start(&project, 96, 64, 0.1, 10.0).unwrap();
         let frame = playback.next_jpeg().unwrap().expect("video frame for an audio-only timeline");
         assert!(frame.starts_with(&[0xFF, 0xD8]));
+    }
+
+    /// Seeking clip inputs must not change a single pixel: compare against a
+    /// full decode on trimmed, sped-up, faded, B-frame and mixed-rate clips,
+    /// both through concat and through positioned (overlay) clips.
+    #[test]
+    #[ignore = "requires FFmpeg with libx264"]
+    fn clip_seeks_render_the_same_pixels_as_a_full_decode() {
+        let folder = tempfile::tempdir().unwrap();
+        let make = |name: &str, rate: u32, gop: u32| {
+            let path = folder.path().join(name);
+            let status = media::background_ffmpeg()
+                .args(["-v", "error", "-f", "lavfi", "-i"]).arg(format!("testsrc2=s=320x180:r={rate}:d=14"))
+                .args(["-c:v", "libx264", "-preset", "ultrafast", "-bf", "3", "-g"]).arg(gop.to_string())
+                .args(["-pix_fmt", "yuv420p"]).arg(&path).status().unwrap();
+            assert!(status.success());
+            path
+        };
+        let a = make("a30.mp4", 30, 45);
+        let b = make("b25.mp4", 25, 50);
+        let clip = |path: &PathBuf, fps: f64, start: f64, end: f64| serde_json::json!({
+            "path": path, "name": "c", "source_start": start, "source_end": end, "width": 320, "height": 180,
+            "fps": fps, "has_audio": false });
+        let mut concat: Project = serde_json::from_value(serde_json::json!({
+            "fps": 24, "export_width": 320, "export_height": 180,
+            "clips": [clip(&a, 30.0, 1.317, 5.1), clip(&b, 25.0, 6.02, 12.7), clip(&a, 30.0, 2.0, 13.5)],
+            "lyrics": [{"start": 3.0, "end": 9.0, "text": "Seek check"}]
+        })).unwrap();
+        concat.clips[1].speed = 2.0;
+        concat.clips[2].fade_in = 0.5;
+        concat.fps = 60.0;
+        let mut single = concat.clone();
+        single.clips.truncate(1);
+        single.clips[0].source_start = 0.5;
+        single.clips[0].source_end = 13.0;
+        let mut blurred = concat.clone();
+        blurred.motion_blur = true;
+        blurred.fps = 30.0;
+        let mut looks = concat.clone();
+        looks.video_effects.glow = 60.0;
+        looks.video_effects.tilt_shift = 50.0;
+        looks.video_effects.sketch = 40.0;
+        looks.video_effects.mirror_h = true;
+        let mut positioned = concat.clone();
+        positioned.fps = 30.0;
+        positioned.clips[1].timeline_start = Some(4.5);
+        positioned.clips[2].timeline_start = Some(7.25);
+        let mut checked = 0;
+        let mut failures = Vec::new();
+        let mut stand_ins = 0;
+        for project in [&concat, &positioned, &single, &blurred, &looks] {
+            let duration = project.duration();
+            let starts: Vec<f64> = project.clip_starts().collect();
+            let mut times = vec![3.1, 4.9, 6.66, 9.03, 11.4, duration - 0.2, duration * 0.77];
+            let tick = 1.0 / project.fps;
+            for start in starts { times.extend([start - 3.0 * tick, start - 2.0 * tick, start - tick, start, start + tick, start + 2.6]); }
+            for at in times.into_iter().filter(|t| *t > 0.0 && *t < duration) {
+                let seeks = clip_seeks(project, at, project.fps);
+                if seeks.iter().all(Option::is_none) { continue; }
+                stand_ins += seeks.iter().filter(|s| matches!(s, Some(render::ClipSeek::StandIn { .. }))).count();
+                let skipped = render_still(project, 320, 180, at, || false, true).unwrap();
+                let full = render_still(project, 320, 180, at, || false, false).unwrap();
+                if skipped != full { failures.push((project.clips.len(), at)); }
+                checked += 1;
+            }
+        }
+        assert!(failures.is_empty(), "seeked stills differ at {failures:?}");
+        assert!(checked >= 10, "only {checked} seeked times were compared");
+        assert!(stand_ins >= 4, "only {stand_ins} stand-in clips were compared");
     }
 
     #[test]
