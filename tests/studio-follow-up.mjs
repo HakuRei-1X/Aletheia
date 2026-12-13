@@ -50,6 +50,23 @@ export async function checkFollowUp({evaluate,connect,listViews,until}) {
     const undo=await invoke('edit',{edit:{op:'undo'}});
     assert.equal(undo.project.name,'Manual rename');
     assert.equal((await look())['fx.saturation'],0);
+    await send(evaluate,'make captions bigger and set the music volume to 40%',6);
+    const labels=await evaluate("[...document.querySelectorAll('.celine .draft')].at(-1).querySelector('ul').innerText");
+    assert.match(labels,/#6\.1/);
+    assert.match(labels,/#6\.2/);
+    assert.doesNotMatch(labels,/#6\.3/);
+    await keep(evaluate);
+    const current=await look();
+    assert.ok(current['style.size']>bigger['style.size']);
+    await send(evaluate,'undo #6.2',7);
+    await keep(evaluate);
+    assert.deepEqual(await look(),current);
+    const beforeStepUndo=(await invoke('edit',{edit:{op:'undo'}})).project;
+    assert.equal(beforeStepUndo.mixer.song_volume,0.4);
+    const afterStepUndo=(await invoke('edit',{edit:{op:'redo'}})).project;
+    assert.equal(afterStepUndo.mixer.song_volume,1);
+    assert.equal(afterStepUndo.name,'Manual rename');
+    console.log('Numbered steps, targeted volume reversal, Undo and Redo passed.');
     console.log('Variations, pop-out, targeted reversal, unchanged rename and ordinary Undo passed.');
   } finally {mirror.socket.close()}
 }

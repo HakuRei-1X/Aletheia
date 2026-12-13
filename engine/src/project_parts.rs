@@ -169,3 +169,48 @@ pub fn write_part(p: &mut Project, part: Part, bytes: &[u8]) -> Result<(), Strin
     }
     Ok(())
 }
+
+/// Track writes from the actual operations. Retain only section IDs once
+/// the draft is built. Model descriptions are never used as edit commands.
+pub struct Trace {
+    previous: Vec<Vec<u8>>,
+    writes: Vec<Vec<Part>>,
+}
+
+impl Trace {
+    pub fn new(p: &Project) -> Self {
+        Self {
+            previous: PARTS.iter().map(|&part| read_part(p, part)).collect(),
+            writes: Vec::new(),
+        }
+    }
+    pub fn record(&mut self, p: &Project) {
+        let mut parts = Vec::new();
+        for (prev, part) in self.previous.iter_mut().zip(PARTS) {
+            let next = read_part(p, part);
+            if *prev != next {
+                parts.push(part);
+                *prev = next;
+            }
+        }
+        self.writes.push(parts);
+    }
+    pub fn finish(self) -> Vec<Vec<Part>> {
+        self.writes
+    }
+}
+
+#[test]
+fn trace_distinguishes_edits_from_review() {
+    let mut p = Project::default();
+    let mut trace = Trace::new(&p);
+    p.song_volume = 0.44;
+    trace.record(&p);
+    p.style.bold = !p.style.bold;
+    trace.record(&p);
+    trace.record(&p);
+    assert_eq!(
+        trace.finish(),
+        vec![vec![Part::Audio], vec![Part::Style], vec![]]
+    );
+}

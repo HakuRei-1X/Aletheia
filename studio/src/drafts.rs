@@ -38,6 +38,7 @@ pub struct Patch {
     sections: Vec<Section>,
     subject: Subject,
     requires: Option<u64>,
+    writes: Vec<Vec<Part>>,
 }
 
 impl Patch {
@@ -109,7 +110,19 @@ impl Patch {
             sections,
             subject,
             requires: None,
+            writes: vec![],
         })
+    }
+    pub fn traced(mut self, writes: Vec<Vec<Part>>) -> Self {
+        self.writes = writes;
+        self
+    }
+    pub fn step_numbers(&self) -> Vec<usize> {
+        self.writes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, w)| (!w.is_empty()).then_some(i + 1))
+            .collect()
     }
     pub fn check(&self, live: &Project) -> Result<(), String> {
         for s in &self.sections {
@@ -208,6 +221,11 @@ impl Drafts {
         let id = self.last_id;
         self.focus = Some(id);
         let mut description = Change::new(id, title, lines);
+        description.step_ids = patch
+            .step_numbers()
+            .into_iter()
+            .map(|n| format!("{id}.{n}"))
+            .collect();
         description.target = patch.subject.label();
         description.sections = patch
             .sections

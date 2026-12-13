@@ -8,6 +8,7 @@ use tauri::{AppHandle, Emitter};
 
 #[derive(Serialize)]
 pub struct DraftView {
+    pub step_numbers:Vec<usize>,
     pub group:u32,
     pub id: u32,
     pub title: String,
@@ -182,6 +183,7 @@ fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seco
     let origin=model.unwrap_or("Built-in edit");
     step(app, &format!("{origin} · {summary}"));
     let mut run = swarm::Run::new(project, seconds);
+    let mut trace=sl_envy_engine::project_parts::Trace::new(project);
     let mut hands = Hands { app, job, selected_audio };
     let mut lines = Vec::new();
     let mut failure: Option<String> = None;
@@ -189,7 +191,7 @@ fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seco
         sl_envy_engine::assistant::check_turn()?;
         if model.is_some() { sl_envy_engine::worker_plan::Plan::check_next(step,&run.draft)?; }
         match targets.execute(step, &mut run, playhead, &mut hands) {
-            Ok(line) => { step_done(app, &line); lines.push(line); }
+            Ok(line) => { trace.record(&run.draft); step_done(app, &line); lines.push(line); }
             Err(why) if model.is_some() => return Err(why),
             Err(why) => { failure = Some(why); break; }
         }
@@ -206,7 +208,7 @@ fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seco
         let reply = if changed { format!("{origin} · {summary}. Preview before keeping.") }
             else { format!("{origin} · {}",lines.join(", ")) };
         let drafts = if changed {
-            vec![assistant::Drafted {title:capitalise(summary),lines,project:run.draft}]
+            vec![assistant::Drafted {writes:trace.finish(),title:capitalise(summary),lines,project:run.draft}]
         } else {vec![]};
         return Ok(Turn { steps, drafts, review:run.review, ..plain(reply) });
     }
@@ -238,7 +240,7 @@ fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seco
         (Some(why), true) => format!("I got part of the way, then stopped: {why}. Here's what I did manage."),
         (Some(why), false) => format!("I couldn't do that: {why}."),
     };
-    let drafts = if changed { vec![assistant::Drafted { title: if music { "Whisper · recorded lyrics".into() } else { capitalise(summary) }, lines, project: run.draft }] } else { Vec::new() };
+    let drafts = if changed { vec![assistant::Drafted {writes:trace.finish(), title: if music { "Whisper · recorded lyrics".into() } else { capitalise(summary) }, lines, project: run.draft }] } else { Vec::new() };
     Ok(Turn { steps, drafts, review: run.review, ..plain(reply) })
 }
 

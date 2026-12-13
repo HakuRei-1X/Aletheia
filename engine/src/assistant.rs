@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{fs, process::Stdio};
 
 /// A checked draft: its title, one line per edit, and the project after it.
-pub struct Drafted { pub title: String, pub lines: Vec<String>, pub project: Project }
+pub struct Drafted { pub writes:Vec<Vec<crate::project_parts::Part>>, pub title: String, pub lines: Vec<String>, pub project: Project }
 
 #[derive(Deserialize, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -391,6 +391,10 @@ pub fn set_lyric_style(p: &mut Project, field: &str, raw: &str) -> Result<(), St
 
 impl Draft {
     pub fn preview(&self, project: &Project) -> Result<(Project, bool), String> {
+        self.preview_traced(project,None)
+    }
+
+    fn preview_traced(&self,project:&Project,mut trace:Option<&mut crate::project_parts::Trace>)->Result<(Project,bool),String>{
         if self.edits.is_empty() || self.edits.len() > 16 {
             return Err("Draft needs 1–16 edits.".into());
         }
@@ -452,6 +456,7 @@ impl Draft {
                 Edit::Transcribe{options} if !p.lock_lyrics && p.duration()>0.0 && !transcribe => {options.validate()?;transcribe=true;},
                 _ => return Err("This edit exceeds the supported range, requires media, or targets locked captions.".into()),
             }
+            if let Some(t)=trace.as_mut(){t.record(&p);}
         }
         Ok((p, transcribe))
     }
@@ -498,7 +503,8 @@ fn resolve_drafts(answer:Answer, project:&Project, worker:&mut SpeechWorker<'_>)
     // by replacing cues in the middle of an ordered plan.
     if answer.drafts.iter().any(|d|d.edits.iter().any(|e|matches!(e,Edit::Transcribe{..}))) {
         let [draft]=answer.drafts.as_slice() else {return Err("Ask for one transcription at a time.".into());};
-        let (mut after,_)=draft.preview(project)?;
+        let mut trace=crate::project_parts::Trace::new(project);
+        let (mut after,_)=draft.preview_traced(project,Some(&mut trace))?;
         let Some(Edit::Transcribe{options})=draft.edits.last() else {return Err("Transcription must be the last edit.".into());};
         if serde_json::to_vec(&after.lyrics).ok()!=serde_json::to_vec(&project.lyrics).ok() {return Err("Transcribe before editing individual lyric lines.".into());}
         let cues=worker(&after,options)?;
@@ -514,17 +520,20 @@ fn resolve_drafts(answer:Answer, project:&Project, worker:&mut SpeechWorker<'_>)
         if cues.len()>5 {lines.push(format!("{} more lines",cues.len()-5));}
         let reply=format!("Whisper found {} timed lines. Preview the words and timing before replacing the Lyrics track.",cues.len());
         after.lyrics=cues;
-        return Ok((reply,vec![Drafted{title:"Whisper · recorded words".into(),lines,project:after}]));
+        let mut writes=trace.finish();
+        if let Some(last)=writes.last_mut(){last.push(crate::project_parts::Part::Lyrics);}
+        return Ok((reply,vec![Drafted{writes,title:"Whisper · recorded words".into(),lines,project:after}]));
     }
     for draft in answer.drafts {
-        match draft.preview(project) {
+        let mut trace=crate::project_parts::Trace::new(project);
+        match draft.preview_traced(project,Some(&mut trace)) {
           Err(reason) => rejected=Some(reason),
           Ok((_, true)) => return Err("Invalid transcription plan.".into()),
           Ok((after, false)) if serde_json::to_vec(&after).ok()==serde_json::to_vec(project).ok() => {
             rejected=Some("The proposed edit would leave your project unchanged.".to_string());
           }
           Ok((after, false)) => {
-            drafts.push(Drafted { title: draft.title.clone(),
+            drafts.push(Drafted { writes:trace.finish(),title: draft.title.clone(),
                 lines: draft.edits.iter().map(Edit::description).collect(), project: after });
           }
         }

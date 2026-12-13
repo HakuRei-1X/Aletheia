@@ -60,6 +60,7 @@ impl Subject {
 #[derive(Debug, PartialEq)]
 pub enum FollowUp {
     UndoId(u32),
+    UndoStep(u32, usize),
     UndoOrdinal(u32),
     UndoLast,
     Resize(bool),
@@ -76,7 +77,14 @@ impl FollowUp {
             ["undo" | "revert", "that" | "it"]
             | ["undo" | "revert", "the", "last", "draft" | "one"] => Self::UndoLast,
             ["undo" | "revert", "draft", n] | ["undo" | "revert", n] if n.starts_with('#') => {
-                n[1..].parse().map(Self::UndoId).unwrap_or(Self::Clarify)
+                if let Some((id, step)) = n[1..].split_once('.') {
+                    match (id.parse(), step.parse()) {
+                        (Ok(id), Ok(step)) if step > 0 => Self::UndoStep(id, step),
+                        _ => Self::Clarify,
+                    }
+                } else {
+                    n[1..].parse().map(Self::UndoId).unwrap_or(Self::Clarify)
+                }
             }
             ["undo" | "revert", "draft", n] => n.parse().map(Self::UndoId).unwrap_or(Self::Clarify),
             ["undo" | "revert", "the", n, "one" | "edit" | "draft"]
@@ -115,6 +123,57 @@ impl Patch {
         Ok(())
     }
 
+    fn reverse_step(&self, checkpoint: u64, number: usize) -> Result<Self, String> {
+        use Part::*;
+        let index = number.checked_sub(1).ok_or("Step numbers start at one.")?;
+        let selected = self
+            .writes
+            .get(index)
+            .filter(|w| !w.is_empty())
+            .ok_or("That step did not change the project. Choose a numbered edit.")?;
+        // A step that reads another edited section cannot be detached safely.
+        let coupled = |a: Part, b: Part| {
+            let family = |part| match part {
+                Clips => 1,
+                Audio => 2,
+                Lyrics | Style | Looks | Lock => 3,
+                Format | Effects => 4,
+                _ => 0,
+            };
+            family(a) == 0
+                || family(b) == 0
+                || family(a) == family(b)
+                || matches!(
+                    (a, b),
+                    (Lyrics, Clips)
+                        | (Clips, Lyrics)
+                        | (Format, Clips)
+                        | (Clips, Format)
+                        | (Lyrics, Audio)
+                        | (Audio, Lyrics)
+                )
+        };
+        if self.writes.iter().enumerate().any(|(i, other)| {
+            i != index
+                && other
+                    .iter()
+                    .any(|b| selected.iter().any(|a| coupled(*a, *b)))
+        }) {
+            return Err(
+                "Those steps affect linked sections. Undo the whole draft or describe a new edit."
+                    .into(),
+            );
+        }
+        let mut reverse = self.reverse(checkpoint);
+        reverse
+            .sections
+            .retain(|s| s.after.is_none() || selected.contains(&s.part));
+        if !reverse.sections.iter().any(|s| s.after.is_some()) {
+            return Err("That step has no remaining change.".into());
+        }
+        Ok(reverse)
+    }
+
     fn reverse(&self, checkpoint: u64) -> Self {
         let sections = self
             .sections
@@ -134,6 +193,7 @@ impl Patch {
         Self {
             sections,
             requires: Some(checkpoint),
+            writes: vec![],
             subject: Subject::Other,
         }
     }
@@ -221,6 +281,30 @@ impl Drafts {
             FollowUp::Clarify => {
                 return Err("Which kept draft? Use its number, for example “undo #2”.".into())
             }
+            FollowUp::UndoStep(id, number) => {
+                let kept = self
+                    .history
+                    .iter()
+                    .find(|k| k.draft.id == id && k.draft.session == s.id())
+                    .ok_or("Choose a numbered step from a kept draft.")?;
+                let patch = kept.draft.patch.reverse_step(kept.checkpoint, number)?;
+                patch.check_origin(s)?;
+                patch.check(&s.project)?;
+                let parts = patch
+                    .sections
+                    .iter()
+                    .filter(|s| s.after.is_some())
+                    .map(|s| format!("{:?}", s.part))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let title = format!("Undo #{id}.{number}");
+                (
+                    patch,
+                    self.next_group(),
+                    title,
+                    vec![format!("Restore {parts} and keep the other edits.")],
+                )
+            }
             FollowUp::UndoId(_) | FollowUp::UndoOrdinal(_) | FollowUp::UndoLast => {
                 let k=self.history.iter().find(|k|match action {
                     FollowUp::UndoId(id)=>k.draft.id==id,
@@ -304,6 +388,7 @@ impl Drafts {
         Ok(Answer {
             reply: "Built-in follow-up · Preview the draft before keeping it.".into(),
             drafts: vec![DraftView {
+                step_numbers: vec![],
                 id,
                 group,
                 title,
@@ -375,6 +460,34 @@ mod tests {
         s.adopt(original);
         assert!(d.get(&s, reverse).is_err());
         assert!(ask(&mut d, &s, "undo #1").is_err());
+        s.history.saved();
+    }
+
+    #[test]
+    fn step_reversal_preserves_a_later_change_and_checks_overlap() {
+        let mut s = Session::new_project();
+        let mut d = Drafts::default();
+        let mut after = s.project.clone();
+        after.style.size = 75.;
+        after.song_volume = 0.4;
+        let original = s.project.song_volume;
+        let mut p = Patch::between(&s.project, &after, &[]).unwrap();
+        p.writes = vec![vec![Part::Style], vec![Part::Audio], vec![]];
+        assert!(p.reverse_step(1, 3).is_err());
+        assert!(p.reverse_step(1, 0).is_err());
+        p.writes.push(vec![Part::Audio]);
+        assert!(p.reverse_step(1, 2).is_err());
+        p.writes.pop();
+        let id = d.store(s.id(), 1, p, "Two edits", &[]);
+        keep(&mut d, &mut s, id);
+        let mut manual = s.project.clone();
+        manual.style.size = 86.;
+        s.adopt(manual);
+        assert!(ask(&mut d, &s, "undo #1.1").is_err());
+        let undo = ask(&mut d, &s, "undo #1.2").unwrap();
+        keep(&mut d, &mut s, undo);
+        assert_eq!(s.project.style.size, 86.);
+        assert_eq!(s.project.song_volume, original);
         s.history.saved();
     }
 

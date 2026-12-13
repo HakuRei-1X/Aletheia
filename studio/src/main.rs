@@ -521,7 +521,7 @@ async fn celine(handle: tauri::AppHandle, app: State<'_, App>, request: String, 
             sl_envy_engine::assistant::check_turn()?;
             celine::step(&handle, "Reading your project");
             let turn = celine::ask(&handle, &active.speech, &request, &history, &project, playhead, &context)?;
-            let patches = turn.drafts.iter().map(|d| drafts::Patch::between(&project, &d.project, &turn.steps))
+            let patches = turn.drafts.iter().map(|d| drafts::Patch::between(&project, &d.project, &turn.steps).map(|p|p.traced(d.writes.clone())))
                 .collect::<Result<Vec<_>,String>>()?;
             Ok::<_,String>((turn, patches))
         })
@@ -540,8 +540,9 @@ async fn celine(handle: tauri::AppHandle, app: State<'_, App>, request: String, 
         let group = held.next_group();
         if turn.drafts.len()>1 {held.mark_choices(group);}
         let views = turn.drafts.into_iter().zip(patches).map(|(draft,patch)| {
+            let step_numbers=patch.step_numbers();
             let id = held.store(s.id(),group,patch,&draft.title,&draft.lines);
-            celine::DraftView { id, group, title: draft.title, lines: draft.lines, review: std::mem::take(&mut turn.review) }
+            celine::DraftView { id, group, step_numbers, title: draft.title, lines: draft.lines, review: std::mem::take(&mut turn.review) }
         }).collect();
         Ok(celine::Answer { reply: turn.reply, drafts: views, action: turn.action, spotlight: turn.spotlight,
             seek: turn.seek, matches: turn.matches })

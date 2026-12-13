@@ -1338,7 +1338,7 @@ mod tests {
         let (tx, result) = std::sync::mpsc::channel();
         editor.celine.llm = Some(PendingModel { _cancel:None, id: 1, before, result });
         editor.project.song_volume = 0.31;
-        tx.send(Ok(("Ready".into(), vec![LlmDraft { title: "Bold".into(), lines: vec![], project }]))).unwrap();
+        tx.send(Ok(("Ready".into(), vec![LlmDraft { writes:vec![], title: "Bold".into(), lines: vec![], project }]))).unwrap();
         editor.poll_llm();
         let changes = &editor.celine.proposals[0].changes;
         assert_eq!(changes.len(), 1);
