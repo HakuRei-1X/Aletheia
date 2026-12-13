@@ -330,6 +330,14 @@ fn new_video_project_keeps_duplicate_sources_independently_selectable() {
     assert!(matches!(view.media[1].id, Some(Item::Clip(1))));
 }
 
+fn pick_srt() -> Result<Option<Vec<sl_envy_engine::model::Lyric>>,String> {
+    let Some(path) = rfd::FileDialog::new().add_filter("Subtitles", &["srt"]).pick_file() else { return Ok(None) };
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let lines = sl_envy_engine::srt::parse_srt(&text);
+    if lines.is_empty() { return Err("That file has no captions in it.".into()); }
+    Ok(Some(lines))
+}
+
 /// Replaces the captions with an .srt file, as one undoable step.
 #[tauri::command]
 fn import_srt(app: State<'_, App>) -> Result<Option<Update>, String> {
@@ -337,10 +345,7 @@ fn import_srt(app: State<'_, App>) -> Result<Option<Update>, String> {
         if session.project.lock_lyrics { return Err("The lyrics are locked.".into()); }
         Ok(session.id())
     })?;
-    let Some(path) = rfd::FileDialog::new().add_filter("Subtitles", &["srt"]).pick_file() else { return Ok(None) };
-    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let lines = sl_envy_engine::srt::parse_srt(&text);
-    if lines.is_empty() { return Err("That file has no captions in it.".into()); }
+    let Some(lines) = pick_srt()? else { return Ok(None) };
     with_same_session(&app, id, |session| {
         if session.project.lock_lyrics { return Err("The lyrics are locked.".into()); }
         replace_lyrics(session, lines);

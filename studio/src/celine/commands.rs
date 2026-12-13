@@ -415,6 +415,16 @@ pub fn route(
         };
         (next, detail)
     };
+    proposal(p, next, name, detail, dependencies)
+}
+
+pub(super) fn proposal(
+    p: &Project,
+    next: Project,
+    name: &str,
+    detail: String,
+    dependencies: Vec<sl_envy_engine::project_parts::Part>,
+) -> Result<Option<Turn>, String> {
     let mut trace = Trace::new(p);
     trace.record(&next);
     let writes = trace.finish();
