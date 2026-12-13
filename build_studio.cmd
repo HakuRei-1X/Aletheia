@@ -13,8 +13,9 @@ if errorlevel 1 goto failed
 call npm --prefix ui run build
 if errorlevel 1 goto failed
 rem Keep the builder's user folder and checkout path out of the shipped exe
-rem (Rust records source paths for panic messages).
-set "RUSTFLAGS=%RUSTFLAGS% --remap-path-prefix=%USERPROFILE%\.cargo\registry\src=cargo --remap-path-prefix=%~dp0=sl-envy\ --remap-path-prefix=%USERPROFILE%=~"
+rem (Rust records source paths for panic messages). Rust applies the last
+rem matching prefix, so the broadest one comes first.
+set "RUSTFLAGS=%RUSTFLAGS% --remap-path-prefix=%USERPROFILE%=~ --remap-path-prefix=%USERPROFILE%\.cargo\registry\src=cargo --remap-path-prefix=%~dp0=sl-envy\"
 cargo build --release --locked
 if errorlevel 1 goto failed
 echo Build succeeded: studio\target\release\aletheia.exe
