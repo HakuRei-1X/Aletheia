@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "aletheia"
-version = "0.9.66"
+version = "0.9.67"
 dependencies = [
  "dom_query",
  "image",
