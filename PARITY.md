@@ -215,7 +215,7 @@ pass. Run the implementation from that file in order.
 | Stop an active Céline turn | Done | Both windows share one turn ID. Stop ends local inference, disconnects the HTTP client or cancels the turn’s private Whisper job. |
 | Drafts across unrelated edits | Done | Merges compatible sections at Preview and Keep. Rejects conflicts during or after inference. See 0.9.52. |
 | Draft-aware follow-ups | Done | Tested both windows, numbered revisions, independent step reversal, captions, looks, track levels, clip speed and mute. Linked steps require a whole-draft reversal or new edit. |
-| Every user-facing Studio command and feature | Partial | [Action search, selection, File and Deliver commands](COMMANDS.md) mapped. Continue recovery, Inspector, panel and execution checks. |
+| Every user-facing Studio command and feature | Partial | [Action search, selection, File, Deliver and Inspector fields](COMMANDS.md) mapped. Recovery, page controls and execution checks remain partial. |
 | Portable AI for low-spec Windows PCs | Partial | Package and test offline CPU operation, resource limits and model discovery on a clean PC. |
 | Editing quality against Sol and Sonnet | Missing | Compare equivalent editing tasks and actual results against identified references. |
 | Reference searches and public links with consent | Done | Live Wikipedia and public page checks, one approval per lookup, no automatic edits. Optional Brave integration tested with fixtures only. |

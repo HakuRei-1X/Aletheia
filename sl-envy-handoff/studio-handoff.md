@@ -17,11 +17,84 @@ and [Céline plan and acceptance checks](../CELINE-GOAL.md). The original 101
 Classic checks passed. The expanded goal is open. The readiness entry
 below is historical. Keep Exact playback and the existing visual design.
 
-Next, extend [the command inventory](../COMMANDS.md) to Inspector and recovery controls. Continue
+Next, extend [the command inventory](../COMMANDS.md) to recovery and other page controls. Continue
 investigating 1440p120 playback drops. Cover every user-facing Studio command,
 portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
+
+## Aletheia 0.9.60 · 2026-12-14
+
+Céline no longer writes lyrics or songs (Rei, 2026-12-14: she only operates
+the app by text). The original-lyrics branch in `infer_with_progress` is gone.
+A model "lyrics" classification now returns `NO_LYRIC_WRITING`, the prompt says
+she does not write lyrics, `add_lyric` is removed from `assistant.schema.json`,
+and `resolve_drafts` drops any draft that still contains `Edit::AddLyric`.
+The enum variant stays because Classic's `src/assistant.rs` matches on it.
+Still supported: Whisper transcription of existing audio ("write the lyrics
+from my music" means transcribe), reflowing and styling existing lines.
+
+Real model on this PC: "Write a four-line original chorus…" now gets the
+redirect with no draft, and "Change the lyric text color to red" still drafts
+the change. Engine 166 passed, Studio 73 passed. Windows (isolated profiles):
+`--stop` passed with the resident server (219 ms main, 327 ms pop-out) and
+without it (about 110 ms), `--worker-plan`, `--follow-up`, `--workspace-tabs`
+and the installer install, import and uninstall passed. `tests/studio-stop.mjs`
+now asks a non-lyric question and no longer requires a `llama-completion`
+process. No leftover `llama-server` or `aletheia` process after any run.
+
+Codex's commit `3b24dbc` ("Simplify Céline and editor controls, refine tab
+motion", Celine.svelte, App.svelte, app.css, PageTabs.svelte, new
+EditorIcon.svelte and `tests/studio-ui-motion.mjs`) landed during this work
+and is included in the 0.9.59 and 0.9.60 builds. Only `--workspace-tabs` and
+the Stop/follow-up flows exercised it here. `tests/studio-ui-motion.mjs` and
+a visual review were not run. The ordering of that GUI work was not confirmed
+as finished.
+
+## Aletheia 0.9.59 · 2026-12-14
+
+Checklist unchanged at 113/117 (96.6%). This release is about local AI
+speed and three Céline routing fixes. Céline is a text interface for using
+and editing the app. She is not a lyric writer (Rei, 2026-12-14). The old
+original-lyrics path in `assistant.rs` (SYSTEM prompt, `songwriting` branch)
+is still present and should be removed or disabled once Rei confirms.
+
+New `engine/src/local_server.rs` keeps one `llama-server.exe` loaded between
+turns. It binds 127.0.0.1 with a per-session key, talks plain HTTP from Rust
+and sits in a kill-on-close job object. `run_prompt` tries it first and falls
+back to the old one-shot `llama-completion.exe` on any failure except Stop.
+It looks for `<runtime>/server/llama-server.exe`, then
+`%LOCALAPPDATA%\Sl-Envy Native\llama-server\`. Built from llama.cpp b13171
+(CPU x64, downloaded from github.com/ggml-org, hash not verified). The
+server is NOT shipped in the installer or offline pack. A clean install uses
+the slow path until it is packaged. Redistribution terms are unchecked.
+
+Measured through the app's own code path on this PC (24 logical CPUs, tiny
+15-token reply, same model): 2,395–2,450 ms per call before, first server
+call about 2,450 ms, repeat calls 410–460 ms (about 5.5x). Longer replies
+gain less. A full real turn was not timed. Stop ended a long generation in
+308 ms and the next call worked. Killing the editor removed the server in
+about 270 ms. No leftover process after any run.
+
+Fixes in `assistant.rs`/`studio/src/celine.rs`: "beat", "fades" and similar
+workers match whole words, so "make it upbeat" no longer goes to the beat
+planner. The Whisper lead-in parser ignores "in 2 minutes" and accepts "lead
+of 2". Server calls retry without a schema only when the error is about the
+format, so a wrong key or dead server no longer waits up to 8 minutes.
+
+Tests: engine 165 passed, Studio 73 passed (default). Windows (isolated
+profiles): installer install, import with and without FFmpeg and uninstall
+passed. `--worker-plan` passed with and without the server, `--follow-up`
+and `--workspace-tabs` passed. `--commands` and `--model-speech` fail the
+same way on 0.9.58, so they are fixture problems, not regressions
+(`--commands`: "Select the lyric lines again"; `--model-speech` heard "siren
+wailing" instead of "blue bird"). `tests/studio-stop.mjs` looks for a
+`llama-completion` process, so it fails with the server (it also asks for
+original lyrics). Use the new ignored engine test
+`stop_ends_a_resident_server_turn_and_the_server_stays_usable` until the
+script is rewritten. Not run: scrub and 1440p120 playback comparison, the
+other `studio-*.mjs` checks, hardware export. Unsigned. FFmpeg and AI
+runtimes remain separate.
 
 ## Aletheia 0.9.57 · 2026-12-13
 

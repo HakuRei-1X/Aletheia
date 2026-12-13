@@ -185,8 +185,12 @@ scratch. Do not treat a successful speech test as proof of singing accuracy.
    still open.
    In 0.9.57 the same inventory adds File and Deliver actions. A native
    dialog test rendered a CPU MP4 and exercised SRT draft isolation.
-   Verify recovery controls, Inspector properties, page operations and
+   Verify recovery controls, page operations and
    remaining queue states before closing this row.
+   In 0.9.58 Inspector reads and drafts share the manual property
+   schema. Five kinds expose 35 writable and three read-only properties.
+   The dedicated timed speed panel and other page operations remain
+   separate from those generic fields.
 10. **Make local AI portable.** Provide a relocatable offline runtime and
     compact quantized model option with relative discovery, version and
     integrity checks, and documented redistribution rights. Include the
