@@ -1,5 +1,6 @@
 <script lang="ts">
   import { liquid } from './lib/liquid';
+  import { defaultFrame, type FrameStyle } from './lib/framing';
   import { workspaceCommand, type DeliverAction } from './lib/workspaceCommands';
   import EditorIcon from './lib/EditorIcon.svelte';
   import { productName, version } from '../../tauri.conf.json';
@@ -54,6 +55,11 @@
   $effect(() => editorConversation.setProject(current?.session_id ?? null, current?.revision ?? 0));
   let playhead = $state(0);
   let selected = $state<ItemId | null>(null);
+  let mockup = $state<{session:number; value:FrameStyle} | null>(null);
+  const frame = $derived(mockup && mockup.session === current?.session_id ? mockup.value : defaultFrame);
+  function changeFrame(value: FrameStyle) {
+    if (current) mockup = {session: current.session_id, value};
+  }
   let chosenLines = $state<number[]>([]);
   let lyricAnchor = $state<number | null>(null);
   $effect(() => {
@@ -1181,10 +1187,10 @@
     <Lyrics bind:this={lyricsPanel} {project} bind:playhead={() => playhead, seekTo} bind:selected bind:chosenLines bind:anchor={lyricAnchor} onedit={change} onaudition={audition}
       onprefs={() => (prefsOpen = true)} onapply={applyTranscript} />
     {:else if pane === 'Look' && project}
-    <Look bind:this={lookPanel} {project} {selected} {playhead} onedit={change} onselect={(item) => (selected = item)} onimport={() => addMedia()}
+    <Look {frame} onframe={changeFrame} bind:this={lookPanel} {project} {selected} {playhead} onedit={change} onselect={(item) => (selected = item)} onimport={() => addMedia()}
       {gameplayMask} ongameplay={analyzeGameplay} oncancelgameplay={stopGameplay} />
     {:else if pane === 'Deliver' && project}
-    <Deliver bind:this={deliverPanel} {project} onedit={async (edit) => { await change(edit); }} onsrt={() => srt(true)}
+    <Deliver {frame} onframe={changeFrame} {selected} bind:this={deliverPanel} {project} onedit={async (edit) => { await change(edit); }} onsrt={() => srt(true)}
       hardware={prefs?.hardware_export ?? true} onhardware={setHardwareExport} />
     {:else}
     {#if pane === 'Media'}

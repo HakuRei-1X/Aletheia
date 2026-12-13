@@ -1,14 +1,19 @@
 <script lang="ts">
+  import FrameStylePanel from './FrameStyle.svelte';
+  import { aspectLabel, type FrameStyle } from './framing';
   import { trackChoice } from './trackChoice';
   import { onMount, tick } from 'svelte';
   import { confirmJob, permitsJobAction, type DeliverAction } from './workspaceCommands';
   import {
     exportQueue, exportVideo, onExportQueue, outputSizes, reveal, updateExport,
-    type Edit, type ExportJob, type ExportOptions, type ExportQueue, type ProjectView,
+    type Edit, type ItemId, type ExportJob, type ExportOptions, type ExportQueue, type ProjectView,
   } from './api';
   import { shortTime } from './time';
 
-  let { project, onedit, onsrt, hardware, onhardware }: {
+  let { frame, onframe, selected, project, onedit, onsrt, hardware, onhardware }: {
+    frame: FrameStyle;
+    onframe: (style: FrameStyle) => void;
+    selected: ItemId | null;
     project: ProjectView;
     onedit: (edit: Edit) => Promise<void>;
     onsrt: () => void;
@@ -16,11 +21,12 @@
     onhardware: (enabled: boolean) => Promise<void>;
   } = $props();
 
+  const canvasRatio = $derived(aspectLabel(project.width,project.height));
   const targets = [
-    { id: 'custom', name: 'Original', detail: 'Project size and frame rate' },
-    { id: 'tiktok', name: 'TikTok', detail: 'Vertical, up to 1080p 60' },
-    { id: 'reel', name: 'Reels', detail: 'Instagram vertical' },
-    { id: 'story', name: 'Stories', detail: 'Short vertical' },
+    { id: 'custom', name: 'Original', detail: 'Project size and fps' },
+    { id: 'tiktok', name: 'TikTok', detail: 'Up to 1080p, 60 fps' },
+    { id: 'reel', name: 'Reels', detail: 'Instagram' },
+    { id: 'story', name: 'Stories', detail: 'Short video' },
     { id: 'android', name: 'Phone', detail: 'Smaller file for sharing' },
   ] as const;
   const qualities = [
@@ -137,7 +143,7 @@
     <div class="targets">
       {#each targets as t (t.id)}
         <button class:on={target === t.id} aria-pressed={target === t.id} onclick={() => pickTarget(t.id)}>
-          <strong>{t.name}</strong><span>{t.detail}</span>
+          <strong>{t.name}</strong><span>{canvasRatio} · {t.detail}</span>
         </button>
       {/each}
     </div>
@@ -184,14 +190,22 @@
     </div>
     {#if target === 'custom'}
       <button class="ghost high-rate" class:on={project.fps === 120 && project.width === 2560 && project.height === 1440}
-        onclick={() => changeOutput({ op:'output', fps:120, size:'1440p' })}>2560 × 1440 · 120 fps</button>
+        onclick={() => changeOutput({ op:'output', fps:120, size:'1440p' })}>2560 × 1440 · 16:9 · 120 fps</button>
     {/if}
+    <div class="ratio-label">Canvas size <span>{canvasRatio} · {project.width} × {project.height}</span></div>
     <div class="format" role="group" aria-label="Output sizes">
       {#each outputSizes as size (size.id)}
         {@const active = size.width === project.width && size.height === project.height}
-        <button class="ghost" class:on={active} aria-pressed={active} onclick={() => changeOutput({ op: 'output', size: size.id })}>{size.name}</button>
+        {@const aspect = aspectLabel(size.width,size.height)}
+        <button class="ghost" class:on={active} aria-pressed={active} title={size.width+' × '+size.height+' · '+aspect}
+          data-ratio={size.name.includes(aspect) ? undefined : aspect}
+          aria-label={size.name.includes(aspect) ? size.name : size.name + ' · ' + aspect}
+          onclick={() => changeOutput({ op: 'output', size: size.id })}>
+          <i aria-hidden="true" style:aspect-ratio={size.width / size.height} class:landscape={size.width > size.height}></i>{size.name}
+        </button>
       {/each}
     </div>
+    <FrameStylePanel {project} {selected} {frame} {onframe} />
     <label class="check">
       <input type="checkbox" checked={hardware} disabled={savingHardware} onchange={(event) => setHardware(event.currentTarget.checked, event.currentTarget)} />
       <span title="Automatically tries NVIDIA NVENC, AMD AMF and Intel Quick Sync. Turn off to use CPU only.">Automatic GPU encoding with CPU fallback</span>
@@ -263,10 +277,18 @@
   .fields label { display: grid; gap: 4px; min-width: 0; color: var(--soft); }
   .fields input { width: 100%; min-width: 0; height: 28px; padding: 0 6px; border: 1px solid var(--hair); border-radius: 6px; background: #19191c; color: var(--text); font: inherit; box-sizing: border-box; }
   .fields input:focus-visible, .ghost:focus-visible { outline: 1px solid var(--rose); }
-  .actions, .format, .check { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .actions, .check { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .check { color: var(--soft); }
   .check input { accent-color: var(--wine); }
-  .format .on { border-color: var(--wine); color: var(--text); }
+  .ratio-label { display: flex; justify-content: space-between; gap: 6px; color: var(--soft); }
+  .ratio-label span { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .format { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(114px,100%),1fr)); gap: 5px; }
+  .format .ghost { display: flex; align-items: center; gap: 6px; padding: 0 7px; height: 33px; border-radius: 5px; font-size: 12px; }
+  .format .ghost[data-ratio]::after { content: attr(data-ratio); color: var(--muted); font-size: 11px; }
+  .format .ghost i { flex: none; height: 14px; border: 1px solid currentColor; border-radius: 2px; color: var(--muted); }
+  .format .ghost i.landscape { width: 16px; height: auto; }
+  .format .on { border-color: var(--wine); background: color-mix(in srgb, var(--wine) 24%, transparent); color: var(--text); }
+  .format .on i { color: var(--rose); }
   .job { display: grid; gap: 8px; border-top: 1px solid var(--hair); padding-top: 8px; }
   .error { margin: 0; color: var(--rose); }
   .note { margin: 0; font-size: 11px; color: var(--muted); }

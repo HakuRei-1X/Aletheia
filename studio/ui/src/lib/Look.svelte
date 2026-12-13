@@ -1,13 +1,17 @@
 <script lang="ts">
+  import FrameStylePanel from './FrameStyle.svelte';
+  import { type FrameStyle } from './framing';
   // The Look page: caption style and the picture's color for the whole
-  // video. Each change is one undoable edit and shows in the viewer.
+  // video. Frame style is a separate, local poster mockup.
   import { look, type Edit, type GameplayActivity, type GameplaySubject, type Inspection, type ItemId, type ProjectView } from './api';
   import MotionLookPanel from './MotionLookPanel.svelte';
   import TextLookPanel from './TextLookPanel.svelte';
   import VideoLookPanel from './VideoLookPanel.svelte';
   import Properties from './Properties.svelte';
 
-  let { project, selected, playhead, onedit, onselect, onimport, gameplayMask, ongameplay, oncancelgameplay }: {
+  let { frame, onframe, project, selected, playhead, onedit, onselect, onimport, gameplayMask, ongameplay, oncancelgameplay }: {
+    frame: FrameStyle;
+    onframe: (style: FrameStyle) => void;
     project: ProjectView;
     selected: ItemId | null;
     playhead: number;
@@ -64,6 +68,7 @@
       <div class="presets">
         {#each presets as p (p.name)}<button onclick={() => apply(p.changes)}>{p.name}</button>{/each}
       </div>
+      <FrameStylePanel {project} {selected} {frame} {onframe} />
       {#if shown}
         <Properties {shown} onset={(property, value) => onedit({ op: 'look', key: property.key, value })} />
       {:else if error}
