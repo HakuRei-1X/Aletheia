@@ -1,5 +1,6 @@
 //! Céline in Studio: one chat turn through the engine's AI core (with its
 //! safety gate), drafts held here until the user previews, keeps or drops them.
+pub mod commands;
 use serde::Serialize;
 use sl_envy_engine::{assistant, celine_review::Check, feature_help::{self, Spotlight}, model::Project, safety, swarm};
 use sl_envy_engine::assistant_context::{Context,Targets};
@@ -71,6 +72,7 @@ impl swarm::Tools for Hands<'_> {
 
 /// The outcome of one chat turn.
 pub struct Turn {
+    pub dependencies:Vec<sl_envy_engine::project_parts::Part>,
     pub targets:Targets,
     pub steps: Vec<swarm::Step>,
     pub reply: String,
@@ -83,7 +85,7 @@ pub struct Turn {
 }
 
 fn plain(reply: impl Into<String>) -> Turn {
-    Turn { targets:Targets::default(), steps: Vec::new(), reply: reply.into(), drafts: Vec::new(), action: None, spotlight: None, review: Vec::new(), seek: None, matches: Vec::new() }
+    Turn { dependencies:vec![], targets:Targets::default(), steps: Vec::new(), reply: reply.into(), drafts: Vec::new(), action: None, spotlight: None, review: Vec::new(), seek: None, matches: Vec::new() }
 }
 
 fn guidance(request: &str) -> Option<Turn> {
@@ -95,7 +97,7 @@ fn guidance(request: &str) -> Option<Turn> {
 /// One chat turn. Requests the workers understand (transcribe the music,
 /// caption the video, cut to the beat, change the look…) run for real; the
 /// rest goes to the language model.
-pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[String], project: &Project, playhead: f64, context: &Context) -> Result<Turn, String> {
+pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[String], project: &Project, playhead: f64, context: &Context, options:&commands::Options) -> Result<Turn, String> {
     let (selected_clip,selected_audio)=(context.clip(),context.audio());
     if let Some(concern) = safety::screen_request(request) { return Ok(plain(concern.message())); }
     // A user may explicitly opt out of command shortcuts. The same guarded
@@ -107,6 +109,13 @@ pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[
         return ask_model(app, request, history, project, playhead, job, context);
     }
     if let Some(question)=assistant::clarify_target(request) {return Ok(plain(question));}
+    let lower=request.to_lowercase();
+    let command=direct_command(&lower);
+    if let Some(turn)=commands::route(command,project,playhead,context,options)?{return Ok(turn)}
+    if command=="generate captions" {
+        if options.busy{return Err("Wait for the current media job to finish.".into())}
+        return work(app,job,vec![swarm::Step::MusicLyrics],0.,"Generate captions",project,playhead,None,selected_audio,Targets::default());
+    }
     if let Some(answer) = swarm::answer_clip_question(request, project, playhead, selected_clip) {
         return Ok(plain(answer));
     }
@@ -118,9 +127,6 @@ pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[
         matches!(&intent, swarm::Intent::Plan(steps, _, _) if matches!(steps.last(), Some(swarm::Step::Search(_))));
     if !searching_speech {
         if let Some(turn) = guidance(request) { return Ok(turn); }
-    }
-    if let Some((action, reply)) = ui_command(&request.to_lowercase()).filter(|_| !searching_speech) {
-        return Ok(Turn { action: Some(action.into()), ..plain(reply) });
     }
     if feature_help::general_help(request) {
         return Ok(plain(abilities()));
@@ -158,7 +164,7 @@ pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[
 
 /// Things Céline does by pressing the app's own buttons: (the action's name in
 /// the action search, what she says).
-fn ui_command(t: &str) -> Option<(&'static str, &'static str)> {
+pub(super) fn direct_command(t:&str)->&str {
     // Only direct requests can press a button. A mention inside a question,
     // negation or longer edit must never trigger a project action.
     let mut command=t.trim_matches(|c:char| c.is_whitespace() || matches!(c,'.'|'!'|'?'));
@@ -166,24 +172,7 @@ fn ui_command(t: &str) -> Option<(&'static str, &'static str)> {
         if let Some(rest)=command.strip_prefix(prefix){ command=rest.trim_start(); }
     }
     for suffix in [" please"," for me"," now"] {command=command.trim_end_matches(suffix);}
-    let any = |keys: &[&str]| keys.contains(&command);
-    let table: [(&[&str], &str, &str); 14] = [
-        (&["fullscreen", "full screen", "full-screen"], "Fullscreen", "Toggling fullscreen."),
-        (&["focus viewer", "focus mode", "focus the viewer", "distraction free"], "Focus viewer", "Focusing the viewer."),
-        (&["open preferences", "open the preferences", "app settings", "open settings", "open the settings", "preferences window"], "Preferences", "Opening Preferences."),
-        (&["import media", "import a video", "import video", "add a video", "add footage", "add media", "import footage"], "Import media", "Opening the import dialog."),
-        (&["save as"], "Save as", "Saving a copy."),
-        (&["save the project", "save my project", "save project", "save it now"], "Save project", "Saving your project."),
-        (&["open a project", "open project", "open my project", "load a project"], "Open project", "Choosing a project to open."),
-        (&["new project", "start a new project", "start over"], "New project", "Starting a new project."),
-        (&["detect beats", "find the beats", "detect the beats", "find beats"], "Detect beats", "Finding the beats in your music."),
-        (&["cinematic bars", "letterbox", "add bars", "black bars"], "Cinematic bars", "Adding cinematic bars at the playhead."),
-        (&["join the clips", "join clips", "join these clips", "merge the clips"], "Join clips", "Joining the clip at the playhead with the next one."),
-        (&["go to the start", "go to start", "jump to the start", "back to the start"], "Go to start", "Back to the start."),
-        (&["go to the end", "go to end", "jump to the end"], "Go to end", "Jumping to the end."),
-        (&["open the inspector", "show the inspector"], "Inspector", "Showing the inspector."),
-    ];
-    table.iter().find(|(keys, _, _)| any(keys)).map(|(_, name, reply)| (*name, *reply))
+    command
 }
 
 /// What Céline can do, in answer to "what can you do?".
@@ -306,12 +295,12 @@ mod routing_tests {
     fn direct_commands_require_an_affirmative_request(){
         for request in ["don't start over","do not save project","what does save as mean?",
             "i didn't ask for fullscreen","never open settings","why did you detect beats?"]{
-            assert!(ui_command(request).is_none(),"{request}");
+            assert!(commands::ui_action(direct_command(request)).is_none(),"{request}");
         }
         for (request,action) in [("can you please save my project?","Save project"),
-            ("open the inspector","Inspector"),("detect beats please","Detect beats"),
+            ("open the inspector","Inspector"),
             ("go to the end","Go to end"),("start over","New project")]{
-            assert_eq!(ui_command(request).map(|v|v.0),Some(action));
+            assert_eq!(commands::ui_action(direct_command(request)),Some(action));
         }
     }
 }

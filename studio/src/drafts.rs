@@ -113,6 +113,18 @@ impl Patch {
             writes: vec![],
         })
     }
+    pub fn depending_on(mut self, project: &Project, parts: &[Part]) -> Self {
+        for &part in parts {
+            if !self.sections.iter().any(|s| s.part == part) {
+                self.sections.push(Section {
+                    part,
+                    before: read_part(project, part),
+                    after: None,
+                });
+            }
+        }
+        self
+    }
     pub fn with_targets(
         mut self,
         steps: &[Step],

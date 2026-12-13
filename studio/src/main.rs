@@ -496,7 +496,7 @@ fn cancel_celine(app: State<'_, App>, turn_id: u64) -> bool {
 /// One chat turn with Céline. Drafts stay here until kept or dropped.
 #[tauri::command]
 async fn celine(handle: tauri::AppHandle, app: State<'_, App>, request: String, history: Vec<String>, playhead: f64,
-    selected_clip: Option<usize>, selected_audio: Option<usize>, selection: Option<sl_envy_engine::items::Item>, turn_id: Option<u64>) -> Result<celine::Answer, String> {
+    selected_clip: Option<usize>, selected_audio: Option<usize>, selection: Option<sl_envy_engine::items::Item>, options:Option<celine::commands::Options>, turn_id: Option<u64>) -> Result<celine::Answer, String> {
     let active = ActiveTurn { id: turn_id.unwrap_or_default(), ..Default::default() };
     {
         let mut slot = app.chat.lock().unwrap();
@@ -520,8 +520,8 @@ async fn celine(handle: tauri::AppHandle, app: State<'_, App>, request: String, 
         sl_envy_engine::assistant::with_turn(active.id, active.stop, || {
             sl_envy_engine::assistant::check_turn()?;
             celine::step(&handle, "Reading your project");
-            let turn = celine::ask(&handle, &active.speech, &request, &history, &project, playhead, &context)?;
-            let patches = turn.drafts.iter().map(|d| drafts::Patch::between(&project, &d.project, &turn.steps).map(|p|p.with_targets(&turn.steps,turn.targets).traced(d.writes.clone())))
+            let turn = celine::ask(&handle, &active.speech, &request, &history, &project, playhead, &context,&options.unwrap_or_default())?;
+            let patches = turn.drafts.iter().map(|d| drafts::Patch::between(&project, &d.project, &turn.steps).map(|p|p.depending_on(&project,&turn.dependencies).with_targets(&turn.steps,turn.targets).traced(d.writes.clone())))
                 .collect::<Result<Vec<_>,String>>()?;
             Ok::<_,String>((turn, patches))
         })

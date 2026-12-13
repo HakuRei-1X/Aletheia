@@ -10,8 +10,8 @@ const transport = { listen: listenAll, emit: emitAll };
 export const editorConversation = createEditorConversation(transport, {
   lookup: ({ source, input }) => invoke<Reference[]>('lookup_reference', { source, input, allowOnce: true }),
   cancel: cancelCeline,
-  ask: (request, history, time, selected, turnId) =>
-    askCeline(request, history, time, selected, turnId),
+  ask: (request, history, time, selected, turnId, options) =>
+    askCeline(request, history, time, selected, turnId, options),
   preview: previewDraft, keep: keepDraft, step: onCelineStep, say: onCelineSay, setupPrefix: SETUP,
 });
 

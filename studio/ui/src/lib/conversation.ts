@@ -1,3 +1,4 @@
+import type { CommandOptions } from './api';
 import type { Lookup, Reference } from './references';
 import { writable } from 'svelte/store';
 import type { CelineAnswer, CelineDraft, CelineReviewTarget, CelineSpotlight, ItemId, Update } from './api';
@@ -44,6 +45,7 @@ export type Intent =
 export interface EditorActions {
   playhead: () => number;
   selected: () => ItemId | null;
+  options?: () => CommandOptions;
   onkept: (update: Update) => void | Promise<void>;
   onundo: () => boolean | void | Promise<boolean | void>;
   onredo: () => void | Promise<unknown>;
@@ -61,7 +63,7 @@ export interface ChatTransport {
 
 export interface ChatBackend {
   lookup: (lookup: Lookup) => Promise<Reference[]>;
-  ask: (request: string, history: string[], time: number, selected: ItemId | null, turnId: number) => Promise<CelineAnswer>;
+  ask: (request: string, history: string[], time: number, selected: ItemId | null, turnId: number, options?:CommandOptions) => Promise<CelineAnswer>;
   cancel: (turnId: number) => Promise<boolean>;
   preview: (id: number | null) => Promise<void>;
   keep: (id: number) => Promise<Update>;
@@ -243,7 +245,7 @@ export function createEditorConversation(transport: ChatTransport, backend: Chat
             steps: [], thinking: true, turnId, previewing: null,
             messages: [...state.messages, { from: 'you', text: request, id: ++nextMessage }],
           });
-          const answer = await backend.ask(request, past, actions.playhead(), selection, turnId);
+          const answer = await backend.ask(request, past, actions.playhead(), selection, turnId, actions.options?.());
           if (!isCurrent()) return;
           update({ turnId: null });
           const drafts = answer.drafts.length ? answer.drafts : undefined;

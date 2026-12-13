@@ -109,6 +109,13 @@ impl FollowUp {
             .trim()
             .trim_end_matches(['.', '!', '?'])
             .to_lowercase();
+        // These two palette commands always use editor history.
+        if matches!(
+            crate::celine::direct_command(&lower),
+            "undo edit" | "redo edit"
+        ) {
+            return None;
+        }
         let words: Vec<_> = lower.split_whitespace().collect();
         let terms = words.strip_prefix(&["please"]).unwrap_or(&words);
         let terms = terms.strip_suffix(&["please"]).unwrap_or(terms);
@@ -704,7 +711,10 @@ mod tests {
         let quieter = ask(&mut d, &s, "make it quieter").unwrap();
         let proposed = d.get(&s, quieter).unwrap();
         assert!((proposed.audio_tracks[1].volume - 0.2).abs() < 0.0001);
-        assert_eq!(proposed.audio_tracks[0].volume, s.project.audio_tracks[0].volume);
+        assert_eq!(
+            proposed.audio_tracks[0].volume,
+            s.project.audio_tracks[0].volume
+        );
         assert_eq!(proposed.song_volume, 0.8);
         keep(&mut d, &mut s, quieter);
         let fixed = ask(&mut d, &s, "set it to 55%").unwrap();
@@ -757,6 +767,7 @@ mod tests {
         assert!(d.get(&s, first).is_err());
         assert!(d.get(&s, larger).is_err());
         assert!(FollowUp::parse("undo").is_none());
+        assert!(FollowUp::parse("please undo edit").is_none());
         assert!(FollowUp::parse("don't make it bigger").is_none());
         s.history.saved();
     }

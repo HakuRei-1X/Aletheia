@@ -881,6 +881,7 @@
   onMount(() => editorConversation.connect({
     playhead: () => playhead,
     selected: () => selected,
+    options: () => ({lines:[...chosenLines], snapBeats, busy:!!busy}),
     onkept: async (next) => { await stop(); current = next; selected = null; refresh++; },
     onundo: () => change({ op: 'undo' }),
     onredo: () => change({ op: 'redo' }),
@@ -1018,7 +1019,10 @@
   // Céline presses the app's own buttons by their action-search names.
   function runAction(name: string) {
     const a = actions.find((x) => x.name === name && x.enabled !== false);
-    if (a) a.run(); else say(`${name} isn't available right now`);
+    if (!a) throw new Error(`${name} isn't available right now.`);
+    if (['New project','Open project'].includes(name) && current?.can_undo &&
+        !window.confirm('Leave this edit? Save your work first if you need a copy.')) return;
+    return a.run();
   }
 
   function toggleFocusViewer() {
