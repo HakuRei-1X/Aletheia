@@ -2,6 +2,7 @@
 //! safety gate), drafts held here until the user previews, keeps or drops them.
 pub mod commands;
 mod workspace;
+mod inspector;
 use serde::Serialize;
 use sl_envy_engine::{assistant, celine_review::Check, feature_help::{self, Spotlight}, model::Project, safety, swarm};
 use sl_envy_engine::assistant_context::{Context,Targets};
@@ -113,6 +114,7 @@ pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[
     let command=direct_command(&lower);
     // Match only exact, affirmative button requests before asking which edit to undo.
     if let Some(turn)=commands::route(command,project,playhead,context,options)?{return Ok(turn)}
+    if let Some(turn)=inspector::route(command,request,project,context.selection)? {return Ok(turn)}
     if let Some(turn)=workspace::route(command,request,project)? {return Ok(turn)}
     if let Some(question)=assistant::clarify_target(request) {return Ok(plain(question));}
     if command=="generate captions" {
