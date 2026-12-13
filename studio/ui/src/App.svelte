@@ -1190,7 +1190,7 @@
     <Library compact={!fullLibrary} onimport={addPaths} />
     {:else if layout.placement.Edit || !project || prefs?.show_media_pool !== false}
     <section class="pool glass enter" aria-label="Media pool">
-      <div class="bar"><span>Media</span><span class="poolbar">{project ? `${visibleMedia.length} items` : ''}{#if project}
+      <div class="bar"><span>Media</span><span class="poolbar">{project ? `${visibleMedia.length} ${visibleMedia.length === 1 ? "item" : "items"}` : ''}{#if project}
         <button class="ib" aria-label="Filter media" class:on={mediaFilter !== 'all' || !!mediaQuery} popovertarget="media-filter">Filter</button>
         <div id="media-filter" popover="auto">
           <input type="search" aria-label="Search media" placeholder="Search media" bind:value={mediaQuery} />
@@ -1244,7 +1244,7 @@
 
     {#if !fullLibrary}
     <section class="monitor glass" aria-label="Viewer">
-      <div class="bar"><strong>{project ? `Timeline · ${project.name}` : 'Viewer'}</strong>
+      <div class="bar"><strong title={project?.name}>{project ? `Timeline · ${project.name}` : 'Viewer'}</strong>
         <input class="mono tc" aria-label="Playhead timecode" title="Type a timecode and press Enter" spellcheck="false"
           disabled={!project} value={timeDraft ?? timecode(playhead, project?.fps ?? 30)}
           onfocus={(event) => { timeDraft = event.currentTarget.value; event.currentTarget.select(); }}
@@ -1260,7 +1260,10 @@
         <button class="ib" aria-label="Forward one second" onclick={() => step(1)} disabled={!project}>⏭</button>
         <div class="preview-audio">
           <button class="ib preview-mute" aria-label={previewMuted ? 'Unmute preview' : 'Mute preview'} aria-pressed={previewMuted}
-            onclick={() => mutePreview(!previewMuted)}>{previewMuted ? 'Muted' : 'Sound'}</button>
+            title={previewMuted ? 'Unmute preview' : 'Mute preview'} onclick={() => mutePreview(!previewMuted)}>
+            <EditorIcon name={previewMuted ? 'muted' : 'sound'} size={16} />
+            <span>{previewMuted ? 'Muted' : 'Sound'}</span>
+          </button>
           <PreviewSettings {preparing} {prepared} {progress} disabled={!project?.duration || playing || !inTauri} onprepare={prepareExact} volume={previewVolume} scale={previewScale} onvolume={changePreviewVolume} onscale={value => previewScale = value} />
         </div>
         <span class="ib mode on" title="Preview uses the project renderer">Exact</span>
@@ -1322,7 +1325,7 @@
   .win .close { border-radius: 0 var(--radius) var(--radius) 0; }
   .win .close:hover { background: #c42b3c; }
   .win svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; }
-  .app { height: 100%; display: flex; flex-direction: column; gap: 4px; padding: 3px; }
+  .app { container: editor / inline-size; height: 100%; display: flex; flex-direction: column; gap: 4px; padding: 3px; }
   .app.previewFull { padding: 0; }
   .top.light { background: #ededf0; color: #1d1d1f; border-color: rgba(0, 0, 0, .12); box-shadow: 0 1px 0 rgba(255, 255, 255, .9) inset, 0 8px 22px rgba(0, 0, 0, .55); }
   .top.light :global(.ib) { color: #3a3a3c; }
@@ -1346,7 +1349,7 @@
   .celine-toggle:hover { border-color: var(--rose); }
   .celine-toggle span { width: 6px; height: 6px; border-radius: 50%; background: var(--rose); }
 
-  .upper { height: 60%; min-height: 300px; display: flex; gap: 4px; }
+  .upper { height: min(60%, 100% - 220px); min-height: min(300px, 50%); display: flex; gap: 4px; }
   .dock { display: contents; }
   .dock.right > :global(*) { order: 2; }
   .upper.paired .dock > :global(.glass) { max-width: min(460px, 37%); }
@@ -1357,14 +1360,13 @@
   .upper:not(.paired) > :global(aside.glass) { max-width: 37%; }
   .upper > .dock > :global(.glass:not(.library)) { max-width: 37%; }
   .monitor { container-type: inline-size; }
-  @container (max-width: 345px) { .transport .mode { display: none; } .transport { justify-content: flex-end; padding-right: 6px; gap: 0; } }
   .app.focus .top, .app.focus .lower, .app.focus .upper > :global(:not(.monitor)) { display: none; }
   .app.focus .upper { height: 100%; }
   .app.previewFull .monitor > .bar { display: none; }
   .unfocus { position: fixed; top: 14px; right: 16px; z-index: 25; background: rgba(30, 30, 34, .8); }
   .bar { height: 34px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; border-bottom: 1px solid var(--hair); color: var(--muted); }
-  .bar strong { color: var(--text); font-weight: 600; }
-  .tc { color: var(--soft); width: 12ch; font-size: inherit; padding: 0; text-align: right; border: 0; border-radius: 3px; background: transparent; }
+  .bar strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-right: 5px; color: var(--text); font-weight: 600; }
+  .tc { flex: none; color: var(--soft); width: 12ch; font-size: inherit; padding: 0; text-align: right; border: 0; border-radius: 3px; background: transparent; }
   .tc:focus-visible { outline: 1px solid var(--rose); }
 
   .pool { width: 360px; flex: none; display: flex; flex-direction: column; min-height: 0; }
@@ -1410,6 +1412,23 @@
   .play.live .transport-icon::after { clip-path: polygon(60% 9%, 83% 9%, 83% 91%, 60% 91%); }
   .play.live { background: #8a3450; }
 
+  .preview-mute :global(svg) { display: none; }
+  /* Keep the audio controls in the row's flow once centering Play
+     would put the settings button on top of the back button. */
+  @container (max-width: 345px) {
+    .transport .mode { display: none; }
+    .transport { padding-inline: 6px; gap: 0; }
+    .transport .preview-audio { position: static; order: -1; margin-right: auto; }
+  }
+  @container (max-width: 226px) {
+    .transport { padding-inline: 3px; }
+    .transport button.ib { width: 28px; }
+    .transport .play { width: 38px; }
+    .preview-mute span { display: none; }
+    .preview-mute :global(svg) { display: block; }
+    .bar { padding-inline: 6px; }
+  }
+
   .lower { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .tools { height: 38px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 10px; border-bottom: 1px solid var(--hair); }
   .tools .ib { color: var(--soft); }
@@ -1426,14 +1445,14 @@
   .top .status, .top .badge { white-space: nowrap; }
   .top .status { text-overflow: ellipsis; overflow: hidden; max-width: 14vw; }
   .top .title { min-width: 60px; }
-  @media (max-width: 1150px) { .top .badge { display: none; } }
-  @media (max-width: 980px) {
+  @container editor (max-width: 1150px) { .top .badge { display: none; } }
+  @container editor (max-width: 980px) {
     .top .status { display: none; }
     .top .ib { padding-inline: 6px; }
     .top .ib:not(.history) :global(.editor-icon) { display: none; }
     .win button { width: 35px; }
   }
-  @media (max-width: 770px) {
+  @container editor (max-width: 770px) {
     .top { gap: 1px; padding-left: 4px; }
     .top .title { min-width: 0; }
     .tools { gap: 2px; }

@@ -3,12 +3,13 @@
   // A field is summed from every blob and cut at a threshold, so blobs that
   // meet flow into one another instead of overlapping as circles. Rendered
   // small and scaled up, which keeps it cheap and the edges soft.
-  import { onMount } from 'svelte';
-  import { reducedMotion } from './goo';
+  import { untrack } from 'svelte';
 
-  let { busy = false }: { busy?: boolean } = $props();
+  let { busy = false, animated = true }: { busy?: boolean; animated?: boolean } = $props();
   let canvas = $state<HTMLCanvasElement>();
-  const SCALE = 0.3;
+  // The frosted pane blurs the field. Bound both work per paint and
+  // update rate, including on high-refresh monitors and large pop-outs.
+  const SCALE = 0.22, MAX_EDGE = 192;
   // Each blob: home x (0..1), radius (fraction of width), colour, speeds and phases.
   const blobs = [
     { x: 0.25, r: 0.26, c: [178, 52, 96], sx: 0.11, sy: 0.07, p: 0.0 },
@@ -19,18 +20,22 @@
     { x: 0.55, r: 0.16, c: [150, 80, 200], sx: 0.10, sy: 0.13, p: 2.4 },
   ];
 
-  onMount(() => {
+  $effect(() => {
+    const animate = animated;
     const c = canvas!, g = c.getContext('2d')!;
     let frame = 0, img: ImageData | null = null;
-    const start = performance.now();
-    let speed = 1, clock = 0, last = start;
+    const motion = matchMedia('(prefers-reduced-motion: reduce)');
+    let speed = 1, clock = 0, last = 0;
+    let W = 0, H = 0;
     const draw = (now: number) => {
-      const W = Math.max(8, Math.round(c.clientWidth * SCALE)), H = Math.max(8, Math.round(c.clientHeight * SCALE));
-      if (c.width !== W || c.height !== H) { c.width = W; c.height = H; img = null; }
+      const active = animate && !motion.matches && !document.hidden;
+      if (active) frame = requestAnimationFrame(draw);
+      if (last && now - last < 1000 / 30 - 0.5) return;
       img ??= g.createImageData(W, H);
-      speed += ((busy ? 2.6 : 1) - speed) * 0.05;
-      clock += ((now - last) / 1000) * speed; last = now;
-      const t = reducedMotion() ? 8 : clock;
+      speed += ((busy ? 2.6 : 1) - speed) * 0.08;
+      if (last) clock += Math.min(now - last, 100) / 1000 * speed;
+      last = now;
+      const t = clock;
       // Positions: a slow rise and fall (heat and cooling), with sideways sway.
       const pos = blobs.map((b, i) => {
         const y = 0.5 + 0.42 * Math.sin(t * b.sy + b.p) + 0.06 * Math.sin(t * 0.9 * b.sx + i);
@@ -54,15 +59,34 @@
         px[o] = (cr / f) * shade; px[o + 1] = (cg / f) * shade; px[o + 2] = (cb / f) * shade; px[o + 3] = a * 235;
       }
       g.putImageData(img, 0, 0);
-      if (!reducedMotion()) frame = requestAnimationFrame(draw);
     };
-    frame = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(frame);
+    const refresh = () => {
+      cancelAnimationFrame(frame);
+      last = 0;
+      const w = c.clientWidth, h = c.clientHeight;
+      if (document.hidden || !w || !h) return;
+      const scale = Math.min(SCALE, MAX_EDGE / Math.max(w, h));
+      W = Math.max(8, Math.round(w * scale));
+      H = Math.max(8, Math.round(h * scale));
+      if (c.width !== W || c.height !== H) { c.width = W; c.height = H; img = null; }
+      draw(performance.now());
+    };
+    const observer = new ResizeObserver(refresh);
+    observer.observe(c);
+    motion.addEventListener('change', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    untrack(refresh);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      motion.removeEventListener('change', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
   });
 </script>
 
 <canvas class="lava" bind:this={canvas} aria-hidden="true"></canvas>
 
 <style>
-  .lava { opacity: .72; position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: auto; }
+  .lava { pointer-events: none; opacity: .72; position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: auto; }
 </style>

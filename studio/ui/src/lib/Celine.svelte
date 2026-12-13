@@ -6,6 +6,8 @@
   import { referenceIntent, type Lookup } from './references';
   import SafetyReport from './SafetyReport.svelte';
   import CelineSettings from './CelineSettings.svelte';
+  import { liquid } from './liquid';
+  import LavaLamp from './LavaLamp.svelte';
   import EditorIcon from './EditorIcon.svelte';
   import { reducedMotion } from './goo';
 
@@ -60,7 +62,8 @@
 <svelte:window onkeydowncapture={dismissSuggestions}
   onpointerdown={event => { if (suggestions && !composer?.contains(event.target as Node)) suggestions = false; }} />
 <aside class="celine glass enter" class:busy={thinking} aria-label="Céline">
-  <div class="conversation">
+  <LavaLamp busy={thinking} animated={ambient} />
+  <div class="conversation frost" use:liquid={{ radius: 9, strength: 42, blur: 9 }}>
     <header data-tauri-drag-region={popped ? true : undefined}>
       <svg class="signal" class:running={thinking && ambient} viewBox="0 0 18 18" aria-hidden="true">
         <path d="M3 7v4"/><path d="M7 3v12"/><path d="M11 5v8"/><path d="M15 7.5v3"/>
@@ -218,9 +221,16 @@
 {/if}
 
 <style>
-  aside.celine { width: 380px; min-width: 0; flex: none; display: flex; }
+  aside.celine { position: relative; background: #121115; width: 380px; min-width: 0; flex: none; display: flex; }
   .conversation { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
-  header { display: flex; align-items: center; height: 34px; flex: none; gap: 2px;
+  .frost {
+    position: relative; margin: 5px; border-radius: 9px; overflow: hidden;
+    background: rgba(255,255,255,.085);
+    backdrop-filter: blur(12px) saturate(1.3);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.16), inset 0 1px 0 rgba(255,255,255,.2);
+    --muted: #d0c8d3;
+  }
+  header { background: rgba(18,16,22,.42); display: flex; align-items: center; height: 34px; flex: none; gap: 2px;
     padding: 0 7px 0 12px; border-bottom: 1px solid var(--hair); }
   header strong { margin-left: 5px; font-size: 13px; }
   .status { margin-left: auto; padding-right: 6px; color: var(--muted); font-size: 11px; }
@@ -232,13 +242,15 @@
   @keyframes meter { from { transform: scaleY(.45); } to { transform: scaleY(1.2); } }
   .gear { display: grid; place-items: center; padding: 0; width: 27px; height: 26px; }
   .body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 14px; overflow-y: auto; }
-  .hint { margin: auto; text-align: center; padding: 12px 0; width: 100%; color: var(--muted); line-height: 1.55; }
+  .hint { margin: auto; text-align: center; padding: 16px 12px; width: 100%; color: var(--soft);
+    border-radius: 8px; background: rgba(18,16,22,.52); border: 1px solid rgba(255,255,255,.1); line-height: 1.55; }
   .hint svg { color: color-mix(in srgb, var(--muted) 58%, transparent); }
-  .hint p { color: var(--soft); margin: 8px 0 3px; font-weight: 600; }
+  .hint p { color: var(--text); margin: 8px 0 3px; font-weight: 600; }
   .hint span { font-size: 12px; text-wrap: balance; }
   .motion .cursor { animation: cue-in .38s var(--ease-out); }
   @keyframes cue-in { from { transform: translateX(-23px); opacity: 0; } }
-  .card { display: grid; gap: 5px; padding: 3px 0 4px; }
+  .card { display: grid; gap: 5px; }
+  .card, .msg.celine { padding: 9px 11px; border-radius: 8px; background: rgba(18,16,22,.64); border: 1px solid rgba(255,255,255,.12); }
   .step { display: flex; align-items: center; gap: 8px; color: var(--muted); }
   .step.live { color: var(--soft); }
   .step i { flex: none; margin-inline: 3.5px; width: 6px; height: 6px; border-radius: 50%; background: var(--rose); }
@@ -251,7 +263,7 @@
   .flag:hover, .flag:focus-visible { color: var(--text); background: var(--hair); }
   .flag svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
   .draft { display: flex; flex-direction: column; gap: 8px; padding: 11px 12px; border-radius: 6px;
-    background: var(--panel-2); border: 1px solid var(--glass-edge); overflow-wrap: anywhere; transition: border-color .14s; }
+    background: rgba(18,16,22,.7); border: 1px solid rgba(255,255,255,.14); overflow-wrap: anywhere; transition: border-color .14s; }
   .draft.on { border-color: var(--rose); }
   .draft ul { margin: 0; padding-left: 16px; color: var(--soft); }
   .draft li::marker { color: var(--muted); }
@@ -268,7 +280,7 @@
   .chips button { min-height: 30px; padding: 4px 9px; text-align: left; border-radius: 4px; border: 0; color: var(--soft); background: transparent; }
   .chips button:hover { color: var(--text); background: var(--hair); }
   .ask { display: flex; align-items: center; gap: 6px; height: 40px; flex: none; padding: 0 5px; border-radius: 6px;
-    background: var(--panel-2); border: 1px solid rgba(255,255,255,.14); transition: border-color .14s; }
+    background: rgba(14,12,18,.74); border: 1px solid rgba(255,255,255,.16); transition: border-color .14s; }
   .ask:focus-within { border-color: var(--rose); }
   .ask input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); font: inherit; outline: none; }
   .ask input::placeholder { color: var(--muted); }
