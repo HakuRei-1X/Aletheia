@@ -29,7 +29,7 @@
 <div class="filemenu">
   <button class="ib" class:on={open} aria-expanded={open} aria-haspopup="menu" onclick={toggle}>File</button>
   {#if open}
-    <div class="menu" role="menu" use:liquid={{ radius: 10, strength: 36, blur: 8 }}>
+    <div class="menu float-surface" role="menu" use:liquid={{ radius: 10, strength: 28, blur: 5 }}>
       <button role="menuitem" onclick={run(onnew)}>New project<kbd>Ctrl N</kbd></button>
       <button role="menuitem" onclick={run(onopen)}>Open…<kbd>Ctrl O</kbd></button>
       <button role="menuitem" onclick={run(onvideo)}>Open video…</button>
@@ -66,11 +66,9 @@
 
 <style>
   .filemenu { position: relative; }
-  .menu { position: absolute; top: 34px; left: 0; z-index: 50; width: 280px; max-height: calc(100vh - 64px); overflow-y: auto; padding: 5px; display: flex; flex-direction: column;
-    border-radius: 10px; background: rgba(40, 40, 46, .82); border: 1px solid rgba(255, 255, 255, .12);
-    backdrop-filter: blur(30px) saturate(1.6); -webkit-backdrop-filter: blur(30px) saturate(1.6);
-    box-shadow: 0 18px 50px rgba(0, 0, 0, .5), inset 0 1px 0 rgba(255, 255, 255, .08); animation: pop .22s var(--spring) both; transform-origin: top left; }
-  @keyframes pop { from { opacity: 0; transform: scale(.96) translateY(-4px); } }
+  .menu { position: absolute; top: 34px; left: 0; z-index: 50; width: 280px; max-height: calc(100cqh - 52px); overflow-y: auto; padding: 5px; display: flex; flex-direction: column;
+    border-radius: 10px; background: rgba(40, 40, 46, .76); border: 1px solid rgba(255, 255, 255, .12);
+    box-shadow: 0 18px 50px rgba(0, 0, 0, .5), inset 0 1px 0 rgba(255, 255, 255, .08); }
   .menu button { display: flex; align-items: center; flex: none; height: 28px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .menu button:hover:not(:disabled) { background: var(--wine); color: #fff; }
   .menu button:active:not(:disabled) { transform: none; }

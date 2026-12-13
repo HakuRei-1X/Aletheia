@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { trackChoice } from './trackChoice';
+  import { liquid } from './liquid';
   import { onMount } from 'svelte';
   import { preferences, restorePreferences, setPreferences, type Prefs, type PrefsView } from './api';
 
@@ -91,7 +93,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="scrim" onclick={onclose}>
-  <div class="sheet" role="dialog" aria-modal="true" aria-label="Preferences" tabindex="-1" bind:this={dialog}
+  <div class="sheet float-surface centered" use:liquid={{ radius: 12, blur: 7 }} role="dialog" aria-modal="true" aria-label="Preferences" tabindex="-1" bind:this={dialog}
     onclick={(event) => event.stopPropagation()} onkeydown={handleKeys}>
     <div class="head">
       <strong>Preferences</strong>
@@ -154,7 +156,7 @@
       <label>Language <input value={view.prefs.language}
         onchange={(event) => save('language', event.currentTarget.value)} placeholder="auto, en, ja…" /></label>
       <div class="field" role="group" aria-label="Caption style">Caption style
-        <div class="seg">
+        <div class="seg" use:trackChoice>
           {#each modes as [id, name, hint] (id)}
             <button class:on={view.prefs.caption_mode === id} aria-pressed={view.prefs.caption_mode === id}
               title={hint} onclick={() => save('caption_mode', id)}>{name}</button>
@@ -182,7 +184,7 @@
 
       <h4>Look</h4>
       <div class="field">Title bar
-        <div class="seg">
+        <div class="seg" use:trackChoice>
           <button class:on={topbar !== 'light'} aria-pressed={topbar !== 'light'} onclick={() => (topbar = 'dark')}>Dark</button>
           <button class:on={topbar === 'light'} aria-pressed={topbar === 'light'} onclick={() => (topbar = 'light')}>Light</button>
         </div>
@@ -195,9 +197,8 @@
 
 <style>
   .scrim { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; background: rgba(8, 7, 10, .5); }
-  .sheet { width: min(440px, calc(100vw - 40px)); max-height: 86vh; overflow-y: auto; padding: 14px 18px 18px; border-radius: 12px; display: flex; flex-direction: column; gap: 8px;
-    background: #232328; border: 1px solid rgba(255, 255, 255, .12); box-shadow: 0 24px 70px rgba(0, 0, 0, .6); animation: pop .24s var(--spring) both; }
-  @keyframes pop { from { opacity: 0; transform: scale(.96); } }
+  .sheet { width: min(440px, calc(100vw - 40px)); max-height: 86cqh; overflow-y: auto; padding: 14px 18px 18px; border-radius: 12px; display: flex; flex-direction: column; gap: 8px;
+    background: rgba(35,35,40,.84); border: 1px solid rgba(255, 255, 255, .12); box-shadow: 0 24px 70px rgba(0, 0, 0, .6); }
   .head { display: flex; align-items: center; gap: 8px; }
   .head strong { flex: 1; font-size: 15px; }
   .ok { color: #8fd6a8; font-size: 12px; }
@@ -206,7 +207,11 @@
   label.check { flex-direction: row; align-items: center; gap: 8px; }
   .val { color: var(--muted); }
   select, input:not([type]) { height: 30px; padding: 0 8px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, .14); background: #1a1a1e; color: var(--text); font: inherit; }
-  input[type=range] { accent-color: #c4466e; }
+  input:is([type=range],[type=checkbox]) { accent-color: var(--rose); }
+  input[type=range] { height: 16px; margin-block: 2px; }
+  .sheet:focus { outline: none; }
+  .check { transition: color .1s; }
+  .check:hover, .check:focus-within { color: var(--text); }
   .found { font-size: 12px; padding: 8px 10px; border-radius: 6px; background: rgba(196, 70, 110, .12); color: #f2c4d3; }
   .found.ok { background: rgba(80, 160, 110, .14); color: #b9e8c9; }
   .restore { align-self: flex-start; margin-top: 6px; }

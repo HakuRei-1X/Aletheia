@@ -63,7 +63,7 @@
   onpointerdown={event => { if (suggestions && !composer?.contains(event.target as Node)) suggestions = false; }} />
 <aside class="celine glass enter" class:busy={thinking} aria-label="Céline">
   <LavaLamp busy={thinking} animated={ambient} />
-  <div class="conversation frost" use:liquid={{ radius: 9, strength: 42, blur: 9 }}>
+  <div class="conversation frost" use:liquid={{ radius: 9, bezel: 25, strength: 38, blur: 6 }}>
     <header data-tauri-drag-region={popped ? true : undefined}>
       <svg class="signal" class:running={thinking && ambient} viewBox="0 0 18 18" aria-hidden="true">
         <path d="M3 7v4"/><path d="M7 3v12"/><path d="M11 5v8"/><path d="M15 7.5v3"/>

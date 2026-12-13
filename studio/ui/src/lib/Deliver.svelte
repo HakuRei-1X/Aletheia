@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { trackChoice } from './trackChoice';
   import { onMount, tick } from 'svelte';
   import { confirmJob, permitsJobAction, type DeliverAction } from './workspaceCommands';
   import {
@@ -141,7 +142,7 @@
       {/each}
     </div>
     <h3>Quality</h3>
-    <div class="seg">
+    <div class="seg" use:trackChoice>
       {#each qualities as q (q.id)}
         <button class:on={quality === q.id} aria-pressed={quality === q.id} onclick={() => (quality = q.id)}>{q.name}</button>
       {/each}
@@ -152,7 +153,7 @@
       {@const pixels = Math.max(.35, Math.min(4, project.width*project.height/(1920*1080)))}
       {@const peak = Math.min(240, base * multiplier * pixels ** .8 * Math.max(1,Math.min(2,project.fps/60)))}
       <span class="note">Up to {Math.round(peak)} Mbps · variable bitrate</span>
-      <div class="seg">
+      <div class="seg" use:trackChoice>
         {#each bitrates as rate (rate)}
           <button class:on={multiplier === rate} aria-pressed={multiplier === rate} onclick={() => (multiplier = rate)}>{rate === 1 ? 'Auto' : `${rate}×`}</button>
         {/each}
@@ -214,7 +215,7 @@
         </div>
         {#if job.status === 'running' || job.status === 'cancelling'}
           <div class="progress" role="progressbar" aria-label={`Rendering ${name}`} aria-valuenow={percent} aria-valuemin="0" aria-valuemax="100">
-            <div style:width="{percent}%"></div>
+            <div style:transform={'scaleX(' + percent / 100 + ')'}></div>
           </div>
         {/if}
         {#if job.error}<p class="error">{job.error}</p>{/if}
@@ -245,6 +246,7 @@
   .targets { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .targets button { display: flex; flex-direction: column; gap: 3px; align-items: flex-start; padding: 10px 12px; border-radius: 6px; border: 1px solid #2c2c31; background: #19191c; color: var(--soft); text-align: left; }
   .targets button span { font-size: 11px; color: var(--muted); }
+  .targets button:not(.on):hover { border-color: var(--muted); }
   .targets button.on { border-color: var(--wine); background: rgba(110, 38, 61, .35); color: #fff; }
   .seg { display: flex; max-width:100%; flex-wrap:wrap; gap: 4px; padding: 3px; border-radius: 4px; background: #141416; align-self: flex-start; }
   .seg button { height: 28px; padding: 0 14px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); }
@@ -252,7 +254,7 @@
   .primary { align-self: flex-start; height: 36px; padding: 0 18px; border: 0; border-radius: 4px; background: var(--wine); color: #fff; font-weight: 600; }
   .ghost { height: 28px; padding: 0 12px; border-radius: 7px; border: 1px solid #34343a; background: transparent; color: var(--soft); }
   .progress { height: 8px; border-radius: 4px; background: #141416; overflow: hidden; }
-  .progress div { height: 100%; background: linear-gradient(90deg, var(--wine), var(--rose)); transition: width .2s; }
+  .progress div { height: 100%; background: var(--rose); transform-origin: left; transition: transform .167s linear; }
   .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--soft); }
   .row strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .row span { flex: none; }

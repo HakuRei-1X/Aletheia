@@ -24,7 +24,7 @@
 <div class="toolsmenu">
   <button class="ib" class:on={open} aria-expanded={open} aria-haspopup="menu" disabled={!project} onclick={() => (open = !open)}>Tools{busy ? ' …' : ''}</button>
   {#if open && project}
-    <div class="menu" role="menu" use:liquid={{ radius: 10, strength: 36, blur: 8 }}>
+    <div class="menu float-surface above" role="menu" use:liquid={{ radius: 10, strength: 28, blur: 5 }}>
       <p>Clips</p>
       <button role="menuitem" onclick={tool('join')}>Join with the next clip<kbd>at playhead</kbd></button>
       <button role="menuitem" onclick={tool('close_gaps')}>Close gaps</button>
@@ -51,16 +51,14 @@
 
 <style>
   .toolsmenu { position: relative; }
-  .menu { position: absolute; bottom: 34px; left: 0; z-index: 50; width: 290px; max-height: min(560px, 70vh); overflow-y: auto; padding: 5px; display: flex; flex-direction: column;
-    border-radius: 10px; background: rgba(40, 40, 46, .86); border: 1px solid rgba(255, 255, 255, .12);
-    backdrop-filter: blur(30px) saturate(1.6); -webkit-backdrop-filter: blur(30px) saturate(1.6);
-    box-shadow: 0 18px 50px rgba(0, 0, 0, .5), inset 0 1px 0 rgba(255, 255, 255, .08); animation: pop .22s var(--spring) both; transform-origin: bottom left; }
-  @keyframes pop { from { opacity: 0; transform: scale(.96) translateY(4px); } }
+  .menu { position: absolute; bottom: 34px; left: 0; z-index: 50; width: 290px; max-height: min(560px, 60cqh, 100cqh - 192px); overflow-y: auto; padding: 5px; display: flex; flex-direction: column;
+    border-radius: 10px; background: rgba(40, 40, 46, .76); border: 1px solid rgba(255, 255, 255, .12);
+    box-shadow: 0 18px 50px rgba(0, 0, 0, .5), inset 0 1px 0 rgba(255, 255, 255, .08); }
   .menu button { display: flex; align-items: center; flex: none; height: 28px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .menu button:hover:not(:disabled) { background: var(--wine); color: #fff; }
-  .menu button:disabled { color: var(--muted); }
+  .menu button:disabled { color: var(--muted); opacity: .76; }
   .menu button:active:not(:disabled) { transform: none; }
-  .check { width: 18px; flex: none; color: #e9a2bb; }
+  .check { width: 18px; flex: none; color: var(--rose); }
   .menu button:hover .check { color: #fff; }
   kbd { margin-left: auto; padding-left: 12px; font: inherit; font-size: 11px; color: var(--muted); }
   .menu button:hover kbd { color: rgba(255, 255, 255, .75); }

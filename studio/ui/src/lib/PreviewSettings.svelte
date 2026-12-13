@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { liquid } from './liquid';
   let { volume, scale, onvolume, onscale, preparing, prepared, progress, disabled, onprepare }: {
     preparing:boolean; prepared:boolean; progress:number; disabled:boolean; onprepare:()=>void;
     volume: number; scale: number;
@@ -7,8 +8,12 @@
   const percent = (value: number) => Math.round(value * 100);
 </script>
 
-<button class="ib preview-settings" aria-label="Preview settings" title="Preview settings" popovertarget="preview-settings">⌄</button>
-<div popover="auto" id="preview-settings" aria-label="Preview settings">
+<button class="ib preview-settings" aria-label="Preview settings" title="Preview settings" popovertarget="preview-settings">
+  <svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true">
+    <path d="m3 5 4 4 4-4" stroke="currentColor" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+</button>
+<div popover="auto" id="preview-settings" class="float-surface above" use:liquid={{ radius: 10 }} aria-label="Preview settings">
   <label>
     <span>Preview volume <output>{percent(volume)}%</output></span>
     <input type="range" aria-label="Preview volume" min="0" max="100" step="1"
@@ -31,12 +36,12 @@
   .prepare-exact { display:block; color:var(--rose); }
   #preview-settings { position: fixed; position-anchor: --preview-settings-button;
     inset: auto; bottom: anchor(top); left: anchor(left); margin: 0 0 4px 0;
-    background: #232328; color: var(--text); border: 1px solid rgba(255,255,255,.12); border-radius: 10px;
+    background: rgba(35,35,40,.78); color: var(--text); border: 1px solid rgba(255,255,255,.12); border-radius: 10px;
     box-shadow: 0 14px 38px #0008; padding: 10px 12px; min-width: 180px;
     position-try-fallbacks: flip-block, flip-inline; }
   .preview-settings { anchor-name: --preview-settings-button; }
-  #preview-settings:popover-open { animation: uncover .14s ease-out; transform-origin: bottom left; }
-  @keyframes uncover { from { transform: translateY(3px) scale(.98); opacity: .25; } }
+  .preview-settings svg { display: block; margin: auto; transition: transform .167s var(--ease-out); }
+  .preview-settings:has(+ #preview-settings:popover-open) svg { transform: rotate(-180deg); }
   label { display: grid; gap: 4px; margin-bottom: 8px; }
   label span { display: flex; justify-content: space-between; gap: 12px; color: var(--soft); }
   output { color: var(--muted); font-variant-numeric: tabular-nums; transition: color .12s; }

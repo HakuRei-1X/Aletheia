@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { liquid } from './lib/liquid';
   import { workspaceCommand, type DeliverAction } from './lib/workspaceCommands';
   import EditorIcon from './lib/EditorIcon.svelte';
   import { productName, version } from '../../tauri.conf.json';
@@ -1192,7 +1193,7 @@
     <section class="pool glass enter" aria-label="Media pool">
       <div class="bar"><span>Media</span><span class="poolbar">{project ? `${visibleMedia.length} ${visibleMedia.length === 1 ? "item" : "items"}` : ''}{#if project}
         <button class="ib" aria-label="Filter media" class:on={mediaFilter !== 'all' || !!mediaQuery} popovertarget="media-filter">Filter</button>
-        <div id="media-filter" popover="auto">
+        <div id="media-filter" use:liquid={{ radius: 5 }} class="float-surface" popover="auto">
           <input type="search" aria-label="Search media" placeholder="Search media" bind:value={mediaQuery} />
           <select aria-label="Media type" bind:value={mediaFilter}>
             <option value="all">All</option><option value="video">Video</option><option value="audio">Audio</option><option value="image">Images</option>
@@ -1325,7 +1326,7 @@
   .win .close { border-radius: 0 var(--radius) var(--radius) 0; }
   .win .close:hover { background: #c42b3c; }
   .win svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; }
-  .app { container: editor / inline-size; height: 100%; display: flex; flex-direction: column; gap: 4px; padding: 3px; }
+  .app { container: editor / size; height: 100%; display: flex; flex-direction: column; gap: 4px; padding: 3px; }
   .app.previewFull { padding: 0; }
   .top.light { background: #ededf0; color: #1d1d1f; border-color: rgba(0, 0, 0, .12); box-shadow: 0 1px 0 rgba(255, 255, 255, .9) inset, 0 8px 22px rgba(0, 0, 0, .55); }
   .top.light :global(.ib) { color: #3a3a3c; }
@@ -1377,11 +1378,12 @@
   .empty-pool { grid-column: 1 / -1; color: var(--muted); }
   [popovertarget="media-filter"] { anchor-name: --media-filter; }
   #media-filter { position: fixed; position-anchor: --media-filter; inset: auto; top: anchor(bottom); left: anchor(left); margin: 5px 0; padding: 8px;
-    color: var(--text); background: #232328; border: 1px solid var(--hair); border-radius: 8px; }
+    color: var(--text); background: rgba(35,35,40,.8); border: 1px solid var(--hair); border-radius: 8px; }
   #media-filter input, #media-filter select { padding: 5px; border: 1px solid var(--hair); color: var(--text); background: #17171b; border-radius: 5px; font: inherit; }
   .thumb:hover .swatch { border-color: rgba(255,255,255,.3); }
   .thumb:hover .name, .thumb[aria-pressed=true] .name { color: var(--text); }
-  .swatch img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
+  .thumb:hover .swatch img { transform: scale(1.035); }
+  .swatch img { transition: transform .2s var(--ease-out); position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
   .swatch span { position: relative; text-shadow: 0 1px 2px #000; }
   .swatch:has(img)::after { content: ""; position:absolute; inset: 50% 0 0; background: linear-gradient(transparent, #0008); pointer-events:none; }
   .swatch span { z-index:1; }
@@ -1430,6 +1432,9 @@
   }
 
   .lower { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  /* The menus open upward across the viewer. Keep the timeline itself
+     clipped and scrollable, without cutting off its floating controls. */
+  .lower:has(:global(.toolsmenu .menu), :global(.pages .options)) { overflow: visible; }
   .tools { height: 38px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 10px; border-bottom: 1px solid var(--hair); }
   .tools .ib { color: var(--soft); }
   .beats { margin-left: auto; color: var(--muted); }

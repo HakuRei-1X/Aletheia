@@ -7,19 +7,21 @@
   import { liquid } from './liquid';
   let { x, y, items, onclose }: { x: number; y: number; items: MenuItem[]; onclose: () => void } = $props();
   let box = $state<HTMLElement>();
+  let origin = $state('top left');
   let left = $state(0), top = $state(0);
   $effect(() => {
     const w = box?.offsetWidth ?? 220, h = box?.offsetHeight ?? 200;
     const zoom = Number(document.documentElement.style.zoom) || 1;
     left = Math.max(6, Math.min(x / zoom, window.innerWidth / zoom - w - 6));
     top = Math.max(6, Math.min(y / zoom, window.innerHeight / zoom - h - 6));
+    origin = (x / zoom - left) + 'px ' + (y / zoom - top) + 'px';
   });
   const choose = (item: MenuItem) => { if (item.enabled === false || !item.run) return; onclose(); item.run(); };
 </script>
 
 <svelte:window onpointerdown={(e) => { if (!(e.target as HTMLElement).closest('.ctx')) onclose(); }} onkeydown={(e) => { if (e.key === 'Escape') onclose(); }} onblur={onclose} onresize={onclose} />
 
-<div class="ctx" role="menu" tabindex="-1" bind:this={box} style:left="{left}px" style:top="{top}px" oncontextmenu={(e) => e.preventDefault()} use:liquid={{ radius: 10, strength: 30, blur: 8 }}>
+<div class="ctx float-surface" role="menu" tabindex="-1" bind:this={box} style:left="{left}px" style:top="{top}px" style:transform-origin={origin} oncontextmenu={(e) => e.preventDefault()} use:liquid={{ radius: 10, strength: 28, blur: 5 }}>
   {#each items as item, i (i)}
     {#if item.separator}<hr />{:else}
       <button role="menuitem" disabled={item.enabled === false} onclick={() => choose(item)}>{item.label}{#if item.keys}<kbd>{item.keys}</kbd>{/if}</button>
@@ -28,11 +30,9 @@
 </div>
 
 <style>
-  .ctx { position: fixed; z-index: 60; min-width: 220px; max-height: calc(100vh - 12px); overflow-y: auto; padding: 5px; display: flex; flex-direction: column;
-    border-radius: 10px; background: rgba(40, 40, 46, .9); border: 1px solid rgba(255, 255, 255, .12);
-    backdrop-filter: blur(30px) saturate(1.6); -webkit-backdrop-filter: blur(30px) saturate(1.6);
-    box-shadow: 0 18px 50px rgba(0, 0, 0, .55), inset 0 1px 0 rgba(255, 255, 255, .08); animation: pop .16s var(--spring) both; transform-origin: top left; }
-  @keyframes pop { from { opacity: 0; transform: scale(.96); } }
+  .ctx { position: fixed; z-index: 60; min-width: 220px; max-height: calc(100cqh - 12px); overflow-y: auto; padding: 5px; display: flex; flex-direction: column;
+    border-radius: 10px; background: rgba(40, 40, 46, .76); border: 1px solid rgba(255, 255, 255, .12);
+    box-shadow: 0 18px 50px rgba(0, 0, 0, .55), inset 0 1px 0 rgba(255, 255, 255, .08); }
   button { flex: none; display: flex; align-items: center; height: 28px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text); text-align: left; white-space: nowrap; }
   button:hover:not(:disabled) { background: var(--wine); color: #fff; }
   button:disabled { color: var(--muted); opacity: .6; }

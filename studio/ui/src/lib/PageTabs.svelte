@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { liquid } from './liquid';
   import { tick } from 'svelte';
   import { bridge, dockAreas, dropZone, movePage, type Dock, type Page } from './workspace';
   import { reducedMotion } from './goo';
@@ -179,7 +180,7 @@
         onclick={(e) => { if (suppress !== name || !e.detail) pick(name); suppress = null; }}>{name}</button>
     {/each}
     {#if menu}
-      <div class="options" role="group" aria-label={menu + ' placement'} bind:this={popup}
+      <div class="options float-surface above centered" use:liquid={{ radius: 10 }} role="group" aria-label={menu + ' placement'} bind:this={popup}
         style:--slot={order.indexOf(menu)} onfocusout={(e) => { if (!popup?.contains(e.relatedTarget as Node | null)) menu = null; }}>
         {#each sides as side}
           <button onclick={() => dock(menu!, side)}>
@@ -229,7 +230,7 @@
   .pages { --page-width: clamp(56px, 9vw, 96px); position: relative; height: 45px; flex: none; display: flex; align-items: center; justify-content: center; background: var(--panel-2); border-top: 1px solid var(--hair); }
   .seg { position: relative; display: grid; grid-template-columns: repeat(var(--n), var(--page-width)); padding: 2px; border-radius: 6px; background: rgba(118,118,128,.15); }
   .thumb-slide { position: absolute; top: 2px; bottom: 2px; left: 2px; width: var(--page-width); border-radius: 4px; background: #48484e;
-    box-shadow: inset 0 0 0 1px rgba(255,255,255,.06); transform: translateX(calc(var(--i) * var(--page-width))); transition: transform .195s var(--ease-out); }
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.06); transform: translateX(calc(var(--i) * var(--page-width))); transition: transform .195s cubic-bezier(.25,.8,.25,1), opacity .083s; }
   .thumb-slide.ghost { opacity: .25; }
   .seg > button { position: relative; height: 28px; border: 0; border-radius: 4px; background: transparent; color: #c7c7cc; font-weight: 500; touch-action: none; cursor: grab; }
   .seg > button, .seg > button:active:not(:disabled) { transform: translateX(var(--shift)); transition: transform .16s var(--ease-out), background-color .12s, color .12s; }
@@ -239,6 +240,9 @@
   .seg > button.lifted { color: transparent; cursor: grabbing; background: transparent; }
   .seg button:focus-visible { outline: 1px solid var(--rose); outline-offset: -2px; }
   .workflow { position: absolute; }
+  .workflow span { display: inline-block; transition: transform .167s var(--ease-out); }
+  .workflow.next:hover:enabled span { transform: translateX(2px); }
+  .workflow.back:hover:enabled span { transform: translateX(-2px); }
   .workflow.back { left: 12px; }
   .workflow.next { right: 12px; }
   .workflow span { font-size: 15px; }
@@ -247,7 +251,7 @@
     .workflow { position: static; padding-inline: 6px; }
   }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .options { position: absolute; z-index: 24; bottom: calc(100% + 6px); left: calc(2px + (var(--slot) + .5) * var(--page-width)); transform: translateX(-50%); display: grid; width: 184px; background: #28282e; border-radius: 10px; padding: 4px; border: 1px solid var(--glass-edge); box-shadow: 0 8px 28px #0006; }
+  .options { position: absolute; z-index: 24; bottom: calc(100% + 6px); left: calc(2px + (var(--slot) + .5) * var(--page-width)); transform: translateX(-50%); display: grid; width: 184px; background: rgba(40,40,46,.78); border-radius: 10px; padding: 4px; border: 1px solid var(--glass-edge); box-shadow: 0 8px 28px #0006; }
   .options kbd { margin-left: auto; font: inherit; color: var(--soft); font-size: 11px; }
   .options button { display: flex; align-items: center; gap: 9px; background: transparent; text-align: left; border: 0; padding: 7px 10px; border-radius: 6px; }
   .options button:hover { background: var(--wine); }
