@@ -316,6 +316,17 @@ mod tests {
     fn change(item: Item, key: &str, value: Value) -> SetProperty { SetProperty { item, key: key.into(), value } }
 
     #[test]
+    fn inspector_info_fields_stay_read_only() {
+        let mut p = project();
+        let before = serde_json::to_vec(&p).unwrap();
+        for key in ["duration", "format", "file"] {
+            let err = set(&mut p, &change(Item::Clip(0), key, json!("edited"))).unwrap_err();
+            assert!(err.contains("can't be edited"));
+        }
+        assert_eq!(before, serde_json::to_vec(&p).unwrap());
+    }
+
+    #[test]
     fn lists_clip_and_lyric_properties() {
         let p = project();
         let clip = inspect(&p, Item::Clip(0)).unwrap();

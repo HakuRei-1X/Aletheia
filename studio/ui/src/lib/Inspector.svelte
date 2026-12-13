@@ -2,24 +2,23 @@
   // The inspector for the selected timeline item. The Rust side describes
   // the properties (labels, sections, ranges), so this panel only draws
   // them and sends one `set` edit per change.
-  import { inspect, type Edit, type Inspection, type ItemId, type ProjectView } from './api';
+  import { inspect, type Edit, type ItemId, type ProjectView } from './api';
+  import { inspectionFor, watchInspection, type InspectionResult } from './inspection';
   import Properties from './Properties.svelte';
   import TimedSpeed from './TimedSpeed.svelte';
 
   let { selected, project, playhead, onedit }: { selected: ItemId | null; project: ProjectView | null; playhead: number; onedit: (edit: Edit) => Promise<boolean> } = $props();
 
-  let shown = $state<Inspection | null>(null);
-  let error = $state<string | null>(null);
+  let result = $state.raw<InspectionResult | null>(null);
+  const active = $derived(inspectionFor(result, selected));
+  const shown = $derived(active?.shown);
+  const error = $derived(active?.error);
 
-  // Ask again whenever the selection or the project changes.
   $effect(() => {
     const item = selected;
     void project;
-    if (!item) { shown = null; return; }
-    let live = true;
-    inspect(item).then((result) => { if (live) { shown = result; error = null; } })
-      .catch((e) => { if (live) error = String(e); });
-    return () => { live = false; };
+    if (!item) { result = null; return; }
+    return watchInspection(item, inspect, value => { result = value; });
   });
 
 </script>
@@ -27,9 +26,12 @@
 <aside class="inspector glass enter" aria-label="Inspector">
   <div class="bar"><strong>Inspector</strong>{#if shown}<span class="kind">{shown.kind}</span>{/if}</div>
   <div class="body">
-    {#if shown && selected?.kind !== 'slow'}
+    {#if shown && active && selected?.kind !== 'slow'}
       <h2 title={shown.title}>{shown.title}</h2>
-      <Properties {shown} onset={(property, value) => selected && onedit({ op: 'set', item: selected, key: property.key, value })} />
+      {@const target = active.item}
+      {#key target}
+        <Properties {shown} onset={(property, value) => selected === target && onedit({ op: 'set', item: target, key: property.key, value })} />
+      {/key}
     {:else if selected?.kind !== 'slow'}
       <p class="empty">{error ?? (selected ? 'This item has no settings here yet.' : 'Select a clip, lyric, audio track or image on the timeline to see its settings.')}</p>
     {/if}
