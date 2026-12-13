@@ -58,8 +58,57 @@ return no draft. Changing a required source can invalidate a proposal.
 | Detach audio, Toggle clip mute | Timeline actions on a selected clip with audio. |
 | Merge selected lyrics, Mark selected lyrics reviewed, Mark selected lyrics unreviewed | Lyric operations on the current unlocked selection. Merge needs multiple lines. |
 
+## File menu and Deliver (0.9.57)
+
+[Workspace commands](studio/ui/src/lib/workspaceCommands.json) lists 31
+direct commands and their aliases. They supplement the 0.9.56 labels.
+The Rust matcher forwards only the canonical button name and, where
+required, a positive list position. The [typed handlers](studio/ui/src/lib/workspaceCommands.ts)
+use the current window's project, lists and buttons. The model cannot
+supply a path or activate a button. Use the exact phrases below.
+
+| Request | What happens |
+| --- | --- |
+| Open video | Open the editor's video chooser, then choose between adding and starting a project. |
+| Rename project | Open the editor's name dialog. |
+| Recent projects, Autosaves, View import report | Show the File menu, recovery dialog or existing legacy import report. |
+| Open recent project #2, Open autosave #2 | Use the second File list entry. Confirm its name and path before leaving the current project. |
+| Medal clips and bookmarks | Switch to the Media library. |
+| Save lyrics (.srt) | With lyrics present, choose the destination in the subtitle save dialog. |
+| Quit | Ask before closing Aletheia. |
+| Deliver, Show render queue | Open Deliver and bring the queue into view. |
+| Original export, TikTok export, Reels export, Stories export, Phone export | Select the same target as the panel button. Switching to a platform selects High and resets bitrate. |
+| Small file quality, High quality, Best quality | Select the quality for the next export. |
+| Auto bitrate, 1.5x bitrate, 2x bitrate, 3x bitrate, 4x bitrate | Select a multiplier with Original active. |
+| Enable GPU encoding, Disable GPU encoding | Save the shared hardware preference. Automatic selection tries supported encoders with CPU fallback. It does not force a specific vendor. |
+| Add to render queue | Requires a nonempty timeline and an idle save dialog. Choose the MP4 path with the regular export dialog. Cancelling the dialog queues nothing. |
+| Cancel export #1 | Confirm the displayed path for the first running entry if it occupies row one. |
+| Remove export #1 | Confirm removing row one if queued, failed or cancelled. |
+| Retry export #1 | Confirm retrying a failed or cancelled first row at its existing destination. |
+| Show export in folder #1 | Reveal the completed first row in Explorer. |
+
+Queue numbers refer to visible row positions starting at one. The editor
+rechecks job identity, path and status before acting. A changed or
+unavailable row requires a new request. These commands operate on the
+editor's settings and queue. The following edits use Preview and Keep.
+
+| Project proposal | Behavior |
+| --- | --- |
+| Import SRT | Choose a subtitle file. Replacing the current lines requires Keep. Empty files, locked lyrics or conflicting edits stop the change. |
+| Rename project to Demo Mix | Preserve the capitalization of the supplied name. This does not rename the project file. |
+| Set output to 720p, 1080p, 1440p, 9:16, 1:1 or 4:5 | Draft one of the six project sizes. |
+| Set frame rate to 59.94 fps | Accept 24 through 240 fps, including fractional rates. |
+| 1440p 120fps | Propose 2560 × 1440 and 120 fps together as a single undoable change. |
+
+The Rust workspace tests cover matching, invalid rates, combined settings
+and stale subtitles. The UI workspace tests cover all handler keys,
+disabled queue actions and stale row confirmation. Windows end-to-end
+checks live in [studio-workspace-commands.mjs](tests/studio-workspace-commands.mjs).
+Additional recovery dialog operations, including filtering, renaming and
+deleting autosaves, still need individual command coverage.
+
 ## Checks and scope
 
 - `studio/ui/tests/commandCoverage.test.mjs` compares action-search labels with routes. The Rust command tests cover aliases, negation, project dependencies, selection checks and track toggles.
 - `tests/studio-commands.mjs` checks dispatch through Windows chat and runs selected edits through Preview, Keep and Undo. Dispatch checks avoid activating file dialogs or changing user files.
-- Still to audit individually are controls outside action search, including file recovery, queue controls, inspector properties, page-specific panels, shortcuts and context menus. A mapped label alone does not verify execution of every UI state.
+- Still to audit individually are controls outside action search, including recovery dialog controls, inspector properties, page-specific panels, shortcuts and context menus. A mapped label alone does not verify execution of every UI state.
