@@ -215,11 +215,47 @@ pass. Run the implementation from that file in order.
 | Stop an active Céline turn | Done | Both windows share one turn ID. Stop ends local inference, disconnects the HTTP client or cancels the turn’s private Whisper job. |
 | Drafts across unrelated edits | Done | Merges compatible sections at Preview and Keep. Rejects conflicts during or after inference. See 0.9.52. |
 | Draft-aware follow-ups | Done | Tested both windows, numbered revisions, independent step reversal, captions, looks, track levels, clip speed and mute. Linked steps require a whole-draft reversal or new edit. |
-| Every user-facing Studio command and feature | Partial | [57 action-search labels and eight selection commands](COMMANDS.md) mapped. Audit remaining controls and test all execution states. |
+| Every user-facing Studio command and feature | Partial | [Action search, selection, File and Deliver commands](COMMANDS.md) mapped. Continue recovery, Inspector, panel and execution checks. |
 | Portable AI for low-spec Windows PCs | Partial | Package and test offline CPU operation, resource limits and model discovery on a clean PC. |
 | Editing quality against Sol and Sonnet | Missing | Compare equivalent editing tasks and actual results against identified references. |
 | Reference searches and public links with consent | Done | Live Wikipedia and public page checks, one approval per lookup, no automatic edits. Optional Brave integration tested with fixtures only. |
 | Report potentially harmful Céline behavior | Partial | Report review and copy work. Private receiver tested locally. No live inbox is configured for automatic delivery after approval. |
+
+### Aletheia 0.9.57 · 2026-12-13
+
+113/117 done (96.6%). Three partial and one missing. All 348 default
+tests passed. 67 ignored. Svelte check passed. The file and Deliver
+inventory adds 31 direct button and list requests. Project names, SRT
+imports, six sizes, fractional fps and the combined 1440p120 preset
+can be previewed and kept. Configured hardware encoding uses automatic
+selection and fallback. No change to the layout or appearance.
+
+Windows tests/studio-workspace-commands.mjs verified all 31 dispatch
+labels, the Autosaves and Rename dialogs, five destinations, three quality
+levels, five bitrate choices, the hardware preference, blocked actions,
+a CPU H.264/AAC export, native SRT import, output presets and undo.
+Queue mutations have unit coverage for confirmation and stale rows.
+The tests did not cancel or retry a real job or quit the user's editor.
+Repeated direct commands, beat detection, local model, chat pop-out,
+audio follow-ups and lyric grouping. Installed and removed a temporary
+NSIS build and checked icons and import with and without FFmpeg.
+Both outputs are unsigned. Media and AI dependencies remain separate.
+
+Four alternating runs per version, 24 forward seeks and 24 uncached
+jumps each. The source for the seek test was 720p24 at a requested
+640×360. Playback used four 3.5-second samples of clean 1440p120 H.264.
+FPS uses WebView2 total frames minus drops per second, median of runs.
+See tests/scrub-0.9.57.json and tests/playback-0.9.57.json.
+
+| Version | Forward ms | Jump ms | FPS | Drops | Start ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0.9.54 | 1.45 | 13.70 | 119.82 | 2 | 419.2 |
+| 0.9.55 | 1.50 | 14.00 | 119.96 | 0 | 433.5 |
+| 0.9.56 | 1.40 | 14.40 | 119.68 | 2 | 412.2 |
+| 0.9.57 | 1.35 | 15.50 | 119.99 | 0 | 406.6 |
+
+No playback code changed. Run variation, longer sessions and layered projects
+remain important. These samples cannot establish a general speed ceiling.
 
 ### Aletheia 0.9.56 · 2026-12-13
 

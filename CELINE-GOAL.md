@@ -183,6 +183,10 @@ scratch. Do not treat a successful speech test as proof of singing accuracy.
    and lyric multi-selection. Next audit commands outside the palette and
    exercise remaining enabled and disabled states. The full inventory is
    still open.
+   In 0.9.57 the same inventory adds File and Deliver actions. A native
+   dialog test rendered a CPU MP4 and exercised SRT draft isolation.
+   Verify recovery controls, Inspector properties, page operations and
+   remaining queue states before closing this row.
 10. **Make local AI portable.** Provide a relocatable offline runtime and
     compact quantized model option with relative discovery, version and
     integrity checks, and documented redistribution rights. Include the

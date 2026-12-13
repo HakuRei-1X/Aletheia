@@ -17,11 +17,47 @@ and [Céline plan and acceptance checks](../CELINE-GOAL.md). The original 101
 Classic checks passed. The expanded goal is open. The readiness entry
 below is historical. Keep Exact playback and the existing visual design.
 
-Next, extend [the command inventory](../COMMANDS.md) beyond action search and test additional UI states. Continue
+Next, extend [the command inventory](../COMMANDS.md) to Inspector and recovery controls. Continue
 investigating 1440p120 playback drops. Cover every user-facing Studio command,
 portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
+
+## Aletheia 0.9.57 · 2026-12-13
+
+113/117 done (96.6%). Three partial and one missing. All 348 default
+tests passed. 67 ignored. Svelte check passed. The file and Deliver
+inventory adds 31 direct button and list requests. Project names, SRT
+imports, six sizes, fractional fps and the combined 1440p120 preset
+can be previewed and kept. Configured hardware encoding uses automatic
+selection and fallback. No change to the layout or appearance.
+
+Windows tests/studio-workspace-commands.mjs verified all 31 dispatch
+labels, the Autosaves and Rename dialogs, five destinations, three quality
+levels, five bitrate choices, the hardware preference, blocked actions,
+a CPU H.264/AAC export, native SRT import, output presets and undo.
+Queue mutations have unit coverage for confirmation and stale rows.
+The tests did not cancel or retry a real job or quit the user's editor.
+Repeated direct commands, beat detection, local model, chat pop-out,
+audio follow-ups and lyric grouping. Installed and removed a temporary
+NSIS build and checked icons and import with and without FFmpeg.
+Both outputs are unsigned. Media and AI dependencies remain separate.
+
+Four alternating runs per version, 24 forward seeks and 24 uncached
+jumps each. The source for the seek test was 720p24 at a requested
+640×360. Playback used four 3.5-second samples of clean 1440p120 H.264.
+FPS uses WebView2 total frames minus drops per second, median of runs.
+See tests/scrub-0.9.57.json and tests/playback-0.9.57.json.
+
+| Version | Forward ms | Jump ms | FPS | Drops | Start ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0.9.54 | 1.45 | 13.70 | 119.82 | 2 | 419.2 |
+| 0.9.55 | 1.50 | 14.00 | 119.96 | 0 | 433.5 |
+| 0.9.56 | 1.40 | 14.40 | 119.68 | 2 | 412.2 |
+| 0.9.57 | 1.35 | 15.50 | 119.99 | 0 | 406.6 |
+
+No playback code changed. Run variation, longer sessions and layered projects
+remain important. These samples cannot establish a general speed ceiling.
 
 ## Aletheia 0.9.56 · 2026-12-13
 
