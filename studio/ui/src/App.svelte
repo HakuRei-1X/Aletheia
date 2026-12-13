@@ -13,6 +13,7 @@
   type ExactSource = { path:string; offset:number; silent:boolean; mix:string|null; prepared:boolean };
   import PreviewSettings from './lib/PreviewSettings.svelte';
   import Startup from './lib/Startup.svelte';
+import Welcome from './lib/Welcome.svelte';
   import Library from './lib/Library.svelte';
   import PageTabs from './lib/PageTabs.svelte';
   import { arrangement, pages, place, restoreSide, storageKey, type Dock, type Page, type Panels } from './lib/workspace';
@@ -24,6 +25,9 @@
   import type { LegacyImportReport } from './lib/api';
   import { thumbUrl, popOutCeline, emitAll, listenAll, onDropFiles, importSrt, exportSrt, importPaths, openAutosave, recentProjects, autosaves as listAutosaves, ago, type RecentProject, type Draft } from './lib/api';
   let splash = $state(false);
+  let welcome = $state(false);
+  // Dark cover until preferences say whether the startup animation plays, so no interface shows early.
+  let booting = $state(true);
   // Title bar colour: light (default) stands out from the dark panels; dark is the old look.
   let topbar = $state(localStorage.getItem('topbar2') ?? 'dark');
   $effect(() => localStorage.setItem('topbar2', topbar));
@@ -922,10 +926,13 @@
         pick(pages[saved.value.prefs.start_page] ?? 'Edit');
         splash = saved.value.prefs.startup_orb && !saved.value.prefs.reduce_motion;
       } else { splash = true; say(String(saved.reason)); }
+      booting = false;
+      if (!splash) welcome = true;
       if (opened.status === 'fulfilled') {
         if (opened.value) setOpenedProject(opened.value);
       } else say(String(opened.reason));
     } catch (error) {
+      booting = false;
       say(String(error));
     }
   });
@@ -1141,7 +1148,9 @@
 <svelte:window onkeydown={key} />
 <svelte:document onfullscreenchange={browserFullscreenChanged} />
 
-{#if splash}<Startup ondone={() => (splash = false)} />{/if}
+{#if booting}<div class="boot-cover" aria-hidden="true"></div>{/if}
+{#if splash}<Startup ondone={() => { splash = false; welcome = true; }} />{/if}
+{#if welcome}<Welcome ondone={() => (welcome = false)} />{/if}
 <div class="app" class:focus={focusView || previewFull} class:previewFull>
   <header class="top glass" class:light={topbar === 'light'} data-tauri-drag-region>
     <FileMenu bind:this={fileMenu} onvideo={() => openVideos()} canSave={!!project} hasReport={!!legacyReport} onsrt={srt} onnew={fresh} onopen={() => open()} onopenpath={(p) => open(p)}
@@ -1322,6 +1331,7 @@
 </div>
 
 <style>
+  .boot-cover { position: fixed; inset: 0; z-index: 999; background: #0a0608; }
   .list-head { margin: 10px 0 0; font-size: 11px; font-weight: 600; color: var(--muted); }
   .row { display: flex; align-items: center; height: 30px; padding: 0 10px; border: 0; border-radius: 6px; background: rgba(255, 255, 255, .04); color: var(--soft); text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .row:hover { background: rgba(255, 255, 255, .09); color: #fff; }
