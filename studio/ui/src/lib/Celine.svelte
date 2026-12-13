@@ -6,8 +6,8 @@
   import { referenceIntent, type Lookup } from './references';
   import SafetyReport from './SafetyReport.svelte';
   import CelineSettings from './CelineSettings.svelte';
-  import { liquid } from './liquid';
-  import LavaLamp from './LavaLamp.svelte';
+  import EditorIcon from './EditorIcon.svelte';
+  import { reducedMotion } from './goo';
 
   let { conversation, popped = false, onpopout, onclose, ambient = true, settingsRequest = 0 }: {
     conversation: Conversation;
@@ -54,27 +54,28 @@
   const chips = ['Write the lyrics from my music', 'Add captions to the video', 'Cut on the beat', 'Black and white look'];
 
   $effect(() => { if (settingsRequest > 0) settings = true; });
-  $effect(() => { void messages.length; void steps.length; body?.scrollTo({ top: body.scrollHeight, behavior: ambient ? 'smooth' : 'instant' }); });
+  $effect(() => { void messages.length; void steps.length; body?.scrollTo({ top: body.scrollHeight, behavior: ambient && !reducedMotion() ? 'smooth' : 'instant' }); });
 </script>
 
 <svelte:window onkeydowncapture={dismissSuggestions}
   onpointerdown={event => { if (suggestions && !composer?.contains(event.target as Node)) suggestions = false; }} />
 <aside class="celine glass enter" class:busy={thinking} aria-label="Céline">
-  {#if ambient}<LavaLamp busy={thinking} />{/if}
-  <div class="frost" use:liquid={{ radius: 11, strength: 42, blur: 9 }}>
+  <div class="conversation">
     <header data-tauri-drag-region={popped ? true : undefined}>
-      <div class="orb" class:breathe={thinking} aria-hidden="true"><span></span></div>
+      <svg class="signal" class:running={thinking && ambient} viewBox="0 0 18 18" aria-hidden="true">
+        <path d="M3 7v4"/><path d="M7 3v12"/><path d="M11 5v8"/><path d="M15 7.5v3"/>
+      </svg>
       <strong>Céline</strong>
       <span class="status">{!$conversation.ready ? 'Connecting' : thinking ? 'Working' : 'Ready'}</span>
       <button class="ib gear" title="Check a reference" aria-label="Check a reference" disabled={busy}
         onclick={() => checkReference(referenceIntent($conversation.composer) ?? {source:'web', input:$conversation.composer}, !!$conversation.composer)}>
-        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" /><ellipse cx="8" cy="8" rx="3" ry="6.5" /><path d="M1.5 8h13" /></svg>
+        <EditorIcon name="web" />
       </button>
-      <button class="ib gear" class:on={settings} onclick={() => (settings = !settings)} aria-pressed={settings} aria-label="Céline settings" title="Céline settings">⚙</button>
+      <button class="ib gear" class:on={settings} onclick={() => (settings = !settings)} aria-pressed={settings} aria-label="Céline settings" title="Céline settings"><EditorIcon name="settings" /></button>
       {#if popped}
-        <button class="ib gear" onclick={onclose} aria-label="Close Céline's window" title="Close (Céline goes back into Aletheia)">✕</button>
+        <button class="ib gear" onclick={onclose} aria-label="Close Céline's window" title="Close (Céline goes back into Aletheia)"><EditorIcon name="close" /></button>
       {:else if onpopout}
-        <button class="ib gear" onclick={onpopout} aria-label="Open Céline in her own window" title="Pop out into her own window"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M7 1.5h3.5V5M10.5 1.5 6 6M5 2H2v8h8V7" /></svg></button>
+        <button class="ib gear" onclick={onpopout} aria-label="Open Céline in her own window" title="Pop out into her own window"><EditorIcon name="expand" /></button>
       {/if}
     </header>
     {#if settings}
@@ -149,16 +150,34 @@
         {/if}
       {/each}
       {#if thinking}
-        <div class="card">
-          <div class="row">Thinking <i class="dot d1"></i><i class="dot d2"></i><i class="dot d3"></i></div>
+        <div class="card" role="status">
           {#each steps as text, n (n)}
-            <div class="step" class:live={n === steps.length - 1}><i></i>{text}</div>
+            <div class="step" class:live={n === steps.length - 1}>
+              {#if n < steps.length - 1}<EditorIcon name="check" size={13} />{:else}<i></i>{/if}
+              {text}
+            </div>
+          {:else}
+            <div class="step live"><i></i>Reading your request…</div>
           {/each}
-          <div class="shim" style:width="90%"></div>
-          <div class="shim" style:width="64%"></div>
         </div>
       {:else if messages.length === 0}
-        <p class="hint">Chat with Céline or ask for an edit in plain words. She shows a draft first, and nothing changes until you keep it.</p>
+        <div class="hint" class:motion={ambient}>
+          <svg viewBox="0 0 124 38" width="124" height="38" aria-hidden="true">
+            <g fill="none" stroke="currentColor">
+              <path d="M2 9.5h120" opacity=".36" />
+              <path d="M8.5 6v3m9-5v5m9-3v3m9-3v3m9-5v5m9-3v3m9-3v3m9-5v5m9-3v3m9-3v3m9-5v5m9-3v3m9-3v3" />
+            </g>
+            <g fill="currentColor">
+              <rect x="8" y="13" width="39" height="7" rx="1.5" opacity=".4"/>
+              <rect x="49" y="13" width="41" height="7" rx="1.5"/>
+              <rect x="92" y="13" width="24" height="7" rx="1.5" opacity=".4"/>
+            </g>
+            <path d="M24 24.5h86m-86 3h86" stroke="currentColor" stroke-width="1.5" stroke-dasharray="1.5 1.5" opacity=".65"/>
+            <g class="cursor" fill="var(--rose)"><path d="M68 2h8v5l-4 4-4-4Z"/><path d="M72 10v24" stroke="var(--rose)" /></g>
+          </svg>
+          <p>Edits start as drafts</p>
+          <span>Preview a change, then choose Keep to apply it.</span>
+        </div>
       {/if}
     </div>
     <div class="composer" bind:this={composer}>
@@ -168,18 +187,18 @@
       <form class="ask" onsubmit={(e) => { e.preventDefault(); submit($conversation.composer); }}>
         <button class="ideas" type="button" aria-label="Prompt suggestions" aria-controls="suggestions" aria-expanded={suggestions}
           title="Prompt suggestions" bind:this={toggleSuggestions} onclick={() => suggestions = !suggestions}>
-          <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M7 3Q7 9 1 10Q7 11 7 17Q8 11 14 10Q8 9 7 3Z M14 1v5M11.5 3.5h5" /></svg>
+          <EditorIcon name="ideas" size={16} />
         </button>
         <label for="ask" class="sr">Ask Céline</label>
-        <input id="ask" aria-label="Ask Céline" placeholder="Ask Céline to edit…" title="Start with AI: to ask your configured model directly. Use AI: plan: for a multi-step draft." value={$conversation.composer} autocomplete="off" disabled={!$conversation.ready}
+        <input id="ask" aria-label="Ask Céline" placeholder="Describe an edit or ask a question…" title="Start with AI: to ask your configured model directly. Use AI: plan: for a multi-step draft." value={$conversation.composer} autocomplete="off" disabled={!$conversation.ready}
           oninput={(event) => conversation.dispatch({ type: 'compose', text: event.currentTarget.value })} />
         {#if $conversation.turnId !== null}
           <button type="button" aria-label="Stop Céline" title="Stop" onclick={() => {
             const turnId = $conversation.turnId;
             if (turnId !== null) void conversation.dispatch({ type: 'stop', turnId });
-          }}>■</button>
+          }}><EditorIcon name="stop" /></button>
         {:else}
-          <button type="submit" aria-label="Send" disabled={!$conversation.composer.trim() || busy}>↑</button>
+          <button type="submit" aria-label="Send" disabled={!$conversation.composer.trim() || busy}><EditorIcon name="send" size={17} /></button>
         {/if}
       </form>
     </div>
@@ -199,58 +218,70 @@
 {/if}
 
 <style>
-  aside.celine { width: 380px; flex: none; position: relative; overflow: hidden; background: #121115; border-radius: var(--radius); border: 1px solid rgba(255, 255, 255, .08); box-shadow: 0 2px 7px rgba(0,0,0,.23); display: flex; flex-direction: column; }
-  /* White frosted glass: a milky tint, heavy blur, a bright rim and a sheen
-     across the top edge like light catching a pane. */
-  .frost {
-    position: relative; margin: 6px; flex: 1; min-height: 0; border-radius: 11px; display: flex; flex-direction: column; overflow: hidden;
-    background: rgba(255, 255, 255, .1);
-    /* Specular rim: bright where light hits the top-left bevel, dim below. */
-    box-shadow: inset 1px 1px 0 -0.5px rgba(255, 255, 255, .55), inset -1px -1px 0 -0.5px rgba(255, 255, 255, .2),
-      inset 0 0 0 1px rgba(255, 255, 255, .1), 0 10px 28px rgba(0, 0, 0, .35);
-    backdrop-filter: blur(28px) saturate(1.6) brightness(1.08); -webkit-backdrop-filter: blur(28px) saturate(1.6) brightness(1.08);
-  }
-  /* A soft specular highlight that drifts slowly across the top of the pane. */
-  .frost::before { content: ''; position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
-    background: radial-gradient(120% 50% at 20% -10%, rgba(255, 255, 255, .1), rgba(255, 255, 255, 0) 55%); }
-  :global(.liquid-on).frost { background: rgba(255, 255, 255, .1); }
-  .frost > :global(*) { position: relative; }
-  header strong, .status { text-shadow: 0 1px 3px rgba(0, 0, 0, .6); }
-  header { background: rgba(18, 16, 22, .45); height: 46px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 14px; border-bottom: 1px solid rgba(255, 255, 255, .18); }
-  header strong { font-size: 13px; }
-  .status { margin-left: auto; color: #cfc6d2; }
-  .orb { width: 22px; height: 22px; border-radius: 50%; background: rgba(255, 255, 255, .18); border: 1px solid rgba(255, 255, 255, .35); display: grid; place-items: center; }
-  .orb span { width: 8px; height: 8px; border-radius: 50%; background: #f2c3d3; }
-  .breathe { animation: breathe 2.4s ease-in-out infinite; }
-  @keyframes breathe { 0%, 100% { transform: scale(1) } 50% { transform: scale(1.12) } }
-  .body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 14px; overflow-y: auto; }
+  aside.celine { width: 380px; min-width: 0; flex: none; display: flex; }
+  .conversation { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+  header { display: flex; align-items: center; height: 34px; flex: none; gap: 2px;
+    padding: 0 7px 0 12px; border-bottom: 1px solid var(--hair); }
+  header strong { margin-left: 5px; font-size: 13px; }
+  .status { margin-left: auto; padding-right: 6px; color: var(--muted); font-size: 11px; }
+  .signal { width: 17px; height: 17px; flex: none; fill: none; stroke: var(--rose); stroke-linecap: round; stroke-width: 1.8; }
+  .signal.running path { transform-origin: center; animation: meter .88s ease-in-out infinite alternate; }
+  .signal.running path:nth-child(2) { animation-delay: -.66s; }
+  .signal.running path:nth-child(3) { animation-delay: -.4s; }
+  .signal.running path:nth-child(4) { animation-delay: -.2s; }
+  @keyframes meter { from { transform: scaleY(.45); } to { transform: scaleY(1.2); } }
+  .gear { display: grid; place-items: center; padding: 0; width: 27px; height: 26px; }
+  .body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 14px; overflow-y: auto; }
+  .hint { margin: auto; text-align: center; padding: 12px 0; width: 100%; color: var(--muted); line-height: 1.55; }
+  .hint svg { color: color-mix(in srgb, var(--muted) 58%, transparent); }
+  .hint p { color: var(--soft); margin: 8px 0 3px; font-weight: 600; }
+  .hint span { font-size: 12px; text-wrap: balance; }
+  .motion .cursor { animation: cue-in .38s var(--ease-out); }
+  @keyframes cue-in { from { transform: translateX(-23px); opacity: 0; } }
+  .card { display: grid; gap: 5px; padding: 3px 0 4px; }
+  .step { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+  .step.live { color: var(--soft); }
+  .step i { flex: none; margin-inline: 3.5px; width: 6px; height: 6px; border-radius: 50%; background: var(--rose); }
+  .msg { line-height: 1.55; overflow-wrap: anywhere; user-select: text; white-space: pre-line; }
+  .msg.you { align-self: flex-end; max-width: 90%; padding: 7px 11px; border-radius: 8px 8px 2px 8px;
+    background: color-mix(in srgb, var(--wine) 65%, var(--panel)); color: var(--text); }
+  .msg.celine { align-self: stretch; display: block; color: var(--soft); }
+  .flag { float: right; display: grid; place-items: center; margin: -2px -4px 0 5px; width: 24px; height: 24px; border: 0;
+    border-radius: 4px; background: transparent; color: var(--muted); }
+  .flag:hover, .flag:focus-visible { color: var(--text); background: var(--hair); }
+  .flag svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
+  .draft { display: flex; flex-direction: column; gap: 8px; padding: 11px 12px; border-radius: 6px;
+    background: var(--panel-2); border: 1px solid var(--glass-edge); overflow-wrap: anywhere; transition: border-color .14s; }
+  .draft.on { border-color: var(--rose); }
+  .draft ul { margin: 0; padding-left: 16px; color: var(--soft); }
+  .draft li::marker { color: var(--muted); }
+  .draft .acts { padding-top: 8px; border-top: 1px solid var(--hair); }
+  .acts button:enabled:hover { border-color: var(--muted); }
+  .msg.error { color: var(--rose); }
+  .composer { position: relative; flex: none; margin: 0 12px 12px; }
+  .chips[hidden] { display: none; }
+  .chips:not([hidden]) { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 2;
+    display: grid; gap: 1px; width: min(100%, 265px); max-height: 148px; overflow-y: auto; padding: 4px;
+    background: #28282e; border: 1px solid var(--glass-edge); border-radius: 6px; box-shadow: 0 6px 20px #0004;
+    animation: suggest .14s var(--ease-out); }
+  @keyframes suggest { from { transform: translateY(4px); opacity: 0; } }
+  .chips button { min-height: 30px; padding: 4px 9px; text-align: left; border-radius: 4px; border: 0; color: var(--soft); background: transparent; }
+  .chips button:hover { color: var(--text); background: var(--hair); }
+  .ask { display: flex; align-items: center; gap: 6px; height: 40px; flex: none; padding: 0 5px; border-radius: 6px;
+    background: var(--panel-2); border: 1px solid rgba(255,255,255,.14); transition: border-color .14s; }
+  .ask:focus-within { border-color: var(--rose); }
+  .ask input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); font: inherit; outline: none; }
+  .ask input::placeholder { color: var(--muted); }
+  .ask button { display: grid; place-items: center; flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 4px; background: var(--wine); color: #fff; }
+  .ask button:disabled, .ask .ideas { opacity: 1; background: transparent; color: var(--muted); }
+  .ask .ideas:hover, .ask .ideas[aria-expanded="true"] { color: var(--text); background: var(--hair); }
+  .ask button[type="submit"]:enabled:hover { background: color-mix(in srgb,var(--wine),white 12%); }
   .reference { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--hair); }
   .reference .spoken { color: var(--rose); border: none; }
-  .msg { overflow-wrap: anywhere; max-width: 82%; padding: 9px 12px; border-radius: 10px; line-height: 1.45; user-select: text; }
   .spoken { display: block; width: 100%; text-align: left; font: inherit; padding: 6px 0; margin-top: 4px; color: inherit; background: none; border: 0; border-top: 1px solid var(--hair); overflow-wrap: anywhere; }
   .spoken .mono, .spoken:hover:enabled { color: var(--rose); }
   .spoken:disabled { opacity: .6; }
-  .flag { float: right; display: grid; place-items: center; margin: -3px -6px 0 5px; width: 24px; height: 24px; border: none; border-radius: 5px; background: transparent; color: var(--soft); }
-  .flag:hover, .flag:focus-visible { color: var(--text); background: var(--wine); }
-  .flag svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
-  .msg.you { align-self: flex-end; background: rgba(110, 38, 61, .85); border: 1px solid rgba(255, 255, 255, .12); }
-  .msg.celine { display: block; align-self: flex-start; background: rgba(18, 16, 22, .62); border: 1px solid rgba(255, 255, 255, .16); }
-  .card { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 10px; background: rgba(18, 16, 22, .62); border: 1px solid rgba(255, 255, 255, .12); }
-  .row { display: flex; align-items: center; gap: 6px; }
-  .dot { width: 4px; height: 4px; border-radius: 50%; background: #fff; animation: dots 1.2s infinite; }
-  .d2 { animation-delay: .15s; } .d3 { animation-delay: .3s; }
-  @keyframes dots { 0%, 80%, 100% { opacity: .25; transform: translateY(0) } 40% { opacity: 1; transform: translateY(-3px) } }
-  .shim { height: 8px; border-radius: 4px; background: linear-gradient(90deg, rgba(255,255,255,.06) 0, rgba(255,255,255,.22) 50%, rgba(255,255,255,.06) 100%); background-size: 160px 100%; background-repeat: no-repeat; animation: shimmer 1.6s linear infinite; }
-  @keyframes shimmer { 0% { background-position: -160px 0 } 100% { background-position: 320px 0 } }
-  .gear { margin-left: 6px; font-size: 14px; opacity: .7; }
-  .gear.on, .gear:hover { opacity: 1; }
-  .gear svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.2; }
-  .gear + .gear { margin-left: 0; }
   .setup { display: block; margin-top: 8px; height: 28px; padding: 0 12px; border-radius: 8px; border: 0; color: #fff; background: var(--wine); font-weight: 600; }
-  .msg.error { border-color: rgba(233, 162, 187, .45); color: #f2d6e0; }
-  .draft { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 10px; background: rgba(18, 16, 22, .66); border: 1px solid rgba(255, 255, 255, .14); }
-  .draft.on { border-color: var(--rose); box-shadow: 0 0 0 1px rgba(233, 162, 187, .35); }
-  .draft ul { margin: 0; padding-left: 16px; color: #d9d2dc; }
   .review { color: var(--soft); }
   .review > summary { width: max-content; color: var(--text); cursor: pointer; }
   .review ul { list-style: none; padding: 0; }
@@ -262,22 +293,5 @@
   .acts button { height: 26px; padding: 0 10px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, .18); background: rgba(255, 255, 255, .06); }
   .acts .keep { background: var(--wine); border-color: var(--wine); color: #fff; }
   .done { color: var(--rose); margin-right: auto; }
-  .step { display: flex; align-items: center; gap: 8px; color: #d9d2dc; }
-  .step i { width: 6px; height: 6px; border-radius: 50%; background: var(--rose); }
-  .step.live i { animation: breathe 1.2s ease-in-out infinite; }
-  .hint { margin: 0; padding: 10px 12px; border-radius: 10px; background: rgba(18, 16, 22, .62); border: 1px solid rgba(255, 255, 255, .12); color: #ece8ee; line-height: 1.5; }
-  .composer { flex: none; margin: 0 12px 12px; }
-  .chips[hidden] { display: none; }
-  .chips:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; position: absolute; bottom: calc(100% + 6px); width: 100%; max-height: 150px; overflow-y: auto; padding: 9px; background: rgba(29,29,33,.96); border-radius: 9px; border: 1px solid var(--glass-edge); box-shadow: 0 6px 24px #0004; transform-origin: bottom left; animation: reveal .14s ease-out; }
-  @keyframes reveal { from { transform: translateY(3px) scale(.98); opacity: .25; } }
-  .ask:focus-within { box-shadow: inset 0 0 0 1px var(--rose); }
-  .ask .ideas { display: grid; place-items: center; flex: none; width: 26px; background: transparent; color: var(--soft); }
-  .ask .ideas:hover, .ask .ideas[aria-expanded="true"] { background: var(--hair); color: var(--rose); }
-  .ideas svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
-  .chips button { height: 28px; padding: 0 10px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, .24); background: rgba(18, 16, 22, .62); font-size: 11px; color: #f2eef4; }
-  .chips button:hover { background: rgba(40, 34, 46, .8); }
-  .ask { display: flex; align-items: center; gap: 8px; height: 42px; flex: none; padding: 0 6px; border-radius: 8px; background: rgba(14, 12, 18, .7); border: 1px solid rgba(255, 255, 255, .14); }
-  .ask input { flex: 1; min-width: 0; min-width: 0; border: 0; background: transparent; color: var(--text); font: inherit; outline: none; }
-  .ask button { width: 32px; height: 32px; border: 0; border-radius: 4px; background: var(--wine); color: #fff; }
   .sr { position: absolute; left: -9999px; }
 </style>

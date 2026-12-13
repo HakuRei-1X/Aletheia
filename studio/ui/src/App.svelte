@@ -1,5 +1,6 @@
 <script lang="ts">
   import { workspaceCommand, type DeliverAction } from './lib/workspaceCommands';
+  import EditorIcon from './lib/EditorIcon.svelte';
   import { productName, version } from '../../tauri.conf.json';
   import { remapLines } from './lib/lyricSelection';
   import Tracks from './lib/Tracks.svelte';
@@ -1141,13 +1142,13 @@
       ondeliver={() => pick('Deliver')} onquit={() => windowAction('close')} />
     <button class="ib" onclick={() => addMedia()}>Import…</button>
     <button class="ib" onclick={() => save()} disabled={!project}>Save</button>
-    <button class="ib" aria-label="Undo" title="Undo (Ctrl+Z)" onclick={() => change({ op: 'undo' })} disabled={!current?.can_undo}>↶</button>
-    <button class="ib" aria-label="Redo" title="Redo (Ctrl+Y)" onclick={() => change({ op: 'redo' })} disabled={!current?.can_redo}>↷</button>
+    <button class="ib history" aria-label="Undo" title="Undo (Ctrl+Z)" onclick={() => change({ op: 'undo' })} disabled={!current?.can_undo}><EditorIcon name="undo" size={16} /></button>
+    <button class="ib history" aria-label="Redo" title="Redo (Ctrl+Y)" onclick={() => change({ op: 'redo' })} disabled={!current?.can_redo}><EditorIcon name="redo" size={16} /></button>
     <span class="status" data-tauri-drag-region>{current?.status ?? ''}</span>
     <div class="title" data-tauri-drag-region>{project?.name ?? productName}</div>
     <span class="badge" title={productName}>{productName} {version}</span>
-    <button class="ib" title="Search actions (Ctrl+K)" onclick={() => (searching = true)}>Search</button>
-    <button class="ib" class:on={side === 'inspector'} aria-pressed={side === 'inspector'} title="Inspector (I)" onclick={() => showSide('inspector')}>Inspector</button>
+    <button class="ib" title="Search actions (Ctrl+K)" onclick={() => (searching = true)}><EditorIcon name="search" />Search</button>
+    <button class="ib" class:on={side === 'inspector'} aria-pressed={side === 'inspector'} title="Inspector (I)" onclick={() => showSide('inspector')}><EditorIcon name="inspector" />Inspector</button>
     <button class="celine-toggle" class:on={side === 'celine'} onclick={() => showSide('celine')} aria-pressed={side === 'celine'}>
       <span aria-hidden="true"></span>Céline
     </button>
@@ -1272,13 +1273,13 @@
 
   <section class="lower glass">
     <div class="tools">
-      <button class="ib" class:on={tool === 'select'} aria-pressed={tool === 'select'} title="Select, move and trim (A)" onclick={() => (tool = 'select')}>Select</button>
-      <button class="ib" class:on={tool === 'blade'} aria-pressed={tool === 'blade'} title="Click a video clip to cut it (B). S cuts at the playhead." onclick={() => (tool = 'blade')}>Blade</button>
+      <button class="ib" class:on={tool === 'select'} aria-pressed={tool === 'select'} title="Select, move and trim (A)" onclick={() => (tool = 'select')}><EditorIcon name="select" />Select</button>
+      <button class="ib" class:on={tool === 'blade'} aria-pressed={tool === 'blade'} title="Click a video clip to cut it (B). S cuts at the playhead." onclick={() => (tool = 'blade')}><EditorIcon name="blade" />Blade</button>
       <span class="sep"></span>
-      <button class="ib" class:on={snap} aria-pressed={snap} title="Snap to edges, the playhead and 30-second marks (N). Hold Alt to drag freely." onclick={() => (snap = !snap)}>Snap</button>
-      <button class="ib" class:on={snapBeats} aria-pressed={snapBeats} disabled={!grid?.length} title={grid?.length ? 'Snap to beats' : 'Detect beats first (Tools, Detect beats)'} onclick={() => (snapBeats = !snapBeats)}>Beats</button>
+      <button class="ib" class:on={snap} aria-pressed={snap} title="Snap to edges, the playhead and 30-second marks (N). Hold Alt to drag freely." onclick={() => (snap = !snap)}><EditorIcon name="snap" />Snap</button>
+      <button class="ib" class:on={snapBeats} aria-pressed={snapBeats} disabled={!grid?.length} title={grid?.length ? 'Snap to beats' : 'Detect beats first (Tools, Detect beats)'} onclick={() => (snapBeats = !snapBeats)}><EditorIcon name="beats" />Beats</button>
       <span class="sep"></span>
-      <button class="ib" disabled={!selected} title="Delete the selected item (Delete)" onclick={() => selected && deleteItem(selected)}>Delete</button>
+      <button class="ib" disabled={!selected} title="Delete the selected item (Delete)" onclick={() => selected && deleteItem(selected)}><EditorIcon name="trash" />Delete</button>
       <span class="sep"></span>
       <ToolsMenu ontracks={openTracks} {project} {playhead} {busy} onedit={change} onbeats={findBeats} oncaptions={makeCaptions} onprefs={() => (prefsOpen = true)} />
       <span class="beats">{grid?.length ? `${grid.length} beats` : ''}</span>
@@ -1321,7 +1322,7 @@
   .win .close { border-radius: 0 var(--radius) var(--radius) 0; }
   .win .close:hover { background: #c42b3c; }
   .win svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; }
-  .app { height: 100%; display: flex; flex-direction: column; gap: 5px; padding: 4px; }
+  .app { height: 100%; display: flex; flex-direction: column; gap: 4px; padding: 3px; }
   .app.previewFull { padding: 0; }
   .top.light { background: #ededf0; color: #1d1d1f; border-color: rgba(0, 0, 0, .12); box-shadow: 0 1px 0 rgba(255, 255, 255, .9) inset, 0 8px 22px rgba(0, 0, 0, .55); }
   .top.light :global(.ib) { color: #3a3a3c; }
@@ -1335,18 +1336,17 @@
   .top.light .win button { color: #3a3a3c; }
   .top.light .win button:hover { background: rgba(0, 0, 0, .07); color: #000; }
   .top.light .win .close:hover { background: #c42b3c; color: #fff; }
-  .top { background: #2a2a2f; height: 44px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 10px; overflow: visible; }
+  .top { background: #2a2a2f; height: 41px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 10px; overflow: visible; }
   .title { flex: 1; text-align: center; font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .status { margin-left: 6px; color: var(--muted); font-size: 11px; }
   .sep { width: 1px; height: 18px; margin: 0 4px; background: #2c2c31; }
-  .badge { margin-right: 6px; padding: 2px 8px; border-radius: 6px; background: #26262b; color: var(--muted); font-size: 11px; }
-  .celine-toggle { height: 28px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--wine); background: transparent; color: #f2d6e0; font-weight: 600; display: flex; align-items: center; gap: 6px; }
-  .celine-toggle.on { background: var(--wine-deep); }
-  .celine-toggle.on span { animation: orbPulse .5s ease-out; }
-  @keyframes orbPulse { 50% { box-shadow: 0 0 0 4px rgba(233, 162, 187, .18); } }
-  .celine-toggle span { width: 8px; height: 8px; border-radius: 50%; background: var(--rose); }
+  .badge { margin-right: 6px; padding: 2px 6px; color: var(--muted); font-size: 11px; }
+  .celine-toggle { height: 28px; padding: 0 10px; border-radius: 4px; border: 1px solid transparent; background: transparent; color: #f2d6e0; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .celine-toggle.on { background: var(--wine-deep); border-color: var(--wine); }
+  .celine-toggle:hover { border-color: var(--rose); }
+  .celine-toggle span { width: 6px; height: 6px; border-radius: 50%; background: var(--rose); }
 
-  .upper { height: 60%; min-height: 300px; display: flex; gap: 5px; }
+  .upper { height: 60%; min-height: 300px; display: flex; gap: 4px; }
   .dock { display: contents; }
   .dock.right > :global(*) { order: 2; }
   .upper.paired .dock > :global(.glass) { max-width: min(460px, 37%); }
@@ -1367,21 +1367,24 @@
   .tc { color: var(--soft); width: 12ch; font-size: inherit; padding: 0; text-align: right; border: 0; border-radius: 3px; background: transparent; }
   .tc:focus-visible { outline: 1px solid var(--rose); }
 
-  .pool { width: 360px; flex: none; transition: width .3s cubic-bezier(.2,.8,.2,1); display: flex; flex-direction: column; min-height: 0; }
+  .pool { width: 360px; flex: none; display: flex; flex-direction: column; min-height: 0; }
   .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 12px; overflow-y: auto; align-content: start; }
   .thumb { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
-  .thumb { transition: transform .18s ease; background: transparent; border: 0; padding: 0; text-align: left; align-items: stretch; }
+  .thumb { background: transparent; border: 0; padding: 0; text-align: left; align-items: stretch; }
   .thumb[aria-pressed=true] .swatch { outline: 2px solid var(--rose); }
   .empty-pool { grid-column: 1 / -1; color: var(--muted); }
   [popovertarget="media-filter"] { anchor-name: --media-filter; }
   #media-filter { position: fixed; position-anchor: --media-filter; inset: auto; top: anchor(bottom); left: anchor(left); margin: 5px 0; padding: 8px;
     color: var(--text); background: #232328; border: 1px solid var(--hair); border-radius: 8px; }
   #media-filter input, #media-filter select { padding: 5px; border: 1px solid var(--hair); color: var(--text); background: #17171b; border-radius: 5px; font: inherit; }
-  .thumb:hover { transform: translateY(-2px); }
+  .thumb:hover .swatch { border-color: rgba(255,255,255,.3); }
+  .thumb:hover .name, .thumb[aria-pressed=true] .name { color: var(--text); }
   .swatch img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
   .swatch span { position: relative; text-shadow: 0 1px 2px #000; }
-  .swatch { position: relative; overflow: hidden; aspect-ratio: 16 / 9; border-radius: 6px; border: 1px solid rgba(255, 255, 255, .06); display: flex; align-items: flex-end; padding: 4px 6px; }
-  .swatch span { font-size: 10px; color: rgba(255, 255, 255, .45); text-transform: uppercase; letter-spacing: .06em; }
+  .swatch:has(img)::after { content: ""; position:absolute; inset: 50% 0 0; background: linear-gradient(transparent, #0008); pointer-events:none; }
+  .swatch span { z-index:1; }
+  .swatch { position: relative; overflow: hidden; aspect-ratio: 16 / 9; transition: border-color .12s; border-radius: 4px; border: 1px solid rgba(255, 255, 255, .06); display: flex; align-items: flex-end; padding: 4px 6px; }
+  .swatch span { font-size: 10px; color: rgba(255, 255, 255, .83); text-transform: uppercase; letter-spacing: .06em; }
   .name { font-size: 11px; color: #bdbac0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .welcome { padding: 20px 16px; display: flex; flex-direction: column; gap: 12px; color: var(--muted); line-height: 1.5; }
   .welcome p { margin: 0; }
@@ -1406,11 +1409,34 @@
   .play.live .transport-icon::before { clip-path: polygon(17% 9%, 40% 9%, 40% 91%, 17% 91%); }
   .play.live .transport-icon::after { clip-path: polygon(60% 9%, 83% 9%, 83% 91%, 60% 91%); }
   .play.live { background: #8a3450; }
-  @keyframes playGlow { 50% { box-shadow: 0 0 0 6px rgba(233, 162, 187, .12), 0 4px 26px rgba(233, 162, 187, .45); } }
 
   .lower { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .tools { height: 38px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 10px; border-bottom: 1px solid var(--hair); }
   .tools .ib { color: var(--soft); }
   .beats { margin-left: auto; color: var(--muted); }
-  .notice { animation: enter .3s ease both; position: fixed; left: 50%; bottom: 60px; transform: translateX(-50%); max-width: 520px; padding: 10px 14px; border-radius: 6px; background: #232227; border: 1px solid rgba(255, 255, 255, .12); box-shadow: 0 8px 30px rgba(0, 0, 0, .4); }
+  .notice { animation: enter .14s var(--ease-out); position: fixed; left: 50%; bottom: 60px; transform: translateX(-50%); max-width: 520px; padding: 10px 14px; border-radius: 6px; background: #232227; border: 1px solid rgba(255, 255, 255, .12); box-shadow: 0 8px 30px rgba(0, 0, 0, .4); }
+  .top .ib, .tools .ib { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+  .tools .ib { padding-inline: 9px; }
+  .tools .ib :global(svg) { color: var(--muted); }
+  .tools .ib.on :global(svg) { color: var(--rose); }
+  .tools .ib:hover:enabled :global(svg) { color: var(--text); }
+  .top .history { width: 28px; padding: 0; }
+  .top .history:active:enabled :global(svg) { transform: translateY(1px); }
+  .top .ib:has(:global(.editor-icon)) { flex: none; }
+  .top .status, .top .badge { white-space: nowrap; }
+  .top .status { text-overflow: ellipsis; overflow: hidden; max-width: 14vw; }
+  .top .title { min-width: 60px; }
+  @media (max-width: 1150px) { .top .badge { display: none; } }
+  @media (max-width: 980px) {
+    .top .status { display: none; }
+    .top .ib { padding-inline: 6px; }
+    .top .ib:not(.history) :global(.editor-icon) { display: none; }
+    .win button { width: 35px; }
+  }
+  @media (max-width: 770px) {
+    .top { gap: 1px; padding-left: 4px; }
+    .top .title { min-width: 0; }
+    .tools { gap: 2px; }
+    .tools .ib { padding-inline: 7px; }
+  }
 </style>

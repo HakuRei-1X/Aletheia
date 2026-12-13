@@ -91,10 +91,11 @@
     if (!button || reducedMotion() || document.documentElement.classList.contains('reduce-motion')) return;
     if (side) {
       const panel = upper?.querySelector('.dock[data-page="' + name + '"] > section');
-      panel?.animate([
-        { transform: 'translateX(' + (side === 'left' ? -6 : 6) + 'px) scale(.986)', opacity:.74 },
+      // Newly mounted panels already enter from their dock edge in app.css.
+      if (panel && !panel.getAnimations().some(a => a instanceof CSSAnimation && a.animationName === 'pane-in')) panel.animate([
+        { transform: 'translateX(' + (side === 'left' ? -6 : 6) + 'px)', opacity:.68 },
         { transform: 'none', opacity:1 }
-      ], { duration:220, easing:'cubic-bezier(.18,.78,.22,1)' });
+      ], { duration:160, easing:'cubic-bezier(.2,.72,.22,1)' });
     }
     button.animate([{opacity:.65},{opacity:1}], {duration:120});
   }
@@ -226,13 +227,14 @@
 
 <style>
   .pages { --page-width: clamp(56px, 9vw, 96px); position: relative; height: 45px; flex: none; display: flex; align-items: center; justify-content: center; background: var(--panel-2); border-top: 1px solid var(--hair); }
-  .seg { position: relative; display: grid; grid-template-columns: repeat(var(--n), var(--page-width)); padding: 2px; border-radius: 9px; background: rgba(118,118,128,.22); }
-  .thumb-slide { position: absolute; top: 2px; bottom: 2px; left: 2px; width: var(--page-width); border-radius: 7px; background: #636366;
-    box-shadow: inset 0 1px rgba(255,255,255,.1), 0 2px 5px rgba(0,0,0,.2); transform: translateX(calc(var(--i) * var(--page-width))); transition: transform .31s cubic-bezier(.3,1.17,.58,1); }
+  .seg { position: relative; display: grid; grid-template-columns: repeat(var(--n), var(--page-width)); padding: 2px; border-radius: 6px; background: rgba(118,118,128,.15); }
+  .thumb-slide { position: absolute; top: 2px; bottom: 2px; left: 2px; width: var(--page-width); border-radius: 4px; background: #48484e;
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.06); transform: translateX(calc(var(--i) * var(--page-width))); transition: transform .195s var(--ease-out); }
   .thumb-slide.ghost { opacity: .25; }
-  .seg > button { position: relative; height: 28px; border: 0; border-radius: 7px; background: transparent; color: #c7c7cc; font-weight: 500; touch-action: none; cursor: grab; }
-  .seg > button, .seg > button:active:not(:disabled) { transform: translateX(var(--shift)); transition: transform .16s ease, background .16s ease; }
+  .seg > button { position: relative; height: 28px; border: 0; border-radius: 4px; background: transparent; color: #c7c7cc; font-weight: 500; touch-action: none; cursor: grab; }
+  .seg > button, .seg > button:active:not(:disabled) { transform: translateX(var(--shift)); transition: transform .16s var(--ease-out), background-color .12s, color .12s; }
   .seg > button.on { color: #fff; font-weight: 600; }
+  .seg > button:active:not(.lifted) { background: var(--glass-edge); }
   .seg > button:hover { color: #fff; background: var(--hair); }
   .seg > button.lifted { color: transparent; cursor: grabbing; background: transparent; }
   .seg button:focus-visible { outline: 1px solid var(--rose); outline-offset: -2px; }
@@ -268,10 +270,10 @@
     to { transform: scale(1,0); }
   }
   .drop { position: absolute; height: 28px; color: #fff; font-weight: 600; }
-  .drop span { display: grid; height: 100%; place-items: center; border-radius: 7px; background: #636366;
+  .drop span { display: grid; height: 100%; place-items: center; border-radius: 4px; background: #48484e;
     transition: border-radius .14s, margin .14s, box-shadow .14s; }
   .drop.lift span { border-radius: 14px; margin: 0 max(0px, (100% - 72px) / 2); box-shadow: 0 2px 5px #0004; }
-  .drop.free span { animation: lift .26s ease-out; }
+  .drop.free span { animation: lift .24s var(--ease-out); }
   @keyframes lift {
     0% { transform: translateY(0); }
     33% { transform: translateY(-5px); }
