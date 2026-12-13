@@ -23,6 +23,10 @@ portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
 
+## Aletheia 0.9.71 · 2026-12-14
+
+First public GitHub release (repository renamed to `HakuRei-1X/Aletheia`; the web lookup user agent and NOTICE point there). Contains the speed work below. Built with the path remaps from `build_studio.cmd`: the exe, installer and uninstaller contain no user name or local folder strings. Checked: `--follow-up`, `--frame-style`, `--lyric-phrasing` on the built exe, and a silent install, version and hash check, and uninstall of the NSIS setup in a temporary folder. Unsigned. FFmpeg is not bundled. 0.9.70 exes moved to `outputs/old`.
+
 ## Speed work on 0.9.70 (no version bump) · 2026-12-14
 
 - **Exact stills and Play no longer decode clips from the start of the file.** `render::clip_seek_points` and `preview::clip_seeks` let each clip input start about 0.25 s before the frame it needs (`-ss X -noaccurate_seek -itsoffset X`, so timestamps match a plain input). The clip's first-frame PTS is probed once (`clip_origin`) and replaces STARTPTS, so every kept frame keeps its timestamp. In a concatenated timeline, clips that end before the frame become black stand-ins with the same frame count (`clip_frames`, probed once), because `concat` places the next clip from the frame count; their frames are trimmed off right after `concat`. Positioned (overlay) clips are seeked directly. Excluded: grain, echo, VHS, speed ranges, AI mattes. Motion blur keeps a 1 s history; otherwise 3 frames.

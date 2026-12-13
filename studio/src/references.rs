@@ -193,7 +193,7 @@ fn fetch(url: &Url, key: Option<&str>) -> Result<(String, String), String> {
         concat!(
             "Aletheia/",
             env!("CARGO_PKG_VERSION"),
-            " (https://github.com/HakuRei-1X/sl-envy)"
+            " (https://github.com/HakuRei-1X/Aletheia)"
         ),
         "--write-out",
         "\n%{response_code}\t%{content_type}",
