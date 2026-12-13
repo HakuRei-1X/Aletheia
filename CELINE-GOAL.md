@@ -160,8 +160,9 @@ scratch. Do not treat a successful speech test as proof of singing accuracy.
 8. **Handle follow-ups.** In 0.9.53 the three example requests passed on
    Windows across both windows. See tests/studio-follow-up.mjs. The model
    receives bounded proposal IDs, status, section names and target summaries.
-   Keep the history checkpoint guards. Add stable identifiers for individual
-   steps and extend variations beyond caption resizing and preset looks.
+   0.9.54 adds stable step IDs and guarded reversals for independent edits.
+   Keep the history checkpoint guards and extend variations beyond caption
+   resizing and preset looks, including audio levels and clip controls.
 9. **Cover every Studio command.** Build an inventory from menus, shortcuts,
    action search, all six pages, timeline and context menus, inspector
    properties, text, video and motion panels, preferences, file commands,

@@ -214,12 +214,34 @@ pass. Run the implementation from that file in order.
 | Project and selection context | Done | Bounded snapshots prioritize the selected item across all seven kinds. Includes recent draft summaries, effects, levels, ducking, beats and format as space allows. See 0.9.51 and CELINE-GOAL.md. |
 | Stop an active Céline turn | Done | Both windows share one turn ID. Stop ends local inference, disconnects the HTTP client or cancels the turn’s private Whisper job. |
 | Drafts across unrelated edits | Done | Merges compatible sections at Preview and Keep. Rejects conflicts during or after inference. See 0.9.52. |
-| Draft-aware follow-ups | Partial | Numbered variations and reversals work across windows. Per-step IDs and broader revisions remain. |
+| Draft-aware follow-ups | Partial | Numbered variations and reversals work across windows. Individual independent steps support reversal by ID. Broader revisions remain. |
 | Every user-facing Studio command and feature | Partial | Audit and test execution of each action, including controls outside the planner and help table. |
 | Portable AI for low-spec Windows PCs | Partial | Package and test offline CPU operation, resource limits and model discovery on a clean PC. |
 | Editing quality against Sol and Sonnet | Missing | Compare equivalent editing tasks and actual results against identified references. |
 | Reference searches and public links with consent | Done | Live Wikipedia and public page checks, one approval per lookup, no automatic edits. Optional Brave integration tested with fixtures only. |
 | Report potentially harmful Céline behavior | Partial | Report review and copy work. Private receiver tested locally. No live inbox is configured for automatic delivery after approval. |
+
+### Aletheia 0.9.54 · 2026-12-13
+
+112/117 done (95.7%). Céline records the project sections actually changed
+by each edit in a combined worker or chat proposal. Use “undo #1.2” to
+preview restoring step 2 of kept draft 1. Whole drafts retain their IDs.
+Read-only Review gets no number. Steps touching overlapping or linked
+sections require a new edit or a whole-draft reversal. Variations beyond
+caption sizing and preset looks still need work.
+
+335 default tests passed. Windows tests/studio-worker-plan.mjs exercised
+the installed local model, kept a mute plus volume change and restored
+only the volume. tests/studio-follow-up.mjs exercised displayed IDs,
+caption sizing, pop-out, reversal, manual rename, Undo and Redo.
+Also checked lyric grouping, real Whisper, install, import, uninstall and
+both Windows icon sets. Unsigned. FFmpeg and model runtimes are separate.
+
+Four alternating runs with 24 forward seeks and 24 jumps per build in
+tests/scrub-0.9.54.json. Forward and uncached jump medians in milliseconds
+were 11.00 and 19.75 (.51), 1.65 and 14.95 (.52), 1.90 and 14.85 (.53),
+1.75 and 15.85 (.54). Jumps were 6.7% slower than .53 and forward seeks
+took 7.9% less time. No playback changes. These tests do not measure FPS.
 
 ### Aletheia 0.9.53 · 2026-12-13
 
