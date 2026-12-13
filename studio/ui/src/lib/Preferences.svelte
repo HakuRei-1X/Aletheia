@@ -123,7 +123,7 @@
       <label class="check"><input type="checkbox" checked={view.prefs.ambient_motion}
         onchange={(event) => save('ambient_motion', event.currentTarget.checked)} /> Ambient background animation</label>
       <label class="check"><input type="checkbox" checked={view.prefs.startup_orb}
-        onchange={(event) => save('startup_orb', event.currentTarget.checked)} /> Show startup orb</label>
+        onchange={(event) => save('startup_orb', event.currentTarget.checked)} /> Show startup animation</label>
 
       <h4>Playback</h4>
       <label class="check"><input type="checkbox" checked={view.prefs.lite_preview}

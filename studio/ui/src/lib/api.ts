@@ -819,10 +819,15 @@ export async function popOutCeline(onclosed: () => void): Promise<boolean> {
   const existing = await WebviewWindow.getByLabel('celine');
   if (existing) { await existing.setFocus(); return true; }
   const w = new WebviewWindow('celine', { url: 'index.html?celine', title: 'Céline', width: 420, height: 760, minWidth: 340, minHeight: 480,
-    decorations: false, shadow: true, backgroundColor: '#121115', theme: 'dark' });
+    decorations: false, shadow: true, transparent: true, theme: 'dark' });
   void w.once('tauri://destroyed', onclosed);
   void w.once('tauri://error', onclosed);
   return true;
+}
+/** True once Windows is blurring the desktop behind this (Céline's) window. */
+export async function celineGlass(): Promise<boolean> {
+  if (!inTauri) return false;
+  try { return await invoke<boolean>('celine_glass'); } catch { return false; }
 }
 export async function emitAll(event: string, payload?: unknown) {
   if (!inTauri) return;

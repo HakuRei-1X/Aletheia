@@ -5,7 +5,7 @@
   import { onMount } from 'svelte';
   import Celine from './lib/Celine.svelte';
   import { openPoppedConversation } from './lib/celineConversation';
-  import { emitAll, listenAll, preferences, windowAction, type Prefs } from './lib/api';
+  import { celineGlass, emitAll, listenAll, preferences, windowAction, type Prefs } from './lib/api';
   const conversation = openPoppedConversation();
   let prefs = $state<Prefs | null>(null);
   let settingsRequest = $state(0);
@@ -17,6 +17,9 @@
   });
   onMount(() => {
     let live = true;
+    // The window is transparent. With the system backdrop on, the desktop shows
+    // through a real blur; without it the page paints its own solid colour.
+    void celineGlass().then((on) => document.documentElement.classList.add(on ? 'os-glass' : 'os-solid'));
     const disconnect = conversation.connect();
     const settings = listenAll<Prefs>('studio-preferences', (next) => (prefs = next));
     const show = async (title: string) => {
@@ -45,6 +48,15 @@
 </div>
 
 <style>
-  .solo { height: 100%; display: flex; padding: 6px; background: #0a0a0b; }
+  .solo { height: 100%; display: flex; padding: 0; }
+  .solo :global(.frost) { margin: 2px; border-radius: 8px; }
+  :global(html.os-solid) .solo, :global(html:not(.os-glass)) .solo { background: #0a0a0b; }
+  :global(html.os-glass), :global(html.os-glass body), :global(html.os-glass #app) { background: transparent; }
+  :global(html.os-glass aside.celine) { background: transparent; }
+  :global(html.os-glass aside.celine .frost) {
+    background: rgba(24,20,30,.34); backdrop-filter: none !important;
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.1), inset 0 1px 0 rgba(255,255,255,.14);
+  }
+  :global(html.os-glass aside.celine > :first-child:not(.conversation)) { opacity: .45; }
   .solo :global(.celine) { width: auto; flex: 1; }
 </style>

@@ -12,7 +12,7 @@
   import { mediaUrl } from './lib/api';
   type ExactSource = { path:string; offset:number; silent:boolean; mix:string|null; prepared:boolean };
   import PreviewSettings from './lib/PreviewSettings.svelte';
-  import Splash from './lib/Splash.svelte';
+  import Startup from './lib/Startup.svelte';
   import Library from './lib/Library.svelte';
   import PageTabs from './lib/PageTabs.svelte';
   import { arrangement, pages, place, restoreSide, storageKey, type Dock, type Page, type Panels } from './lib/workspace';
@@ -1141,7 +1141,7 @@
 <svelte:window onkeydown={key} />
 <svelte:document onfullscreenchange={browserFullscreenChanged} />
 
-{#if splash}<Splash ondone={() => (splash = false)} />{/if}
+{#if splash}<Startup ondone={() => (splash = false)} />{/if}
 <div class="app" class:focus={focusView || previewFull} class:previewFull>
   <header class="top glass" class:light={topbar === 'light'} data-tauri-drag-region>
     <FileMenu bind:this={fileMenu} onvideo={() => openVideos()} canSave={!!project} hasReport={!!legacyReport} onsrt={srt} onnew={fresh} onopen={() => open()} onopenpath={(p) => open(p)}

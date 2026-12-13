@@ -419,6 +419,37 @@ fn request_frame(app: State<'_, App>, at: f64, width: u32, height: u32, draft: O
     app.frames.request(at, width, height, draft.unwrap_or(false));
 }
 
+/// Gives Céline's own window the system acrylic backdrop, so the desktop
+/// behind it is genuinely blurred (a CSS blur cannot see outside the page).
+/// Returns false where Windows cannot do it; the page then stays opaque.
+#[tauri::command]
+fn celine_glass(window: tauri::WebviewWindow) -> bool {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct Margins { left: i32, right: i32, top: i32, bottom: i32 }
+        #[link(name = "dwmapi")]
+        extern "system" {
+            fn DwmSetWindowAttribute(hwnd: isize, attribute: u32, value: *const core::ffi::c_void, size: u32) -> i32;
+            fn DwmExtendFrameIntoClientArea(hwnd: isize, margins: *const Margins) -> i32;
+        }
+        if window.label() != "celine" { return false; }
+        let Ok(hwnd) = window.hwnd() else { return false };
+        let hwnd = hwnd.0 as isize;
+        let dark: i32 = 1;
+        let acrylic: i32 = 3; // DWMSBT_TRANSIENTWINDOW
+        let all = Margins { left: -1, right: -1, top: -1, bottom: -1 };
+        // SAFETY: plain DWM calls on this window's own live handle with correctly sized values.
+        unsafe {
+            DwmSetWindowAttribute(hwnd, 20, &dark as *const i32 as *const _, 4);
+            if DwmExtendFrameIntoClientArea(hwnd, &all) != 0 { return false; }
+            DwmSetWindowAttribute(hwnd, 38, &acrylic as *const i32 as *const _, 4) == 0
+        }
+    }
+    #[cfg(not(windows))]
+    { let _ = window; false }
+}
+
 /// Where an item lands while it is dragged (nothing changes until `edit`).
 #[tauri::command]
 fn drag(app: State<'_, App>, request: DragRequest) -> Result<DragResult, String> {
@@ -931,7 +962,7 @@ fn main() {
                 _ => responder.respond(missing()),
             }
         })
-        .invoke_handler(tauri::generate_handler![exact::prepare_exact, exact::discard_exact, exact::exact_source, references::lookup_reference, references::has_web_search, safety_report::report_host, safety_report::send_safety_report, tracks::apply_tracks, preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, cancel_celine, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, pick_videos, import_paths, recent_projects, autosaves, rename_autosave, remove_autosave, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, drag, edit, copy_clip, inspect, waveform, filmstrip, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted, set_preview_volume])
+        .invoke_handler(tauri::generate_handler![exact::prepare_exact, exact::discard_exact, exact::exact_source, references::lookup_reference, references::has_web_search, safety_report::report_host, safety_report::send_safety_report, tracks::apply_tracks, preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, cancel_celine, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, pick_videos, import_paths, recent_projects, autosaves, rename_autosave, remove_autosave, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, celine_glass, drag, edit, copy_clip, inspect, waveform, filmstrip, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted, set_preview_volume])
         .run(tauri::generate_context!())
         .expect("Aletheia could not start");
 }
