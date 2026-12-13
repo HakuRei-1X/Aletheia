@@ -214,12 +214,35 @@ pass. Run the implementation from that file in order.
 | Project and selection context | Done | Bounded snapshots prioritize the selected item across all seven kinds. Includes recent draft summaries, effects, levels, ducking, beats and format as space allows. See 0.9.51 and CELINE-GOAL.md. |
 | Stop an active Céline turn | Done | Both windows share one turn ID. Stop ends local inference, disconnects the HTTP client or cancels the turn’s private Whisper job. |
 | Drafts across unrelated edits | Done | Merges compatible sections at Preview and Keep. Rejects conflicts during or after inference. See 0.9.52. |
-| Draft-aware follow-ups | Partial | Retain structured choices and resolve revisions and targeted undo. |
+| Draft-aware follow-ups | Partial | Numbered variations and reversals work across windows. Per-step IDs and broader revisions remain. |
 | Every user-facing Studio command and feature | Partial | Audit and test execution of each action, including controls outside the planner and help table. |
 | Portable AI for low-spec Windows PCs | Partial | Package and test offline CPU operation, resource limits and model discovery on a clean PC. |
 | Editing quality against Sol and Sonnet | Missing | Compare equivalent editing tasks and actual results against identified references. |
 | Reference searches and public links with consent | Done | Live Wikipedia and public page checks, one approval per lookup, no automatic edits. Optional Brave integration tested with fixtures only. |
 | Report potentially harmful Céline behavior | Partial | Report review and copy work. Private receiver tested locally. No live inbox is configured for automatic delivery after approval. |
+
+### Aletheia 0.9.53 · 2026-12-13
+
+112/117 complete (95.7%). Follow-ups remain partial. Numbered drafts
+support caption resizing, alternative caption styles and video looks, and
+previewable reversals by draft ID or kept order. “Undo the second one”
+means the second kept edit in this project session. “Undo #2” identifies
+the displayed proposal. Plain Undo uses editor history. Recent proposals
+and kept entries are bounded to 16 each. Conflicts and lost checkpoints
+prevent stale reversals. Unsupported changes require clarification.
+
+333 default tests passed. Windows tests/studio-follow-up.mjs verified a
+caption revision and alternative in the pop-out, a second kept edit, a
+manual rename, a proposed reversal, Keep in the editor, and ordinary Undo.
+Verified local-model grading, clip targeting, lyric grouping, cancellation,
+installation, import with FFmpeg and uninstall. The unsigned installer
+still needs external FFmpeg and separate model runtimes.
+
+Four alternating runs per version, 24 forward seeks and 24 uncached jumps
+each. See tests/scrub-0.9.53.json. Forward and jump medians in milliseconds
+were 10.20 and 19.40 (.50), 10.80 and 18.20 (.51), 1.80 and 15.30 (.52),
+1.60 and 16.90 (.53). Both .52 and .53 had 20 forward cache hits. Jumps
+were 10.5% slower than .52. No playback changes or sustained FPS claim.
 
 ### Aletheia 0.9.52 · 2026-12-13
 

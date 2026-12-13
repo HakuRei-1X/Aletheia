@@ -157,10 +157,11 @@ scratch. Do not treat a successful speech test as proof of singing accuracy.
    inference, an FPS edit after Preview and conflicting clip splits. The
    16-entry queue is session-scoped. Unrelated changes in the same section
    can still require a new draft. Old timeline review targets expire.
-8. **Handle follow-ups.** Extend previous_drafts summaries with bounded,
-   structured proposals and stable IDs for edits, steps, status and targets.
-   Resolve “make it bigger”, “try another” and “undo the second one” in
-   both windows. Never undo an intervening manual change by mistake.
+8. **Handle follow-ups.** In 0.9.53 the three example requests passed on
+   Windows across both windows. See tests/studio-follow-up.mjs. The model
+   receives bounded proposal IDs, status, section names and target summaries.
+   Keep the history checkpoint guards. Add stable identifiers for individual
+   steps and extend variations beyond caption resizing and preset looks.
 9. **Cover every Studio command.** Build an inventory from menus, shortcuts,
    action search, all six pages, timeline and context menus, inspector
    properties, text, video and motion panels, preferences, file commands,
