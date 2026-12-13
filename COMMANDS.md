@@ -107,8 +107,47 @@ checks live in [studio-workspace-commands.mjs](tests/studio-workspace-commands.m
 Additional recovery dialog operations, including filtering, renaming and
 deleting autosaves, still need individual command coverage.
 
+## Selection properties (0.9.58)
+
+The built-in Inspector route reads the same property labels, types, units
+and limits as the manual editor. It accepts the selected item only. A read
+returns text and a write creates a private draft. The original selection
+and edited project section determine the target even if the user selects
+something else before Keep.
+
+| Request | Result |
+| --- | --- |
+| Inspect selection | List the selected item's Inspector fields and current values. |
+| Read inspector format | Show the clip dimensions and frame rate. File, Format and Length on timeline are read-only. |
+| Set inspector speed to 125% | Change the clip's speed to 1.25×. The shared edit engine also limits fades to the new length. |
+| Set inspector text to Back to Me! | Replace the selected unlocked lyric's text with the supplied capitalization and punctuation. |
+| Set inspector volume to 65% | Change the selected audio track to 0.65×. |
+| Set inspector opacity to 35% | Change the selected image opacity. |
+| Set inspector range speed to 0.5x | Change the selected timed speed range. |
+
+The field can be a visible label or the internal key. Numbers accept the
+property's unit. Seconds are converted to milliseconds for image fades.
+An invalid unit, out-of-range value, fractional video track or locked lyric
+is rejected. The command grammar requires an explicit Inspector request.
+The selected property's descriptor is the source of truth.
+
+| Selection | Editable fields |
+| --- | --- |
+| Clip (10) | Name, pin timeline position, timeline start, video track, speed, mute, fade in, fade out, source in, source out |
+| Lyric (4) | Text, start, end, reviewed |
+| Audio (8) | Name, timeline start, source in, length, volume, mute, fade in, fade out |
+| Image (10) | Name, start, end, fade, horizontal, vertical, size, rotation, opacity, blur |
+| Timed speed (3) | Start, end, range speed |
+
+Rust tests in `studio/src/celine/inspector.rs` check all 38 descriptors
+against private drafts and read-only behavior. The webview state tests in
+`studio/ui/tests/inspection.test.mjs` simulate failed reads, reused indices
+and out-of-order responses. [Windows tests](tests/studio-inspector-commands.mjs)
+cover the chat and manual Inspector together.
+
+
 ## Checks and scope
 
 - `studio/ui/tests/commandCoverage.test.mjs` compares action-search labels with routes. The Rust command tests cover aliases, negation, project dependencies, selection checks and track toggles.
 - `tests/studio-commands.mjs` checks dispatch through Windows chat and runs selected edits through Preview, Keep and Undo. Dispatch checks avoid activating file dialogs or changing user files.
-- Still to audit individually are controls outside action search, including recovery dialog controls, inspector properties, page-specific panels, shortcuts and context menus. A mapped label alone does not verify execution of every UI state.
+- Still to audit individually are controls outside action search, including recovery dialog controls, timed-speed panel operations, page-specific panels, shortcuts and context menus. A mapped label alone does not verify execution of every UI state.
