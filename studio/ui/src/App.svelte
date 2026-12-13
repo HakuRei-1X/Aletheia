@@ -1157,12 +1157,12 @@ import Welcome from './lib/Welcome.svelte';
       onautosave={restore} onsave={save} onimport={() => addMedia()} onlibrary={() => pick('Media')}
       onrecovery={() => projectDialog = 'autosaves'} onreport={() => projectDialog = 'report'} onrename={() => projectDialog = 'rename'}
       ondeliver={() => pick('Deliver')} onquit={() => windowAction('close')} />
-    <button class="ib" onclick={() => addMedia()}>Import…</button>
-    <button class="ib" onclick={() => save()} disabled={!project}>Save</button>
-    <button class="ib history" aria-label="Undo" title="Undo (Ctrl+Z)" onclick={() => change({ op: 'undo' })} disabled={!current?.can_undo}><EditorIcon name="undo" size={16} /></button>
-    <button class="ib history" aria-label="Redo" title="Redo (Ctrl+Y)" onclick={() => change({ op: 'redo' })} disabled={!current?.can_redo}><EditorIcon name="redo" size={16} /></button>
+    <button class="ib tint-import" onclick={() => addMedia()}>Import…</button>
+    <button class="ib tint-save" onclick={() => save()} disabled={!project}>Save</button>
+    <button class="ib history tint-undo" aria-label="Undo" title="Undo (Ctrl+Z)" onclick={() => change({ op: 'undo' })} disabled={!current?.can_undo}><EditorIcon name="undo" size={16} /></button>
+    <button class="ib history tint-redo" aria-label="Redo" title="Redo (Ctrl+Y)" onclick={() => change({ op: 'redo' })} disabled={!current?.can_redo}><EditorIcon name="redo" size={16} /></button>
     <span class="status" data-tauri-drag-region>{current?.status ?? ''}</span>
-    <div class="title" data-tauri-drag-region>{project?.name ?? productName}</div>
+    <div class="title" data-tauri-drag-region><span class="pill" data-tauri-drag-region><img src="/aletheia.svg" alt="" draggable="false" />{project?.name ?? productName}</span></div>
     <span class="badge" title={productName}>{productName} {version}</span>
     <button class="ib" title="Search actions (Ctrl+K)" onclick={() => (searching = true)}><EditorIcon name="search" />Search</button>
     <button class="ib" class:on={side === 'inspector'} aria-pressed={side === 'inspector'} title="Inspector (I)" onclick={() => showSide('inspector')}><EditorIcon name="inspector" />Inspector</button>
@@ -1170,8 +1170,8 @@ import Welcome from './lib/Welcome.svelte';
       <span aria-hidden="true"></span>Céline
     </button>
     <div class="win" role="group" aria-label="Window">
-      <button aria-label="Minimize" onclick={() => windowAction('minimize')}><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 5h8" /></svg></button>
-      <button aria-label="Maximize" onclick={() => windowAction('maximize')}><svg viewBox="0 0 10 10" aria-hidden="true"><rect x="1.5" y="1.5" width="7" height="7" /></svg></button>
+      <button class="min" aria-label="Minimize" onclick={() => windowAction('minimize')}><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 5h8" /></svg></button>
+      <button class="max" aria-label="Maximize" onclick={() => windowAction('maximize')}><svg viewBox="0 0 10 10" aria-hidden="true"><rect x="1.5" y="1.5" width="7" height="7" /></svg></button>
       <button class="close" aria-label="Close" onclick={() => windowAction('close')}><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" /></svg></button>
     </div>
   </header>
@@ -1358,7 +1358,21 @@ import Welcome from './lib/Welcome.svelte';
   .top.light .win button:hover { background: rgba(0, 0, 0, .07); color: #000; }
   .top.light .win .close:hover { background: #c42b3c; color: #fff; }
   .top { background: #2a2a2f; height: 41px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 10px; overflow: visible; }
-  .title { flex: 1; text-align: center; font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .title { flex: 1; min-width: 0; }
+  .top { position: relative; }
+  /* A quiet pill, centred on the window rather than on the free space between buttons. */
+  .pill { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); max-width: min(30vw, 340px); display: inline-flex; align-items: center; gap: 7px;
+    padding: 3px 13px 3px 7px; border-radius: 999px; background: rgba(255,255,255,.055); box-shadow: inset 0 0 0 1px rgba(255,255,255,.07);
+    font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: auto; }
+  .pill img { width: 17px; height: 17px; flex: none; pointer-events: none; }
+  .tint-import { color: #9ccbe6; } .tint-save { color: #f0aabf; } .tint-undo { color: #cfc79a; } .tint-redo { color: #a9d3b4; }
+  .tint-import:hover:not(:disabled), .tint-save:hover:not(:disabled), .tint-undo:hover:not(:disabled), .tint-redo:hover:not(:disabled) { color: #fff; }
+  .tint-import:disabled, .tint-save:disabled, .tint-undo:disabled, .tint-redo:disabled { color: #6f6c74; }
+  .top.light .tint-import { color: #2a6a8e; } .top.light .tint-save { color: #b23a62; } .top.light .tint-undo { color: #7d6f2c; } .top.light .tint-redo { color: #3f7a55; }
+  .top.light .pill { background: rgba(0,0,0,.05); box-shadow: inset 0 0 0 1px rgba(0,0,0,.08); }
+  .win .min { color: #e2bd7a; } .win .max { color: #8fd0a6; } .win .close { color: #e8808c; }
+  .win .min:hover { background: rgba(226,189,122,.18); color: #f3d092; }
+  .win .max:hover { background: rgba(143,208,166,.18); color: #a9e3bd; }
   .status { margin-left: 6px; color: var(--muted); font-size: 11px; }
   .sep { width: 1px; height: 18px; margin: 0 4px; background: #2c2c31; }
   .badge { margin-right: 6px; padding: 2px 6px; color: var(--muted); font-size: 11px; }

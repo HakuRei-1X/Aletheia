@@ -18,7 +18,7 @@
 
 <style>
   .welcome {
-    position: fixed; top: 14px; left: 14px; z-index: 900; display: flex; align-items: center; gap: 10px; padding: 10px 16px 10px 12px;
+    position: fixed; top: 54px; left: 14px; z-index: 900; display: flex; align-items: center; gap: 10px; padding: 10px 16px 10px 12px;
     border-radius: 12px; background: rgba(28,22,34,.6); backdrop-filter: blur(18px) saturate(1.5);
     box-shadow: inset 0 0 0 1px rgba(255,255,255,.18), inset 0 1px 0 rgba(255,255,255,.24), 0 12px 32px rgba(0,0,0,.4);
     color: var(--text); pointer-events: none; opacity: 0; transform: translateX(-18px) scale(.96);
