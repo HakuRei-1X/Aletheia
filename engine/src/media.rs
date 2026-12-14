@@ -74,6 +74,46 @@ pub fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd
 }
 
+/// Run a cancellable worker with bounded error reporting. Dropping the
+/// sender also stops the worker, including on Undo or project replacement.
+pub(crate) fn run_cancellable(
+    cmd: &mut Command, tool: &str, cancel: &std::sync::mpsc::Receiver<()>,
+    cancelled: &str, on_start: impl FnOnce(&std::process::Child),
+) -> Result<(), String> {
+    use std::{io::{Read, Seek, SeekFrom}, process::Stdio, sync::mpsc, time::Duration};
+    if !matches!(cancel.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+        return Err(cancelled.to_owned());
+    }
+    // A file keeps the error output readable without blocking a child on a full pipe.
+    let mut stderr = tempfile::tempfile().map_err(|e| e.to_string())?;
+    let log = stderr.try_clone().map_err(|e| e.to_string())?;
+    let mut child = cmd.stdout(Stdio::null()).stderr(log).spawn()
+        .map_err(|e| format!("Could not start {tool}: {e}"))?;
+    on_start(&child);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {},
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Could not wait for {tool}: {error}"));
+            }
+        }
+        if !matches!(cancel.recv_timeout(Duration::from_millis(25)), Err(mpsc::RecvTimeoutError::Timeout)) {
+            let _ = child.kill();
+            child.wait().map_err(|e| format!("Could not stop {tool}: {e}"))?;
+            return Err(cancelled.to_owned());
+        }
+    };
+    if status.success() { return Ok(()); }
+    let start = stderr.metadata().map_or(0, |meta| meta.len().saturating_sub(4096));
+    let mut tail = Vec::new();
+    let _ = stderr.seek(SeekFrom::Start(start)).and_then(|_| stderr.read_to_end(&mut tail));
+    let text = String::from_utf8_lossy(&tail);
+    Err(format!("{tool} failed ({status}): {}", text.lines().rev().take(3).collect::<Vec<_>>().join(" ")))
+}
+
 pub fn parse_video_metadata(header: &str) -> Result<(u32,u32,f64,f64,bool), String> {
     let video_line = header.lines().find(|s| s.contains("Video:"))
         .ok_or_else(||"This file has no readable video stream".to_string())?;

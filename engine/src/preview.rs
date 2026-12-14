@@ -5,13 +5,14 @@ use crate::{media, model::{Clip, Project}, render};
 use std::{
     borrow::Cow,
     collections::HashMap,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{Command, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
 };
 
+const FRAME_TIMEOUT: Duration = Duration::from_secs(12);
 /// JPEG quality on FFmpeg's 2 (best) to 31 scale.
 const QUALITY: &str = "2";
 
@@ -117,12 +118,14 @@ fn render_still(project: &Project, width: u32, height: u32, at: f64, cancel:impl
     // Start each clip's decode about a second before the frame, keeping its
     // timestamps. Otherwise seek the input near the frame when the source starts
     // at zero and the cut allows it (the same rule as the egui viewer).
-    let seeks = match skip { Skip::Never => Vec::new(), Skip::Exact => clip_seeks(project, at, project.fps),
-        Skip::Draft => clip_seeks_for(project, at, project.fps, false) };
+    let seeks = match skip {
+        Skip::Never => Vec::new(),
+        _ => clip_seeks_for(project, at, project.fps, skip == Skip::Exact, &cancel),
+    };
     let input_seek = if seeks.iter().any(Option::is_some) { None } else {
         render::paused_preview_input_seek(project, at).filter(|_| {
             let clip = &project.clips[0];
-            source_duration(&clip.path).is_some_and(|duration| (duration - clip.source_end).abs() < 0.001)
+            source_duration(&clip.path, &cancel).is_some_and(|duration| (duration - clip.source_end).abs() < 0.001)
         })
     };
     let job = render::prepare_preview_seeking(project, width, height, at, input_seek, &seeks)?;
@@ -153,7 +156,13 @@ fn render_still(project: &Project, width: u32, height: u32, at: f64, cancel:impl
     let status = std::thread::scope(|scope| -> Result<_,String> {
         scope.spawn(|| { let _=stdout.read_to_end(&mut jpeg); });
         scope.spawn(|| { let _=stderr.read_to_string(&mut log); });
+        let started = Instant::now();
         loop {
+            if started.elapsed() >= FRAME_TIMEOUT {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Preview stopped after 12 seconds without a frame.".into());
+            }
             if cancel() {
                 let _=child.kill();
                 let _=child.wait();
@@ -180,23 +189,60 @@ type SourceKey = (PathBuf, SystemTime, u64);
 /// first frame cannot be read keeps its normal input.
 /// `rate` is the frame rate of the preview graph (the project rate for stills).
 pub fn clip_seeks(project: &Project, at: f64, rate: f64) -> Vec<Option<render::ClipSeek>> {
-    clip_seeks_for(project, at, rate, true)
+    clip_seeks_for(project, at, rate, true, &|| false)
 }
 
-fn clip_seeks_for(project: &Project, at: f64, rate: f64, exact: bool) -> Vec<Option<render::ClipSeek>> {
+fn clip_seeks_for(project: &Project, at: f64, rate: f64, exact: bool, cancelled: &dyn Fn() -> bool) -> Vec<Option<render::ClipSeek>> {
     render::clip_seek_points_for(project, at, exact).into_iter().zip(&project.clips).map(|(point, clip)| match point? {
         render::SeekPoint::From(seconds) =>
-            Some(render::ClipSeek::From { seconds, origin_pts: clip_origin(&clip.path, clip.source_start)? }),
+            Some(render::ClipSeek::From { seconds, origin_pts: clip_origin(&clip.path, clip.source_start, cancelled)? }),
         // Never count frames while someone waits: use a count the warm-up
         // already made, else decode that clip from its start as before.
-        render::SeekPoint::StandIn => Some(render::ClipSeek::StandIn { frames: clip_frames(clip, rate, false)? }),
+        render::SeekPoint::StandIn => Some(render::ClipSeek::StandIn { frames: clip_frames(clip, rate, false, cancelled)? }),
     }).collect()
+}
+
+/// Metadata probes and frame counts can also be mid-decode when an edit
+/// changes. A file avoids pipe backpressure while the worker checks for Undo.
+fn probe_output(cmd: &mut Command, progress: bool, cancelled: &dyn Fn() -> bool) -> Option<String> {
+    if cancelled() { return None; }
+    let mut log = tempfile::tempfile().ok()?;
+    let writer = log.try_clone().ok()?;
+    if progress {
+        cmd.stdout(writer).stderr(Stdio::null());
+    } else {
+        cmd.stdout(Stdio::null()).stderr(writer);
+    }
+    let mut child = cmd.spawn().ok()?;
+    #[cfg(windows)]
+    let _ = contain_preview(&child);
+    let started = Instant::now();
+    let timeout = if progress { Duration::from_secs(120) } else { FRAME_TIMEOUT };
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if !cancelled() && started.elapsed() < timeout => {
+                std::thread::sleep(Duration::from_millis(if progress { 25 } else { 4 }));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let start = log.metadata().ok()?.len().saturating_sub(64 * 1024);
+    log.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    log.read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// How many frames a clip's chain gives the graph's `concat` at `rate`: the
 /// same trim, timestamps and FPS conversion as the render graph, counted
 /// after a full decode. Probed once per file version, cut and rate.
-fn clip_frames(clip: &crate::model::Clip, rate: f64, count: bool) -> Option<u64> {
+fn clip_frames(clip: &crate::model::Clip, rate: f64, count: bool, cancelled: &dyn Fn() -> bool) -> Option<u64> {
     type Key = (PathBuf, SystemTime, u64, String);
     static CACHE: Mutex<Option<HashMap<Key, Option<u64>>>> = Mutex::new(None);
     let metadata = std::fs::metadata(&clip.path).ok()?;
@@ -206,7 +252,7 @@ fn clip_frames(clip: &crate::model::Clip, rate: f64, count: bool) -> Option<u64>
     if let Some(known) = CACHE.lock().unwrap().get_or_insert_with(HashMap::new).get(&key) {
         return *known;
     }
-    if !count { return None; }
+    if !count || cancelled() { return None; }
     // Counting needs a full decode (a 2-minute 144 fps HEVC clip: about 25 s
     // of CPU). Prefer the GPU decoder, which keeps the same timestamps, and
     // stay at idle priority either way.
@@ -217,12 +263,12 @@ fn clip_frames(clip: &crate::model::Clip, rate: f64, count: bool) -> Option<u64>
         if hardware { cmd.args(["-hwaccel", "d3d11va", "-hwaccel_output_format", "d3d11"]); }
         cmd.arg("-i").arg(&clip.path).args(["-map", "0:v:0", "-an", "-vf"]).arg(&chain);
         if media::graph_file_option() == "-/filter_complex" { cmd.args(["-fps_mode", "passthrough"]); } else { cmd.args(["-vsync", "0"]); }
-        let output = cmd.args(["-f", "null", "-progress", "pipe:1", "-"]).stderr(Stdio::null()).output().ok()?;
-        output.status.success().then(|| String::from_utf8_lossy(&output.stdout).lines()
-            .filter_map(|line| line.strip_prefix("frame=")?.trim().parse::<u64>().ok()).last()).flatten()
+        cmd.args(["-f", "null", "-progress", "pipe:1", "-"]);
+        probe_output(&mut cmd, true, cancelled)?.lines()
+            .filter_map(|line| line.strip_prefix("frame=")?.trim().parse::<u64>().ok()).last()
     };
     let frames = (if cfg!(windows) { count_with(true) } else { None }).or_else(|| count_with(false));
-    CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, frames);
+    if frames.is_some() { CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, frames); }
     frames
 }
 
@@ -239,17 +285,17 @@ pub fn warm_up_until(project: &Project, cancelled: impl Fn() -> bool) {
     if cancelled() { return; }
     let _ = media::graph_file_option();
     if !project.show_video { return; }
-    if let [clip] = project.clips.as_slice() { let _ = source_duration(&clip.path); }
+    if let [clip] = project.clips.as_slice() { let _ = source_duration(&clip.path, &cancelled); }
     for clip in &project.clips {
         if cancelled() { return; }
-        if clip.source_start > 0.0 || clip.duration() > 2.0 { let _ = clip_origin(&clip.path, clip.source_start); }
+        if clip.source_start > 0.0 || clip.duration() > 2.0 { let _ = clip_origin(&clip.path, clip.source_start, &cancelled); }
     }
     // Every clip but the last can be replaced by its frame count in a concatenated timeline.
     if project.clips.len() > 1 && !project.motion_blur
         && !project.clips.iter().any(|c| c.timeline_start.is_some() || c.chroma_key.is_some()) {
         for clip in &project.clips[..project.clips.len() - 1] {
             if cancelled() { return; }
-            let _ = clip_frames(clip, project.fps, true);
+            let _ = clip_frames(clip, project.fps, true, &cancelled);
         }
     }
 }
@@ -257,7 +303,7 @@ pub fn warm_up_until(project: &Project, cancelled: impl Fn() -> bool) {
 /// The timestamp (in the stream's time base) of the first frame that
 /// `trim=start=<source_start>` keeps, read the same way the render graph
 /// reads it. Probed once per file version and start.
-fn clip_origin(path: &Path, source_start: f64) -> Option<i64> {
+fn clip_origin(path: &Path, source_start: f64, cancelled: &dyn Fn() -> bool) -> Option<i64> {
     type Key = (PathBuf, SystemTime, u64, String);
     static CACHE: Mutex<Option<HashMap<Key, Option<i64>>>> = Mutex::new(None);
     let metadata = std::fs::metadata(path).ok()?;
@@ -273,11 +319,10 @@ fn clip_origin(path: &Path, source_start: f64) -> Option<i64> {
         let seek = format!("{seek:.6}");
         cmd.arg("-ss").arg(&seek).arg("-noaccurate_seek").arg("-itsoffset").arg(&seek);
     }
-    let output = cmd.arg("-i").arg(path)
+    cmd.arg("-i").arg(path)
         .args(["-map", "0:v:0", "-an", "-vf"]).arg(format!("trim=start={start},showinfo@clip_origin=checksum=0"))
-        .args(["-frames:v", "1", "-f", "null", "-"])
-        .stdout(Stdio::null()).output().ok()?;
-    let origin = output.status.success().then(|| first_shown_pts(&String::from_utf8_lossy(&output.stderr), "showinfo@clip_origin")).flatten();
+        .args(["-frames:v", "1", "-f", "null", "-"]);
+    let origin = first_shown_pts(&probe_output(&mut cmd, false, cancelled)?, "showinfo@clip_origin");
     CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, origin);
     origin
 }
@@ -288,31 +333,26 @@ fn first_shown_pts(log: &str, name: &str) -> Option<i64> {
 }
 
 /// The duration of a source whose video starts at time zero, probed once per file version.
-fn source_duration(path: &Path) -> Option<f64> {
+fn source_duration(path: &Path, cancelled: &dyn Fn() -> bool) -> Option<f64> {
     static CACHE: Mutex<Option<HashMap<SourceKey, Option<f64>>>> = Mutex::new(None);
     let metadata = std::fs::metadata(path).ok()?;
     let key = (path.to_owned(), metadata.modified().ok()?, metadata.len());
     if let Some(known) = CACHE.lock().unwrap().get_or_insert_with(HashMap::new).get(&key) {
         return *known;
     }
-    let output = media::background_ffmpeg()
-        .args(["-hide_banner", "-nostdin", "-loglevel", "info", "-copyts", "-threads", "2", "-i"])
+    let mut cmd = media::background_ffmpeg();
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "info", "-copyts", "-threads", "2", "-i"])
         .arg(path)
-        .args(["-map", "0:v:0", "-an", "-vf", "showinfo@preview_origin=checksum=0", "-frames:v", "1", "-f", "null", "-"])
-        .stdout(Stdio::null())
-        .output()
-        .ok()?;
-    let duration = output.status.success()
-        .then(|| media::zero_origin_video_duration(&String::from_utf8_lossy(&output.stderr)))
-        .flatten();
+        .args(["-map", "0:v:0", "-an", "-vf", "showinfo@preview_origin=checksum=0", "-frames:v", "1", "-f", "null", "-"]);
+    let duration = media::zero_origin_video_duration(&probe_output(&mut cmd, false, cancelled)?);
     CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, duration);
     duration
 }
 
-/// All simultaneous picture workers share one Windows commit budget.
+/// Simultaneous preview decoders and audio mixes share a Windows commit budget.
 /// Closing the editor also closes the job, including on forced exit.
 #[cfg(windows)]
-fn contain_preview(child: &std::process::Child) -> Option<()> {
+pub(crate) fn contain_preview(child: &std::process::Child) -> Option<()> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows::{core::PCWSTR, Win32::{Foundation::HANDLE, System::JobObjects::*}};
     static JOB: std::sync::OnceLock<Option<OwnedHandle>> = std::sync::OnceLock::new();
@@ -357,6 +397,10 @@ pub struct Stream {
 
 impl Stream {
     pub fn start(project: &Project, width: u32, height: u32, at: f64, rate: f64) -> Result<Self, String> {
+        Self::start_until(project, width, height, at, rate, || false)
+    }
+
+    pub fn start_until(project: &Project, width: u32, height: u32, at: f64, rate: f64, cancelled: impl Fn() -> bool) -> Result<Self, String> {
         if project.duration() <= 0.0 {
             return Err("The project has no timeline yet.".into());
         }
@@ -364,7 +408,8 @@ impl Stream {
         let graph_rate = if project.slows.is_empty() { project.fps.min(rate) } else { project.fps };
         let picture = picture_at(project, at, graph_rate);
         let project = picture.as_ref();
-        let seeks = clip_seeks(project, at, graph_rate);
+        let seeks = clip_seeks_for(project, at, graph_rate, true, &cancelled);
+        if cancelled() { return Err("Preview superseded".into()); }
         let job = render::prepare_live_preview_seeking(project, width, height, at, rate, &seeks)?;
         let mut cmd = media::background_ffmpeg();
         cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-filter_complex_threads"]).arg(media::filter_threads());
@@ -379,6 +424,7 @@ impl Stream {
         cmd.args(["-pix_fmt", "yuvj420p", "-c:v", "mjpeg", "-q:v", "2", "-f", "image2pipe", "-"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        if cancelled() { return Err("Preview superseded".into()); }
         let mut child = cmd.spawn().map_err(|e| format!("Could not start FFmpeg: {e}"))?;
         let reader = BufReader::with_capacity(1 << 20, child.stdout.take().unwrap());
         #[cfg(windows)]
@@ -394,7 +440,7 @@ impl Stream {
             std::thread::sleep(Duration::from_millis(40));
             let Some(handle) = weak.upgrade() else { break; };
             let mut state = handle.lock().unwrap();
-            state.timed_out = state.reading.is_some_and(|at| at.elapsed() >= Duration::from_secs(12));
+            state.timed_out = state.reading.is_some_and(|at| at.elapsed() >= FRAME_TIMEOUT);
             if state.timed_out || state.interrupted() {
                 let _ = state.child.kill();
                 break;
@@ -411,15 +457,26 @@ impl Stream {
     pub fn next_jpeg(&mut self) -> Result<Option<Vec<u8>>, String> {
         self.decoder.lock().unwrap().reading = Some(Instant::now());
         let picture = next_jpeg(&mut self.reader);
-        let mut state = self.decoder.lock().unwrap();
-        state.reading = None;
-        if state.timed_out {
-            return Err("Preview stopped after 12 seconds without a frame. Try a smaller preview.".into());
+        loop {
+            let mut state = self.decoder.lock().unwrap();
+            if state.timed_out {
+                return Err("Preview stopped after 12 seconds without a frame. Try a smaller preview.".into());
+            }
+            if matches!(picture, Ok(None)) {
+                match state.child.try_wait() {
+                    Ok(None) => {
+                        // Keep the watchdog free to stop a child that closed stdout but is stuck exiting.
+                        drop(state);
+                        std::thread::sleep(Duration::from_millis(4));
+                        continue;
+                    }
+                    Ok(Some(exit)) if exit.success() => {}
+                    _ => return Err("The preview decoder stopped. Try a smaller preview.".into()),
+                }
+            }
+            state.reading = None;
+            return picture;
         }
-        if matches!(picture, Ok(None)) && !state.child.wait().is_ok_and(|exit| exit.success()) {
-            return Err("The preview decoder stopped. Try a smaller preview.".into());
-        }
-        picture
     }
 }
 
@@ -476,6 +533,45 @@ fn jpeg_boundaries_survive_all_buffer_splits() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires FFmpeg"]
+    fn windows_attaches_preview_to_a_limited_job() {
+        let mut cmd = media::background_ffmpeg();
+        let mut child = cmd.args(["-v","error","-re","-f","lavfi","-i","color=s=64x64:d=2","-f","null","-"])
+            .spawn().unwrap();
+        let attached = contain_preview(&child);
+        let _ = child.kill();
+        child.wait().unwrap();
+        assert!(attached.is_some());
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg"]
+    fn undo_interrupts_a_running_frame_count() {
+        let mut cmd = media::background_ffmpeg();
+        cmd.args(["-v", "error", "-re", "-f", "lavfi", "-i", "color=s=64x64:r=10:d=10",
+            "-f", "null", "-progress", "pipe:1", "-"]);
+        let start = Instant::now();
+        assert!(probe_output(&mut cmd, true, &|| start.elapsed() >= Duration::from_millis(150)).is_none());
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg"]
+    fn watchdog_stops_a_stalled_picture_reader() {
+        let p = Project { song: Some("unused.wav".into()), song_duration: Some(60.0), ..Project::default() };
+        let stream = Stream::start(&p, 640, 360, 0.0, 30.0).unwrap();
+        let start = Instant::now();
+        stream.decoder.lock().unwrap().reading = Some(start - FRAME_TIMEOUT);
+        while !stream.decoder.lock().unwrap().timed_out {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut decoder = stream.decoder.lock().unwrap();
+        assert!(!decoder.child.wait().unwrap().success());
+    }
 
     #[test]
     fn caption_tail_retires_only_ended_sources() {

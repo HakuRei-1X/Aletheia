@@ -42,7 +42,12 @@ fn render_wave(project: &Project, dest: &PathBuf, cancel: &Receiver<()>) -> Resu
         .args(["-map", "[aout]", "-vn", "-ac", "2", "-ar", "48000",
                "-c:a", "pcm_s16le", "-f", "wav"])
         .arg(dest);
-    crate::transcribe::checked(&mut cmd, "FFmpeg audio", cancel)?;
+    crate::media::run_cancellable(&mut cmd, "FFmpeg audio", cancel, "Preview cancelled.", |child| {
+        #[cfg(windows)]
+        let _ = crate::preview::contain_preview(child);
+        #[cfg(not(windows))]
+        let _ = child;
+    })?;
     if !dest.is_file() { return Err("FFmpeg did not produce a preview mix.".into()); }
     Ok(())
 }

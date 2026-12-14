@@ -152,6 +152,7 @@ pub fn exact_source(app: State<'_, App>, session_id: u64, revision: u64) -> Opti
         .as_ref()
         .filter(|c| c.key == key(s) && c.path.is_file())
     {
+        app.player.retire_preroll();
         app.frames.begin_movie();
         return Some(Source {
             path: c.path.clone(),

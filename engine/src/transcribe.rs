@@ -4,8 +4,8 @@ use crate::{media, model::{AudioTrack, Lyric, Project}, render};
 use crate::speech::WHISPER_MODELS;
 use serde::Deserialize;
 use std::{
-    io::{Read, Seek, SeekFrom}, path::{Path, PathBuf}, process::{Command, Stdio},
-    sync::mpsc::{self, Receiver}, time::Duration,
+    io::{Read, Seek, SeekFrom}, path::{Path, PathBuf}, process::Command,
+    sync::mpsc::Receiver,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -187,37 +187,7 @@ pub fn external_source(path: PathBuf, project: &Project, selected: Option<usize>
 }
 
 pub fn checked(cmd: &mut Command, tool: &str, cancel: &Receiver<()>) -> Result<(), String> {
-    let cancelled = || "Transcription cancelled.".to_owned();
-    if !matches!(cancel.try_recv(), Err(mpsc::TryRecvError::Empty)) {
-        return Err(cancelled());
-    }
-    // A file keeps the error output readable without blocking a child on a full pipe.
-    let mut stderr = tempfile::tempfile().map_err(|e| e.to_string())?;
-    let log = stderr.try_clone().map_err(|e| e.to_string())?;
-    let mut child = cmd.stdout(Stdio::null()).stderr(log).spawn()
-        .map_err(|e| format!("Could not start {tool}: {e}"))?;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {},
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("Could not wait for {tool}: {error}"));
-            }
-        }
-        if !matches!(cancel.recv_timeout(Duration::from_millis(25)), Err(mpsc::RecvTimeoutError::Timeout)) {
-            let _ = child.kill();
-            child.wait().map_err(|e| format!("Could not stop {tool}: {e}"))?;
-            return Err(cancelled());
-        }
-    };
-    if status.success() { return Ok(()); }
-    let start = stderr.metadata().map_or(0, |meta| meta.len().saturating_sub(4096));
-    let mut tail = Vec::new();
-    let _ = stderr.seek(SeekFrom::Start(start)).and_then(|_| stderr.read_to_end(&mut tail));
-    let text = String::from_utf8_lossy(&tail);
-    Err(format!("{tool} failed ({status}): {}", text.lines().rev().take(3).collect::<Vec<_>>().join(" ")))
+    media::run_cancellable(cmd, tool, cancel, "Transcription cancelled.", |_| {})
 }
 
 pub fn dtw_preset(model: &Path) -> Option<&'static str> {

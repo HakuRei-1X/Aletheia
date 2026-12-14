@@ -443,6 +443,7 @@ fn startup_project(app: State<'_, App>) -> Result<Option<Update>, String> {
 /// hears a `frame` event when it is ready.
 #[tauri::command]
 fn request_frame(app: State<'_, App>, at: f64, width: u32, height: u32, draft: Option<bool>) {
+    app.player.retire_preroll();
     app.frames.request(at, width, height, draft.unwrap_or(false));
 }
 

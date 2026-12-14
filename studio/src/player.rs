@@ -182,8 +182,7 @@ impl Player {
 
     /// Call after every project change so the sound is ready by the time Play is pressed.
     pub fn set_project(&self, project: &Project) {
-        self.preroll_wanted.fetch_add(1, Ordering::SeqCst);
-        self.preroll.lock().unwrap().take();
+        self.retire_preroll();
         let mut compact = project.clone();
         sl_envy_engine::render::coalesce_cuts(&mut compact);
         let project = &compact;
@@ -193,6 +192,16 @@ impl Player {
             let _ = self.audio.0.send(AudioCmd::Refresh(compact));
         } else {
             let _ = self.audio.0.send(AudioCmd::Refresh(Project::default()));
+        }
+    }
+
+    pub fn retire_preroll(&self) {
+        self.preroll_wanted.fetch_add(1, Ordering::SeqCst);
+        let old = self.preroll.lock().unwrap().take();
+        // Child shutdown may involve pending disk I/O. Don't hold a lock
+        // or wait on the window thread while Windows cleans it up.
+        if let Some(old) = old {
+            let _ = thread::Builder::new().name("close-preroll".into()).spawn(move || drop(old));
         }
     }
 
@@ -223,19 +232,23 @@ impl Player {
             let current = || latest.load(Ordering::SeqCst) == wanted && run.lock().unwrap().is_none();
             if !current() { return; }
             let at = start_at(&project, at);
-            if at >= black_from(&project) { return; }
+            if at >= black_from(&project) || crate::exact::direct(&project).is_some() { return; }
             let size = fit_preview(width, height);
             let rate = project.fps.clamp(1.0, MAX_FPS);
             if slot.lock().unwrap().as_ref().is_some_and(|ready| ready.matches(&project, at, size, rate)) { return; }
             // Close an outdated one first: one waiting FFmpeg at a time.
             slot.lock().unwrap().take();
-            let Ok(mut stream) = preview::Stream::start(&project, size.0, size.1, at, rate) else { return };
+            let Ok(mut stream) = preview::Stream::start_until(&project, size.0, size.1, at, rate, || !current()) else { return };
             let pending = Arc::clone(&latest);
             stream.cancel_when(move || pending.load(Ordering::SeqCst) != wanted);
             let Ok(Some(first)) = stream.next_jpeg() else { return };
             // A ready stream is now owned by the slot or the player.
             stream.cancel_when(|| false);
-            if current() { *slot.lock().unwrap() = Some(PreRoll { project, at, size, rate, stream, first }); }
+            if !current() { return; }
+            let mut ready = slot.lock().unwrap();
+            if latest.load(Ordering::SeqCst) == wanted {
+                *ready = Some(PreRoll { project, at, size, rate, stream, first });
+            }
         });
     }
 
@@ -310,7 +323,7 @@ fn stream(project: &Project, frames: &Frames, audio: &Audio, at: f64, width: u32
                     (ready.stream, ready.first)
                 }
                 None => {
-                    let mut stream = preview::Stream::start(project, width, height, at, rate)?;
+                    let mut stream = preview::Stream::start_until(project, width, height, at, rate, || stop.load(Ordering::SeqCst))?;
                     let stopped = Arc::clone(stop);
                     stream.cancel_when(move || stopped.load(Ordering::SeqCst));
                     let first = stream.next_jpeg()?.ok_or("Could not render the first preview frame.")?;
