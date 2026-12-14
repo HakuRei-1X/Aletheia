@@ -170,7 +170,8 @@ pub(crate) fn black_from(project: &Project) -> f64 {
     if project.show_lyrics {
         for line in &project.lyrics { end = end.max(line.end); }
     }
-    end
+    // At the end of a video, a paused seek should still show its last picture.
+    if end > 0.0 && end >= project.duration() { f64::INFINITY } else { end }
 }
 
 impl Player {
@@ -391,6 +392,9 @@ mod tests {
             "fps":60, "width":1920, "height":1080, "has_audio":false
         })).unwrap());
         assert_eq!(black_from(&p), 11.05);
+        p.song_duration = Some(10.0);
+        assert!(black_from(&p).is_infinite());
+        p.song_duration = Some(180.0);
         p.lyrics.push(serde_json::from_value(serde_json::json!({
             "text":"later", "start":28, "end":30
         })).unwrap());

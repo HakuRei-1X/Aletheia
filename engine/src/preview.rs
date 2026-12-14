@@ -3,6 +3,7 @@
 //! preview graph as the egui viewer, so captions and effects match export.
 use crate::{media, model::{Clip, Project}, render};
 use std::{
+    borrow::Cow,
     collections::HashMap,
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
@@ -38,6 +39,25 @@ pub fn native_draft_source(project: &Project, at: f64) -> Option<(&Clip, f64)> {
     let clip = &project.clips[index];
     (clip.chroma_key.is_none() && clip.fade_in <= 0.01 && clip.fade_out <= 0.01
         && clip.width > 0 && clip.height > 0 && source_time.is_finite()).then_some((clip, source_time))
+}
+
+/// Once every picture is in the past, retain the timeline (including beats
+/// and subtitles) but don't reopen or seek through the old video inputs.
+fn picture_at(project: &Project, at: f64, rate: f64) -> Cow<'_, Project> {
+    if !project.show_video || project.clips.is_empty() || !project.slows.is_empty()
+        || project.motion_blur || (project.show_adjustments && !project.adjustments.is_empty())
+        || !project.video_effects.filters(project.export_width, project.export_height).is_empty()
+        || project.clips.iter().any(|c| c.chroma_key.is_some())
+    {
+        return Cow::Borrowed(project);
+    }
+    // A concatenated clip's actual end may differ by a frame. Keep a
+    // conservative margin including accumulated rounding at previous cuts.
+    let margin = (project.clips.len() + 2) as f64 / rate.max(1.0);
+    if at < project.video_duration() + margin { return Cow::Borrowed(project); }
+    let mut tail = project.clone();
+    tail.show_video = false;
+    Cow::Owned(tail)
 }
 
 /// Renders the picture at `at` seconds as a JPEG of about `width`×`height`.
@@ -92,6 +112,8 @@ fn render_still(project: &Project, width: u32, height: u32, at: f64, cancel:impl
     }
     let (width, height) = (even(width), even(height));
     let at = at.clamp(0.0, (project.duration() - 0.001).max(0.0));
+    let picture = if skip == Skip::Never { Cow::Borrowed(project) } else { picture_at(project, at, project.fps) };
+    let project = picture.as_ref();
     // Start each clip's decode about a second before the frame, keeping its
     // timestamps. Otherwise seek the input near the frame when the source starts
     // at zero and the cut allows it (the same rule as the egui viewer).
@@ -340,6 +362,8 @@ impl Stream {
         }
         let (width, height) = (even(width), even(height));
         let graph_rate = if project.slows.is_empty() { project.fps.min(rate) } else { project.fps };
+        let picture = picture_at(project, at, graph_rate);
+        let project = picture.as_ref();
         let seeks = clip_seeks(project, at, graph_rate);
         let job = render::prepare_live_preview_seeking(project, width, height, at, rate, &seeks)?;
         let mut cmd = media::background_ffmpeg();
@@ -452,6 +476,61 @@ fn jpeg_boundaries_survive_all_buffer_splits() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caption_tail_retires_only_ended_sources() {
+        let mut p: Project = serde_json::from_value(serde_json::json!({
+            "fps":30, "clips":[{"path":"old.mp4","name":"old","source_start":0,"source_end":4,
+                "width":320,"height":180,"has_audio":true,"fps":30}],
+            "lyrics":[{"start":21,"end":25,"text":"check"}], "end_at_audio":false
+        })).unwrap();
+        assert!(picture_at(&p, 3.5, 30.0).show_video);
+        let tail = picture_at(&p, 20.0, 30.0);
+        assert!(!tail.show_video);
+        assert_eq!(tail.duration(), p.duration());
+        assert_eq!(tail.lyrics[0].start, 21.0);
+        p.clips[0].timeline_start = Some(22.0);
+        assert!(picture_at(&p, 20.0, 30.0).show_video);
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg with libass"]
+    fn caption_tail_keeps_the_same_pixels_and_clock() {
+        let mut p: Project = serde_json::from_value(serde_json::json!({
+            "fps":24, "export_width":320, "export_height":180, "end_at_audio":false,
+            "lyrics":[{"start":12,"end":14,"text":"check"},{"start":17,"end":19,"text":"end"}]
+        })).unwrap();
+        let reference = |at| {
+            let mut full = p.clone();
+            // Prepare without a preview start, so all earlier frames are rendered.
+            full.show_video = false;
+            let job = render::prepare(&full, render::RenderTarget::Preview {width:320,height:180}, false).unwrap();
+            let output = media::background_ffmpeg()
+                .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-filter_complex_threads"])
+                .arg(media::filter_threads()).arg(media::graph_file_option()).arg(&job.script)
+                .args(["-map", "[vout]", "-an", "-ss"]).arg(format!("{at:.6}"))
+                .args(["-frames:v","1","-pix_fmt","yuvj420p","-c:v","mjpeg","-q:v",QUALITY,"-f","image2pipe","-"])
+                .output().unwrap();
+            assert!(output.status.success());
+            output.stdout
+        };
+        for at in [11.75, 12.0, 12.5, 14.3, 17.5] {
+            let jpeg = still_jpeg(&p, 320, 180, at).unwrap();
+            assert!(jpeg == reference(at), "caption canvas differs at {at}");
+        }
+        let blank = still_jpeg(&p, 320, 180, 11.75).unwrap();
+        let shown = still_jpeg(&p, 320, 180, 12.5).unwrap();
+        assert!(blank != shown);
+        p.clips.push(serde_json::from_value(serde_json::json!({
+            "path":"no-longer-needed.mp4","name":"gone","source_start":0,"source_end":3,
+            "width":320,"height":180,"has_audio":false,"fps":24
+        })).unwrap());
+        let mut stream = Stream::start(&p,320,180,11.75,24.0).unwrap();
+        let before = stream.next_jpeg().unwrap().unwrap();
+        for _ in 0..10 { stream.next_jpeg().unwrap().unwrap(); }
+        let after = stream.next_jpeg().unwrap().unwrap();
+        assert_ne!(before.len(), after.len());
+    }
 
     #[test]
     fn native_draft_routes_only_uncomposited_source_times() {

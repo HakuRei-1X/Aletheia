@@ -1455,7 +1455,16 @@ fn build_graph_at(
             graph.push(format!("[{picture}]null{shutter}{display_rate}{fades}[v{i}]"));
         }
     }
-    if !project.show_video {
+    // A caption-only seek needs the ASS clock at the requested timestamp,
+    // not thousands of preceding black frames. Preserve the original FPS grid.
+    let canvas_start = preview_at.filter(|_| (!project.show_video || project.clips.is_empty())
+        && (!project.show_images || project.images.is_empty()) && effects.is_empty()
+        && layers.is_empty() && !project.cinema_layers().any(|b| b.range(project.duration()).is_some()))
+        .map_or(0, |at| ((at * fps).floor() as u64).saturating_sub(2));
+    if canvas_start > 0 {
+        let length = project.duration() - canvas_start as f64 / fps;
+        graph.push(format!("color=black:s={w}x{h}:r={fps:.6}:d={length:.9},setpts=PTS+{canvas_start}[video]"));
+    } else if !project.show_video {
         graph.push(format!("color=black:s={w}x{h}:r={fps:.6}:d={:.6}[video]", project.duration()));
     } else if project.clips.is_empty() || project.clips.iter().any(|c| c.timeline_start.is_some() || c.chroma_key.is_some()) {
         let duration = project.duration();
@@ -1651,7 +1660,7 @@ fn build_graph_at(
     }
     // When frames are discarded, the ending timestamp must stay relative to
     // the original timeline origin rather than the first retained frame.
-    let trim_end = if skip_before.is_some() { "end" } else { "duration" };
+    let trim_end = if skip_before.is_some() || canvas_start > 0 { "end" } else { "duration" };
     graph.push(format!("[{last}]trim={trim_end}={:.9},format=yuv420p[master]", project.duration()));
     match target {
         RenderTarget::Export => graph.push("[master]null[vout]".into()),
@@ -1755,6 +1764,8 @@ pub fn add_preview_inputs(cmd: &mut Command, project: &Project, input_seek: Opti
 }
 
 pub fn add_preview_inputs_seeking(cmd: &mut Command, project: &Project, input_seek: Option<f64>, seeks: &[Option<ClipSeek>]) {
+    // FFmpeg's color source and the caption filter need no media inputs.
+    if video_input_count(project) == 0 && (!project.show_images || project.images.is_empty()) { return; }
     if let Some(seek) = input_seek {
         // Retain the preceding keyframe and its timestamps for VFR gaps.
         cmd.args(["-copyts", "-noaccurate_seek", "-ss"]).arg(format!("{seek:.6}"));
