@@ -55,6 +55,16 @@ pub fn coalesce_cuts(project: &mut Project) {
     });
 }
 
+/// Audio-only jobs still use the full timeline duration and beat map.
+/// Don't open a decoder for every picture when only the music is audible.
+pub fn compact_audio_inputs(project: &mut Project) {
+    if project.source_audio_enabled() {
+        coalesce_cuts(project);
+    } else {
+        project.show_video = false;
+    }
+}
+
 pub fn add_inputs(cmd: &mut Command, project: &Project) {
     add_inputs_seeking(cmd, project, &[]);
 }

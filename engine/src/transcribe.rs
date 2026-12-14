@@ -292,7 +292,38 @@ fn prepend_opening(cues: &mut Vec<Lyric>, mut extra: Transcript, mode: Mode, lea
     *cues = recovered;
 }
 
-pub fn recognize(source: AudioSource, cli: &Path, model: &Path, language: &str, mode: Mode, lead: f64, align: bool,
+/// The decoder always writes mono, signed 16-bit PCM at 16 kHz. Inspect only
+/// the leading quiet blocks. A header or metadata chunk isn't audio. Don't
+/// treat an unfamiliar WAV layout as silence.
+fn first_signal(wav: &mut (impl Read + Seek)) -> std::io::Result<f64> {
+    let mut header = [0; 12];
+    wav.read_exact(&mut header)?;
+    if &header[..4] != b"RIFF" || &header[8..] != b"WAVE" { return Ok(0.0); }
+    let mut remaining = loop {
+        let mut chunk = [0; 8];
+        wav.read_exact(&mut chunk)?;
+        let size = u32::from_le_bytes(chunk[4..].try_into().unwrap()) as u64;
+        if &chunk[..4] == b"data" { break size; }
+        wav.seek(SeekFrom::Current((size + size % 2) as i64))?;
+    };
+    let mut block = [0; 3200]; // 100 ms
+    let mut elapsed = 0u64;
+    while remaining > 0 {
+        let n = remaining.min(block.len() as u64) as usize;
+        wav.read_exact(&mut block[..n])?;
+        if block[..n].chunks_exact(2)
+            .filter(|p| i16::from_le_bytes([p[0], p[1]]).unsigned_abs() > 2)
+            .take(8).count() == 8
+        {
+            return Ok(elapsed as f64 / 32_000.0);
+        }
+        remaining -= n as u64;
+        elapsed += n as u64;
+    }
+    Ok(f64::INFINITY)
+}
+
+pub fn recognize(mut source: AudioSource, cli: &Path, model: &Path, language: &str, mode: Mode, lead: f64, align: bool,
              cancel: &Receiver<()>) -> Result<Vec<Lyric>,String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let audio = dir.path().join("input.wav");
@@ -300,6 +331,12 @@ pub fn recognize(source: AudioSource, cli: &Path, model: &Path, language: &str, 
     decode.args(["-v", "error", "-nostdin", "-y"]);
     let _graph;
     let mut timeline_range = None;
+    if let AudioSource::Timeline(project) = &mut source {
+        if project.music_enabled() && !project.source_audio_enabled() {
+            timeline_range = Some((0.0, project.duration()));
+        }
+        render::compact_audio_inputs(project);
+    }
     match &source {
         AudioSource::File(path) => { decode.arg("-i").arg(path).args(["-map","0:a:0"]); }
         AudioSource::Timeline(project) => {
@@ -321,6 +358,8 @@ pub fn recognize(source: AudioSource, cli: &Path, model: &Path, language: &str, 
         }
     }
     checked(decode.args(["-vn","-ar","16000","-ac","1","-c:a","pcm_s16le"]).arg(&audio), "FFmpeg", cancel)?;
+    let onset = std::fs::File::open(&audio).and_then(|mut file| first_signal(&mut file)).unwrap_or(0.0);
+    if onset.is_infinite() { return Ok(Vec::new()); }
     let language = if language.trim().is_empty() { "auto" } else { language.trim() };
     let listen = |path: &Path, name: &str| -> Result<Transcript, String> {
         let base = dir.path().join(name);
@@ -338,7 +377,7 @@ pub fn recognize(source: AudioSource, cli: &Path, model: &Path, language: &str, 
     if timeline_range.is_some() { strip_music_tags(&mut transcript); }
     let mut cues = build_cues(transcript, mode, lead);
     if let Some((start, end)) = timeline_range {
-        if let Some(limit) = opening_gap(&cues, end - start) {
+        if let Some(limit) = opening_gap(&cues, end - start).filter(|limit| onset + 0.5 < *limit) {
             // One local, bounded retry. Only normalize the unrecognized prefix
             // so loud vocals later in the song cannot drown it out again.
             let retry = || -> Result<Transcript, String> {
@@ -427,6 +466,18 @@ mod timing_tests {
                 tokens: vec![Token { text: text.into(), p, t_dtw: None }],
             }).collect(),
         }
+    }
+
+    #[test]
+    fn silence_is_not_a_lyric_and_quiet_openings_survive() {
+        let mut wav = b"RIFF\0\0\0\0WAVEJUNK\x03\0\0\0abc\0data".to_vec();
+        wav.extend(6400u32.to_le_bytes());
+        let start = wav.len();
+        wav.resize(start + 6400, 0);
+        assert!(first_signal(&mut std::io::Cursor::new(&wav)).unwrap().is_infinite());
+        // A quiet recorded voice can be only a few quantization levels high.
+        for i in 0..8 { wav[start + 3200 + i * 2] = 4; }
+        assert_eq!(first_signal(&mut std::io::Cursor::new(&wav)).unwrap(), 0.1);
     }
 
     #[test]

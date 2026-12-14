@@ -18,7 +18,8 @@ fn audio_key(project: &Project) -> String {
     let mut key = format!("song={:?}:{:.4}|game={}|",
         project.song,project.song_volume,project.mix_game_audio);
     key.push_str(&format!("duration={:.6}|sources={}|music={}|", project.duration(), project.source_audio_enabled(), project.music_enabled()));
-    for (c, start) in project.clips.iter().zip(project.clip_starts()).filter(|_| project.source_audio_enabled()) {
+    let sources = project.source_audio_enabled();
+    for (c, start) in project.clips.iter().zip(project.clip_starts()).filter(|_| sources) {
         key.push_str(&format!("{start:.6}:{}:{}:{:.6}:{:.6}:", c.track, c.uid, c.fade_in, c.fade_out));
         key.push_str(&format!("{:?}:{:.6}:{:.6}:{}:{:.6}:{}|",
             c.path, c.source_start, c.source_end, c.has_audio, c.effective_speed(), c.muted));
@@ -90,8 +91,7 @@ impl AudioPreview {
         let generation = self.generation;
         let tx = self.tx.clone();
         let mut project = project.clone();
-        // Keep the video duration but don't open video files for a music-only mix.
-        if !project.source_audio_enabled() { project.show_video = false; }
+        render::compact_audio_inputs(&mut project);
         let (stop, cancel) = mpsc::channel();
         self.cancel_mix = Some(stop);
         thread::spawn(move || {
