@@ -26,7 +26,13 @@
 </script>
 
 <div class="scrim" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) onclose(); }}>
-  <div class="sheet" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" tabindex="-1"
+    onkeydown={(event) => {
+      if (event.key === 'Tab') {
+        event.preventDefault();
+        closeButton.focus({ preventScroll: true });
+      }
+    }}>
     <div class="head">
       <strong>Keyboard shortcuts</strong>
       <button class="ib" bind:this={closeButton} onclick={onclose} aria-label="Close shortcuts">✕</button>
