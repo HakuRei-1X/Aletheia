@@ -16,7 +16,7 @@
     ['Ctrl+Z / Ctrl+Y', 'Undo or redo'], ['Ctrl+Shift+Z', 'Redo'],
     ['Ctrl+N / O / I', 'New, open or import'], ['Ctrl+S / Ctrl+Shift+S', 'Save or Save As'],
     ['Ctrl+,', 'Preferences'], ['Ctrl+K', 'Search actions'],
-    ['Alt+P', 'Focus viewer'], ['F11', 'Fullscreen'], ['Esc', 'Dismiss the active panel'], ['?', 'Keyboard shortcuts'],
+    ['Alt+P', 'Focus viewer'], ['F11', 'Fullscreen'], ['Esc', 'Stop playback or dismiss the active panel'], ['?', 'Keyboard shortcuts'],
   ];
   onMount(() => {
     const previous = document.activeElement;

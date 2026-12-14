@@ -31,7 +31,8 @@ import Welcome from './lib/Welcome.svelte';
   // Title bar colour: light (default) stands out from the dark panels; dark is the old look.
   let topbar = $state(localStorage.getItem('topbar2') ?? 'dark');
   $effect(() => localStorage.setItem('topbar2', topbar));
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
+  import { playbackProgress } from './lib/playbackProgress';
   import { copyClip, type TimelineAction, windowAction, edit as applyEdit, importMedia, importSong, inTauri, newProject, onFrame, onNotice, onStopped, openProject, pause as pausePlayback, play as startPlayback, save as saveProject, startupProject, type Edit, type ItemId, type ProjectView, type Stopped, type Update } from './lib/api';
   import Viewer from './lib/Viewer.svelte';
   import Timeline from './lib/Timeline.svelte';
@@ -129,6 +130,24 @@ import Welcome from './lib/Welcome.svelte';
   let activeSource = $state.raw<ExactSource | null>(null);
   let generation = 0;
   let clockFrame = 0;
+  let waitingForPlayback = $state(false);
+  let retryMovie: (() => void) | null = null;
+  $effect(() => {
+    if (!playing) { waitingForPlayback = false; return; }
+    const sample = playbackProgress(performance.now(), untrack(() => playhead));
+    const timer = setInterval(() => {
+      const action = sample(performance.now(), playhead, !!retryMovie, document.hidden);
+      waitingForPlayback = action === 'waiting' || action === 'fallback';
+      if (action === 'fallback') retryMovie?.();
+      if (action === 'stop') {
+        clearInterval(timer);
+        void stop();
+        say('Preview stopped because the playhead was stuck. Try Play again or reduce the preview size.');
+      }
+    }, 250);
+    return () => clearInterval(timer);
+  });
+
   let preparing = $state(false);
   let prepared = $state(false);
   let progress = $state(0);
@@ -178,6 +197,7 @@ import Welcome from './lib/Welcome.svelte';
   }
 
   function releaseMovie() {
+    retryMovie = null;
     cancelAnimationFrame(clockFrame);
     if (soundtrack) {
       soundtrack.onerror = null;
@@ -235,6 +255,7 @@ import Welcome from './lib/Welcome.svelte';
       video.volume = previewVolume;
       video.setAttribute('aria-label','Program monitor');
       video.disablePictureInPicture = true;
+      retryMovie = fallback;
       video.onerror = fallback;
       video.onended = () => {
         if (valid()) { playhead = duration; void stop(true); }
@@ -1289,7 +1310,7 @@ import Welcome from './lib/Welcome.svelte';
         {refresh} bind:size={viewerSize} />
       <div class="transport">
         <button class="ib" aria-label="Back one second" onclick={() => step(-1)} disabled={!project}>⏮</button>
-        <button class="play" class:live={playing} aria-label={playing ? 'Pause' : 'Play'} title="Play or pause (Space). J back, K stop, L play" onclick={toggle} disabled={!project?.duration}><span aria-hidden="true" class="transport-icon"></span></button>
+        <button class="play" class:live={playing} aria-label={playing ? 'Pause' : 'Play'} title="Play or pause (Space). Esc cancels playback. J back, K stop, L play" onclick={toggle} disabled={!project?.duration}><span aria-hidden="true" class="transport-icon"></span></button>
         <button class="ib" aria-label="Forward one second" onclick={() => step(1)} disabled={!project}>⏭</button>
         <div class="preview-audio">
           <button class="ib preview-mute" aria-label={previewMuted ? 'Unmute preview' : 'Mute preview'} aria-pressed={previewMuted}
@@ -1299,7 +1320,7 @@ import Welcome from './lib/Welcome.svelte';
           </button>
           <PreviewSettings {preparing} {prepared} {progress} disabled={!project?.duration || playing || !inTauri} onprepare={prepareExact} volume={previewVolume} scale={previewScale} onvolume={changePreviewVolume} onscale={value => previewScale = value} />
         </div>
-        <span class="ib mode on" title="Preview uses the project renderer">Exact</span>
+        <span class="ib mode on" role="status" title="Preview uses the project renderer">{waitingForPlayback ? 'Loading… Esc to stop' : 'Exact'}</span>
       </div>
     </section>
     {/if}
