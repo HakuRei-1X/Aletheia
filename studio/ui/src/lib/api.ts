@@ -927,7 +927,7 @@ export function onWhisperDownload(handler: (progress: WhisperDownload) => void) 
 const defaultPrefs: Prefs = {
   ui_scale: 1, accent: 0, reduce_motion: false, ambient_motion: true, start_page: 1, show_media_pool: true,
   startup_orb: true, lite_preview: false, start_muted: false, video_lane_height: 176, audio_lane_height: 48, seek_step: 0.1,
-  whisper_model: '', language: 'auto', caption_mode: 'impact', lead_in: 0.08, word_alignment: true,
+  whisper_model: '', language: 'auto', caption_mode: 'impact', lead_in: 0.25, word_alignment: true,
   autosave_seconds: 60, hardware_export: true,
 };
 const demoPrefs: PrefsView = { prefs: { ...defaultPrefs }, models: ['Small'], speech: null };

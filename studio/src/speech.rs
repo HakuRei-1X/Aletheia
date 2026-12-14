@@ -57,7 +57,7 @@ impl Default for Prefs {
             whisper_model: String::new(),
             language: "auto".into(),
             caption_mode: "impact".into(),
-            lead_in: 0.08,
+            lead_in: 0.25,
             word_alignment: true,
             autosave_seconds: 60,
             hardware_export: true,
@@ -320,7 +320,7 @@ fn recognize_with_model(source:AudioSource,run:&Run,p:&Prefs,line_mode:bool,expl
     };
     let mut lines = transcribe::recognize(
         source, &cli, &model, &p.language, mode, p.lead_in.clamp(0.0, 0.5),
-        p.word_alignment && !line_mode, &run.cancel,
+        p.word_alignment, &run.cancel,
     )?;
     if let Some(end) = timeline_end {
         trim_timeline_end(&mut lines, end);

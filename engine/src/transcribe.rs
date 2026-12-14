@@ -67,7 +67,7 @@ pub fn build_cues(transcript: Transcript, mode: Mode, lead: f64) -> Vec<Lyric> {
         if let Some(prev) = chunks.last_mut() {
             let length = prev.text.chars().count() + 1 + text.chars().count();
             let join = match mode {
-                Mode::Line => start-prev.end <= 0.8 && end-prev.start <= 6.0 && length <= 84
+                Mode::Line => start-prev.end <= 0.8 && end.max(prev.end)-prev.start <= 6.0 && length <= 84
                     && !(prev.text.ends_with([',','.','?','!',';']) && prev.text.chars().count()>28),
                 _ => prev.probabilities.len() < limit && start-prev.end <= 0.4 && length <= chars
                     && !prev.held && !prev.punctuated() && !next.held,
@@ -77,7 +77,25 @@ pub fn build_cues(transcript: Transcript, mode: Mode, lead: f64) -> Vec<Lyric> {
         chunks.push(next);
     }
     if mode == Mode::Line {
-        return chunks.iter().filter(|c| c.end > c.start).map(|c| c.cue(c.start,c.end)).collect();
+        // Apply the same lead as word and impact captions. Long quiet gaps
+        // sometimes get assigned to the last word by Whisper.
+        let mut lines: Vec<Lyric> = Vec::new();
+        for chunk in chunks {
+            let start = (chunk.start - lead).max(0.0);
+            let end = chunk.end.min(chunk.start + 6.0);
+            let line = chunk.cue(start, end);
+            if let Some(prev) = lines.last_mut() {
+                if line.start <= prev.start {
+                    prev.text.push(' ');
+                    prev.text.push_str(&line.text);
+                    prev.end = prev.end.max(line.end);
+                    continue;
+                }
+                prev.end = prev.end.min(line.start);
+            }
+            if line.end > line.start { lines.push(line); }
+        }
+        return lines;
     }
     let mut merged: Vec<Chunk> = Vec::new();
     for chunk in chunks {
@@ -213,6 +231,67 @@ pub fn dtw_preset(model: &Path) -> Option<&'static str> {
     })
 }
 
+// A tag like "[ Inaudible ]" can be split across multiple word segments.
+// It is not a sung lyric and must not hide a missing intro from the retry.
+fn strip_music_tags(transcript: &mut Transcript) {
+    let segments = &transcript.transcription;
+    let mut remove = vec![false; segments.len()];
+    for (i, segment) in segments.iter().enumerate() {
+        let text = segment.text.trim();
+        if text.chars().all(|c| matches!(c, '♪' | '♫' | ' ')) {
+            remove[i] = true;
+            continue;
+        }
+        if !text.starts_with(['[', '(']) { continue; }
+        // Don't swallow a sung parenthetical or the rest of an unmatched tag.
+        let mut label = String::new();
+        for (j, part) in segments.iter().enumerate().skip(i).take(8) {
+            label.push_str(&part.text);
+            if label.trim_end().ends_with([']', ')']) {
+                let name = label.trim().trim_matches(['[', ']', '(', ')']).trim().to_lowercase();
+                if matches!(name.as_str(), "inaudible" | "silence" | "music" | "instrumental"
+                    | "applause" | "blank_audio" | "background music" | "no speech") {
+                    remove[i..=j].fill(true);
+                }
+                break;
+            }
+        }
+    }
+    let mut flags = remove.into_iter();
+    transcript.transcription.retain(|_| !flags.next().unwrap());
+}
+
+fn opening_gap(cues: &[Lyric], duration: f64) -> Option<f64> {
+    let limit = duration.min(cues.first().map_or(duration, |c| c.start)).min(30.0);
+    (limit >= 8.0).then_some(limit)
+}
+
+fn prepend_opening(cues: &mut Vec<Lyric>, mut extra: Transcript, mode: Mode, lead: f64, limit: f64) {
+    strip_music_tags(&mut extra);
+    extra.transcription.retain(|part| (part.offsets.from as f64) < limit * 1000.0);
+    // Music alone can produce boilerplate or repeated words. Require several
+    // distinct, confident words within the gap before using any retry.
+    let mut words = std::collections::HashSet::new();
+    let mut count = 0;
+    for segment in &extra.transcription {
+        for token in &segment.tokens {
+            if token.text.starts_with("[_") || token.p < 0.60 { continue; }
+            let word = token.text.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+            if word.is_empty() { continue; }
+            count += 1;
+            words.insert(word);
+        }
+    }
+    if words.len() < 3 || words.len() * 4 < count { return; }
+    let mut recovered = build_cues(extra, mode, lead);
+    recovered.retain_mut(|line| {
+        line.end = line.end.min(limit);
+        line.end - line.start >= 0.04 && line.confidence.unwrap_or(0) >= 45
+    });
+    recovered.append(cues);
+    *cues = recovered;
+}
+
 pub fn recognize(source: AudioSource, cli: &Path, model: &Path, language: &str, mode: Mode, lead: f64, align: bool,
              cancel: &Receiver<()>) -> Result<Vec<Lyric>,String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -242,18 +321,43 @@ pub fn recognize(source: AudioSource, cli: &Path, model: &Path, language: &str, 
         }
     }
     checked(decode.args(["-vn","-ar","16000","-ac","1","-c:a","pcm_s16le"]).arg(&audio), "FFmpeg", cancel)?;
-    let base = dir.path().join("result");
     let language = if language.trim().is_empty() { "auto" } else { language.trim() };
-    let mut command = media::background_command(cli);
-    command.arg("-m").arg(model).arg("-f").arg(audio)
-        .args(["-l",language,"-ml","1","-sow","-ojf","-of"]).arg(&base);
-    if let Some(preset) = dtw_preset(model).filter(|_| align) {
-        command.args(["-dtw",preset,"-nfa"]);
-    }
-    checked(&mut command, "whisper-cli", cancel)?;
-    let data = std::fs::read(base.with_extension("json")).map_err(|e| e.to_string())?;
-    let transcript = serde_json::from_slice(&data).map_err(|e| format!("Invalid Whisper transcript: {e}"))?;
+    let listen = |path: &Path, name: &str| -> Result<Transcript, String> {
+        let base = dir.path().join(name);
+        let mut command = media::background_command(cli);
+        command.arg("-m").arg(model).arg("-f").arg(path)
+            .args(["-l",language,"-ml","1","-sow","-ojf","-of"]).arg(&base);
+        if let Some(preset) = dtw_preset(model).filter(|_| align) {
+            command.args(["-dtw",preset,"-nfa"]);
+        }
+        checked(&mut command, "whisper-cli", cancel)?;
+        let data = std::fs::read(base.with_extension("json")).map_err(|e| e.to_string())?;
+        serde_json::from_slice(&data).map_err(|e| format!("Invalid Whisper transcript: {e}"))
+    };
+    let mut transcript = listen(&audio, "result")?;
+    if timeline_range.is_some() { strip_music_tags(&mut transcript); }
     let mut cues = build_cues(transcript, mode, lead);
+    if let Some((start, end)) = timeline_range {
+        if let Some(limit) = opening_gap(&cues, end - start) {
+            // One local, bounded retry. Only normalize the unrecognized prefix
+            // so loud vocals later in the song cannot drown it out again.
+            let retry = || -> Result<Transcript, String> {
+                let prefix = dir.path().join("opening.wav");
+                let mut cmd = media::background_ffmpeg();
+                cmd.args(["-v", "error", "-nostdin", "-y", "-i"]).arg(&audio)
+                    .arg("-t").arg(format!("{limit:.3}"))
+                    .args(["-af", "highpass=f=100,lowpass=f=7500,dynaudnorm=f=150:g=9:m=50"])
+                    .arg(&prefix);
+                checked(&mut cmd, "FFmpeg", cancel)?;
+                listen(&prefix, "opening_result")
+            };
+            match retry() {
+                Ok(extra) => prepend_opening(&mut cues, extra, mode, lead, limit),
+                Err(e) if e == "Transcription cancelled." => return Err(e),
+                Err(_) => {} // Keep a successful first pass if the optional retry fails.
+            }
+        }
+    }
     if let Some((start, end)) = timeline_range {
         for cue in &mut cues {
             cue.start += start;
@@ -309,4 +413,63 @@ pub fn speech_dir() -> Option<PathBuf> {
         places.extend(extracted.into_iter().map(|(_, p)| p));
     }
     places.into_iter().find(|d| d.join(name).is_file())
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+
+    fn words(items: &[(&str, u64, f64)]) -> Transcript {
+        Transcript {
+            transcription: items.iter().map(|&(text, from, p)| Segment {
+                text: text.into(),
+                offsets: Offsets { from, to: from + 400 },
+                tokens: vec![Token { text: text.into(), p, t_dtw: None }],
+            }).collect(),
+        }
+    }
+
+    #[test]
+    fn lines_use_aligned_onsets_and_respect_lead_and_boundaries() {
+        let mut input = words(&[("one", 0, 0.9), ("two", 1000, 0.9), ("three", 3000, 0.9)]);
+        input.transcription[1].tokens[0].t_dtw = Some(160.0);
+        input.transcription[1].offsets.to = 28000;
+        let cues = build_cues(input, Mode::Line, 0.25);
+        assert_eq!(cues.len(), 3);
+        assert_eq!(cues[0].start, 0.0);
+        assert_eq!((cues[1].start, cues[1].end), (1.35, 2.75));
+        assert_eq!(cues[2].start, 2.75);
+        assert_eq!(build_cues(words(&[("one", 500, 0.8)]), Mode::Line, 0.0)[0].start, 0.5);
+    }
+
+    #[test]
+    fn tags_do_not_hide_the_opening_or_remove_parenthetical_lyrics() {
+        let mut input = words(&[("[", 500, 1.0), ("Inaudible", 2000, 1.0), ("]", 2100, 1.0),
+            ("(sing)", 28000, 0.9), ("[", 28100, 0.9), ("along", 28200, 0.9)]);
+        strip_music_tags(&mut input);
+        let mut cues = build_cues(input, Mode::Line, 0.25);
+        assert_eq!(cues[0].text, "(sing) [ along");
+        let gap = opening_gap(&cues, 180.0).unwrap();
+        assert_eq!(gap, 27.75);
+        let extra = words(&[("I", 500, 0.8), ("can", 900, 0.9), ("sing", 1350, 0.95), ("late", 27900, 0.8)]);
+        prepend_opening(&mut cues, extra, Mode::Line, 0.25, gap);
+        assert_eq!(cues.len(), 2);
+        assert_eq!((cues[0].text.as_str(), cues[0].start), ("I can sing", 0.25));
+        assert_eq!(cues[1].start, 27.75);
+        assert!(opening_gap(&cues, 180.0).is_none());
+    }
+
+    #[test]
+    fn retry_is_bounded_and_rejects_weak_or_repetitive_words() {
+        assert_eq!(opening_gap(&[], 7.5), None);
+        assert_eq!(opening_gap(&[], 300.0), Some(30.0));
+        let mut cues = Vec::new();
+        for extra in [
+            words(&[("na", 100, 0.9), ("na", 500, 0.9), ("na", 900, 0.9)]),
+            words(&[("I", 100, 0.2), ("can", 500, 0.2), ("sing", 900, 0.2)]),
+        ] {
+            prepend_opening(&mut cues, extra, Mode::Impact, 0.25, 28.0);
+            assert!(cues.is_empty());
+        }
+    }
 }
