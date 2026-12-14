@@ -181,10 +181,15 @@ impl Player {
 
     /// Call after every project change so the sound is ready by the time Play is pressed.
     pub fn set_project(&self, project: &Project) {
+        self.preroll_wanted.fetch_add(1, Ordering::SeqCst);
+        self.preroll.lock().unwrap().take();
+        let mut compact = project.clone();
+        sl_envy_engine::render::coalesce_cuts(&mut compact);
+        let project = &compact;
         // A clean movie includes its own soundtrack. Avoid rendering the
         // entire recording to a WAV unless the decoder actually falls back.
         if crate::exact::needs_mix(project) || crate::exact::direct(project).is_none() {
-            let _ = self.audio.0.send(AudioCmd::Refresh(project.clone()));
+            let _ = self.audio.0.send(AudioCmd::Refresh(compact));
         } else {
             let _ = self.audio.0.send(AudioCmd::Refresh(Project::default()));
         }
@@ -224,7 +229,11 @@ impl Player {
             // Close an outdated one first: one waiting FFmpeg at a time.
             slot.lock().unwrap().take();
             let Ok(mut stream) = preview::Stream::start(&project, size.0, size.1, at, rate) else { return };
+            let pending = Arc::clone(&latest);
+            stream.cancel_when(move || pending.load(Ordering::SeqCst) != wanted);
             let Ok(Some(first)) = stream.next_jpeg() else { return };
+            // A ready stream is now owned by the slot or the player.
+            stream.cancel_when(|| false);
             if current() { *slot.lock().unwrap() = Some(PreRoll { project, at, size, rate, stream, first }); }
         });
     }
@@ -294,9 +303,15 @@ fn stream(project: &Project, frames: &Frames, audio: &Audio, at: f64, width: u32
             None
         } else {
             let (stream, first) = match ready.take() {
-                Some(ready) => (ready.stream, ready.first),
+                Some(ready) => {
+                    let stopped = Arc::clone(stop);
+                    ready.stream.cancel_when(move || stopped.load(Ordering::SeqCst));
+                    (ready.stream, ready.first)
+                }
                 None => {
                     let mut stream = preview::Stream::start(project, width, height, at, rate)?;
+                    let stopped = Arc::clone(stop);
+                    stream.cancel_when(move || stopped.load(Ordering::SeqCst));
                     let first = stream.next_jpeg()?.ok_or("Could not render the first preview frame.")?;
                     (stream, first)
                 }

@@ -7,8 +7,8 @@ use std::{
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Mutex,
-    time::SystemTime,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// JPEG quality on FFmpeg's 2 (best) to 31 scale.
@@ -120,6 +120,8 @@ fn render_still(project: &Project, width: u32, height: u32, at: f64, cancel:impl
         .stderr(Stdio::piped());
     if cancel() { return Err("Preview superseded".into()); }
     let mut child = cmd.spawn().map_err(|e| format!("Could not start FFmpeg: {e}"))?;
+    #[cfg(windows)]
+    let _ = contain_preview(&child);
     let mut jpeg = Vec::new();
     let mut log = String::new();
     // Drain both pipes concurrently, even when the decoder logs many errors.
@@ -205,19 +207,28 @@ fn clip_frames(clip: &crate::model::Clip, rate: f64, count: bool) -> Option<u64>
 /// Probes the first frame of every clip that a later preview could seek past,
 /// so the first still after opening a project does not pay for it.
 pub fn warm_up(project: &Project) {
+    warm_up_until(project, || false);
+}
+
+pub fn warm_up_until(project: &Project, cancelled: impl Fn() -> bool) {
     // Every edit starts a warm-up; one at a time, so a slow count never runs twice.
     static ONE: Mutex<()> = Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(_one) = ONE.try_lock() else { return; };
+    if cancelled() { return; }
     let _ = media::graph_file_option();
     if !project.show_video { return; }
     if let [clip] = project.clips.as_slice() { let _ = source_duration(&clip.path); }
     for clip in &project.clips {
+        if cancelled() { return; }
         if clip.source_start > 0.0 || clip.duration() > 2.0 { let _ = clip_origin(&clip.path, clip.source_start); }
     }
     // Every clip but the last can be replaced by its frame count in a concatenated timeline.
     if project.clips.len() > 1 && !project.motion_blur
         && !project.clips.iter().any(|c| c.timeline_start.is_some() || c.chroma_key.is_some()) {
-        for clip in &project.clips[..project.clips.len() - 1] { let _ = clip_frames(clip, project.fps, true); }
+        for clip in &project.clips[..project.clips.len() - 1] {
+            if cancelled() { return; }
+            let _ = clip_frames(clip, project.fps, true);
+        }
     }
 }
 
@@ -276,10 +287,48 @@ fn source_duration(path: &Path) -> Option<f64> {
     duration
 }
 
+/// All simultaneous picture workers share one Windows commit budget.
+/// Closing the editor also closes the job, including on forced exit.
+#[cfg(windows)]
+fn contain_preview(child: &std::process::Child) -> Option<()> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::{core::PCWSTR, Win32::{Foundation::HANDLE, System::JobObjects::*}};
+    static JOB: std::sync::OnceLock<Option<OwnedHandle>> = std::sync::OnceLock::new();
+    // SAFETY: the owned handle outlives each assignment and the limit
+    // structure is initialized and valid for the duration of the call.
+    unsafe {
+        let job = JOB.get_or_init(|| {
+            let handle = CreateJobObjectW(None, PCWSTR::null()).ok()?;
+            let owned = OwnedHandle::from_raw_handle(handle.0);
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_JOB_MEMORY;
+            limits.JobMemoryLimit = 2 * 1024 * 1024 * 1024;
+            SetInformationJobObject(handle, JobObjectExtendedLimitInformation,
+                std::ptr::from_ref(&limits).cast(), std::mem::size_of_val(&limits) as u32).ok()?;
+            Some(owned)
+        }).as_ref()?;
+        AssignProcessToJobObject(HANDLE(job.as_raw_handle()), HANDLE(child.as_raw_handle())).ok()
+    }
+}
+
+struct Decoder {
+    child: std::process::Child,
+    reading: Option<Instant>,
+    cancel: Option<Box<dyn Fn() -> bool + Send>>,
+    timed_out: bool,
+}
+
+impl Decoder {
+    fn interrupted(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|cancel| cancel())
+    }
+}
+
 /// A running picture stream for playback: JPEGs at `rate` per second from `at`,
 /// through the live preview graph. FFmpeg stops when this is dropped.
 pub struct Stream {
-    child: std::process::Child,
+    decoder: Arc<Mutex<Decoder>>,
     reader: BufReader<std::process::ChildStdout>,
     _job: render::RenderJob,
 }
@@ -308,19 +357,53 @@ impl Stream {
             .stderr(Stdio::null());
         let mut child = cmd.spawn().map_err(|e| format!("Could not start FFmpeg: {e}"))?;
         let reader = BufReader::with_capacity(1 << 20, child.stdout.take().unwrap());
-        Ok(Self { child, reader, _job: job })
+        #[cfg(windows)]
+        let _ = contain_preview(&child);
+        let decoder = Arc::new(Mutex::new(Decoder {
+            child, reading: None, cancel: None, timed_out: false,
+        }));
+        // A pipe read can block before the first frame, so checking a stop
+        // flag only between frames cannot cancel a slow startup or Undo.
+        let weak = Arc::downgrade(&decoder);
+        let stream = Self { decoder, reader, _job: job };
+        std::thread::Builder::new().name("preview-watch".into()).spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(40));
+            let Some(handle) = weak.upgrade() else { break; };
+            let mut state = handle.lock().unwrap();
+            state.timed_out = state.reading.is_some_and(|at| at.elapsed() >= Duration::from_secs(12));
+            if state.timed_out || state.interrupted() {
+                let _ = state.child.kill();
+                break;
+            }
+        }).map_err(|e| format!("Could not watch the preview decoder: {e}"))?;
+        Ok(stream)
+    }
+
+    pub fn cancel_when(&self, cancel: impl Fn() -> bool + Send + 'static) {
+        self.decoder.lock().unwrap().cancel = Some(Box::new(cancel));
     }
 
     /// The next picture, or None at the end of the stream.
     pub fn next_jpeg(&mut self) -> Result<Option<Vec<u8>>, String> {
-        next_jpeg(&mut self.reader)
+        self.decoder.lock().unwrap().reading = Some(Instant::now());
+        let picture = next_jpeg(&mut self.reader);
+        let mut state = self.decoder.lock().unwrap();
+        state.reading = None;
+        if state.timed_out {
+            return Err("Preview stopped after 12 seconds without a frame. Try a smaller preview.".into());
+        }
+        if matches!(picture, Ok(None)) && !state.child.wait().is_ok_and(|exit| exit.success()) {
+            return Err("The preview decoder stopped. Try a smaller preview.".into());
+        }
+        picture
     }
 }
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let mut state = self.decoder.lock().unwrap();
+        let _ = state.child.kill();
+        let _ = state.child.wait();
     }
 }
 

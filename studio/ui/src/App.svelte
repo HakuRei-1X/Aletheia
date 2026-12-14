@@ -842,6 +842,11 @@ import Welcome from './lib/Welcome.svelte';
       return;
     }
     if (event.key === '?') { event.preventDefault(); shortcutHelp = true; return; }
+    if (event.key === 'Escape' && playing && !prefsOpen && !ctx) {
+      event.preventDefault();
+      void stop();
+      return;
+    }
     if (event.key === 'Escape' && windowFull && !prefsOpen && !ctx) {
       event.preventDefault();
       if (!event.repeat) void fullscreen();

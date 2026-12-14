@@ -28,6 +28,33 @@ impl Drop for RenderJob {
     }
 }
 
+/// Collapse seamless cuts on a private render copy only. The editable clips,
+/// selection, beat marks, and undo history retain every original boundary.
+/// Opening one decoder per beat can exhaust memory even for a single file.
+pub fn coalesce_cuts(project: &mut Project) {
+    if project.clips.len() < 2 || !project.slows.is_empty() { return; }
+    let sequential = project.clips.iter().all(|c| c.timeline_start.is_none());
+    project.clips.dedup_by(|right, left| {
+        let adjacent = match (left.timeline_start, right.timeline_start) {
+            (Some(a), Some(b)) => (a + left.duration() - b).abs() < 1e-7,
+            (None, None) => sequential,
+            _ => false,
+        };
+        if !adjacent || left.path != right.path || left.track != right.track
+            || (left.source_end - right.source_start).abs() > 1e-7
+            || left.effective_speed() != right.effective_speed()
+            || left.width != right.width || left.height != right.height || left.fps != right.fps
+            || left.has_audio != right.has_audio || left.muted != right.muted
+            || left.chroma_key.is_some() || right.chroma_key.is_some()
+            || left.fade_out != 0.0 || right.fade_in != 0.0
+            || left.fade_in > left.duration() || right.fade_out > right.duration()
+        { return false; }
+        left.source_end = right.source_end;
+        left.fade_out = right.fade_out;
+        true
+    });
+}
+
 pub fn add_inputs(cmd: &mut Command, project: &Project) {
     add_inputs_seeking(cmd, project, &[]);
 }
@@ -1031,6 +1058,8 @@ fn add_clip_and_audio_inputs(cmd: &mut Command, project: &Project, seeks: &[Opti
             Some(ClipSeek::StandIn { .. }) => { cmd.args(["-f", "lavfi", "-i", "nullsrc=s=16x16:d=0.04"]); continue; }
             None => {}
         }
+        // Avoid FFmpeg's per-input pool of one decoder thread per core.
+        if project.clips.len() > 2 { cmd.args(["-threads", "1"]); }
         cmd.arg("-i").arg(&clip.path);
     }
     if !project.music_enabled() { return; }
@@ -1858,6 +1887,41 @@ mod tests {
         });
         p.lyrics.push(Lyric { confidence: None, reviewed: false, color: None, start: 0.25, end: 1.5, text: "THE\nFOR YES".into(), look: None, look_overrides: Default::default(), keyframes: vec![] });
         p
+    }
+
+    #[test]
+    fn beat_cuts_use_one_decoder_without_changing_the_edit() {
+        let mut p = example();
+        p.clips[0].source_end = 60.0;
+        for i in 1..120 { assert!(p.split_at(i as f64 * 0.5)); }
+        let mut copy = p.clone();
+        coalesce_cuts(&mut copy);
+        assert_eq!(p.clips.len(), 120);
+        assert_eq!(copy.clips.len(), 1);
+        assert_eq!(copy.video_duration(), p.video_duration());
+        assert_eq!(copy.lyrics.len(), p.lyrics.len());
+        let mut cmd = Command::new("ffmpeg");
+        add_inputs(&mut cmd, &copy);
+        assert_eq!(cmd.get_args().filter(|a| *a == "example.mp4").count(), 1);
+    }
+
+    #[test]
+    fn coalescing_preserves_real_edit_boundaries() {
+        for change in 0..6 {
+            let mut p = example();
+            assert!(p.split_at(1.5));
+            let right = &mut p.clips[1];
+            match change {
+                0 => right.source_start += 0.1,
+                1 => right.muted = true,
+                2 => right.timeline_start = Some(2.0),
+                3 => right.fade_in = 0.1,
+                4 => right.speed = 1.25,
+                _ => right.path = "other.mp4".into(),
+            }
+            coalesce_cuts(&mut p);
+            assert_eq!(p.clips.len(), 2);
+        }
     }
 
     fn framed(width: u32, height: u32, frame: crate::model::FrameStyle) -> Project {

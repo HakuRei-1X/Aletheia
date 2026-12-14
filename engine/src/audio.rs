@@ -3,7 +3,7 @@
 //! audio timeline graph also appended to MP4 export.
 use crate::{media::background_ffmpeg, model::Project, render};
 use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink};
-use std::{fs::File, path::PathBuf, process::Stdio, sync::mpsc::{self, Receiver, Sender},
+use std::{fs::File, path::PathBuf, sync::mpsc::{self, Receiver, Sender},
     thread, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 #[derive(Debug)]
@@ -18,7 +18,7 @@ fn audio_key(project: &Project) -> String {
     let mut key = format!("song={:?}:{:.4}|game={}|",
         project.song,project.song_volume,project.mix_game_audio);
     key.push_str(&format!("duration={:.6}|sources={}|music={}|", project.duration(), project.source_audio_enabled(), project.music_enabled()));
-    for (c, start) in project.clips.iter().zip(project.clip_starts()) {
+    for (c, start) in project.clips.iter().zip(project.clip_starts()).filter(|_| project.source_audio_enabled()) {
         key.push_str(&format!("{start:.6}:{}:{}:{:.6}:{:.6}:", c.track, c.uid, c.fade_in, c.fade_out));
         key.push_str(&format!("{:?}:{:.6}:{:.6}:{}:{:.6}:{}|",
             c.path, c.source_start, c.source_end, c.has_audio, c.effective_speed(), c.muted));
@@ -32,7 +32,7 @@ fn audio_key(project: &Project) -> String {
     key
 }
 
-fn render_wave(project: &Project, dest: &PathBuf) -> Result<(), String> {
+fn render_wave(project: &Project, dest: &PathBuf, cancel: &Receiver<()>) -> Result<(), String> {
     let job = render::prepare_audio(project)?;
     let mut cmd = background_ffmpeg();
     cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
@@ -40,14 +40,14 @@ fn render_wave(project: &Project, dest: &PathBuf) -> Result<(), String> {
     cmd.arg(crate::media::graph_file_option()).arg(&job.script)
         .args(["-map", "[aout]", "-vn", "-ac", "2", "-ar", "48000",
                "-c:a", "pcm_s16le", "-f", "wav"])
-        .arg(dest).stdout(Stdio::null()).stderr(Stdio::piped());
-    let output = cmd.output().map_err(|e| format!("FFmpeg audio error: {e}"))?;
-    if output.status.success() && dest.is_file() { return Ok(()); }
-    let message = String::from_utf8_lossy(&output.stderr);
-    Err(format!("FFmpeg could not prepare preview sound: {}", message.chars().take(800).collect::<String>()))
+        .arg(dest);
+    crate::transcribe::checked(&mut cmd, "FFmpeg audio", cancel)?;
+    if !dest.is_file() { return Err("FFmpeg did not produce a preview mix.".into()); }
+    Ok(())
 }
 
 pub struct AudioPreview {
+    cancel_mix: Option<Sender<()>>,
     key: String,
     generation: u64,
     preparing: bool,
@@ -65,7 +65,7 @@ pub struct AudioPreview {
 impl AudioPreview {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { key: String::new(), generation: 0, preparing: false, ready: None,
+        Self { cancel_mix: None, key: String::new(), generation: 0, preparing: false, ready: None,
             tx, rx, stream: None, sink: None, volume: 0.9, muted: false,
             has_sound: false, failed: false }
     }
@@ -75,6 +75,7 @@ impl AudioPreview {
     pub fn refresh_with(&mut self, project: &Project, notify: impl FnOnce() + Send + 'static) {
         let key = audio_key(project);
         if self.key == key { return; }
+        self.cancel_mix.take(); // Disconnect the old worker, even when Undo restores silence.
         self.key = key;
         self.generation = self.generation.wrapping_add(1);
         self.stop();
@@ -88,13 +89,22 @@ impl AudioPreview {
 
         let generation = self.generation;
         let tx = self.tx.clone();
-        let project = project.clone();
+        let mut project = project.clone();
+        // Keep the video duration but don't open video files for a music-only mix.
+        if !project.source_audio_enabled() { project.show_video = false; }
+        let (stop, cancel) = mpsc::channel();
+        self.cancel_mix = Some(stop);
         thread::spawn(move || {
             let stamp = SystemTime::now().duration_since(UNIX_EPOCH)
                 .unwrap_or_default().as_nanos();
             let file = std::env::temp_dir().join(format!(
                 "sl_envy_audio_preview_{}_{}_{}.wav", std::process::id(), generation, stamp));
-            let result = render_wave(&project, &file);
+            let result = render_wave(&project, &file, &cancel);
+            if result.is_err() { let _ = std::fs::remove_file(&file); }
+            if !matches!(cancel.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                let _ = std::fs::remove_file(file);
+                return;
+            }
             let event = match result {
                 Ok(()) => AudioEvent::Ready { generation, file: file.clone() },
                 Err(message) => AudioEvent::Error { generation, message },
@@ -196,10 +206,36 @@ impl AudioPreview {
 
 impl Drop for AudioPreview {
     fn drop(&mut self) {
+        self.cancel_mix.take();
         self.stop();
         if let Some(path) = self.ready.take() { let _ = std::fs::remove_file(path); }
         while let Ok(event) = self.rx.try_recv() {
             if let AudioEvent::Ready { file, .. } = event { let _ = std::fs::remove_file(file); }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cutting_muted_picture_does_not_restart_the_music_mix() {
+        let mut p: Project = serde_json::from_str(r#"{"clips":[{"path":"clip.mp4","name":"clip",
+            "source_start":0,"source_end":10,"width":1280,"height":720,"fps":30,"has_audio":true}],
+            "song":"music.wav","song_duration":10,"mix_game_audio":false}"#).unwrap();
+        let key = audio_key(&p);
+        assert!(p.split_at(1.0));
+        assert_eq!(key, audio_key(&p));
+        p.mix_game_audio = true;
+        assert_ne!(key, audio_key(&p));
+    }
+
+    #[test]
+    fn undo_disconnects_superseded_mix_even_when_new_project_is_empty() {
+        let mut preview = AudioPreview::new();
+        let (stop, cancel) = mpsc::channel();
+        preview.cancel_mix = Some(stop);
+        preview.refresh_with(&Project::default(), || {});
+        assert!(matches!(cancel.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
     }
 }

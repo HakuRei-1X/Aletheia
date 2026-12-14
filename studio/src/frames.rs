@@ -217,14 +217,15 @@ impl Frames {
         self.shared.0.lock().unwrap().project.clone()
     }
 
-    pub fn set_project(&self, project: Project) {
+    pub fn set_project(&self, mut project: Project) {
+        sl_envy_engine::render::coalesce_cuts(&mut project);
         // Read clip start frames and FFmpeg's options off the preview path, once per file.
-        let warm = project.clone();
-        let _ = thread::Builder::new().name("preview-warm-up".into()).spawn(move || preview::warm_up(&warm));
+        let project = Arc::new(project);
+        let warm = Arc::downgrade(&project);
         let (lock, wake) = &*self.shared;
         let mut shared = lock.lock().unwrap();
         shared.black_from = crate::player::black_from(&project);
-        shared.project = Some(Arc::new(project));
+        shared.project = Some(project);
         shared.revision += 1;
         shared.latest = None;
         shared.cache = FrameCache::default();
@@ -232,6 +233,15 @@ impl Frames {
         shared.ahead=None;
         shared.wanted = None;
         wake.notify_all();
+        drop(shared);
+        let _ = thread::Builder::new().name("preview-warm-up".into()).spawn(move || {
+            // Let a rapid series of edits settle. Never queue full decodes for
+            // superseded projects behind the warm-up lock.
+            thread::sleep(std::time::Duration::from_millis(150));
+            if let Some(project) = warm.upgrade() {
+                preview::warm_up_until(&project, || warm.strong_count() <= 1);
+            }
+        });
     }
 
     pub fn request(&self, at: f64, width: u32, height: u32, draft: bool) {

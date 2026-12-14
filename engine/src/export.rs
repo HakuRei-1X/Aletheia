@@ -15,10 +15,11 @@ pub struct ExportRequest {
     pub settings: crate::encoding::Settings,
 }
 
-pub fn start_export(request: ExportRequest, send: Sender<ExportEvent>) -> Arc<AtomicBool> {
+pub fn start_export(mut request: ExportRequest, send: Sender<ExportEvent>) -> Arc<AtomicBool> {
     let cancel = Arc::new(AtomicBool::new(false));
     let worker_cancel = cancel.clone();
     thread::spawn(move || {
+        render::coalesce_cuts(&mut request.project);
         let result = export(&request, &send, &worker_cancel);
         let event = match result {
             Ok(true) => ExportEvent::Done(request.path),
