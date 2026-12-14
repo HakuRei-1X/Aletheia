@@ -1,0 +1,17 @@
+{
+  "bundle": {
+    "resources": {
+      "ffmpeg-bundle/ffmpeg.exe": "ffmpeg.exe",
+      "ffmpeg-bundle/ffprobe.exe": "ffprobe.exe",
+      "ffmpeg-bundle/avcodec-63.dll": "avcodec-63.dll",
+      "ffmpeg-bundle/avdevice-63.dll": "avdevice-63.dll",
+      "ffmpeg-bundle/avfilter-12.dll": "avfilter-12.dll",
+      "ffmpeg-bundle/avformat-63.dll": "avformat-63.dll",
+      "ffmpeg-bundle/avutil-61.dll": "avutil-61.dll",
+      "ffmpeg-bundle/swresample-7.dll": "swresample-7.dll",
+      "ffmpeg-bundle/swscale-10.dll": "swscale-10.dll",
+      "ffmpeg-bundle/FFmpeg-LICENSE.txt": "FFmpeg-LICENSE.txt",
+      "ffmpeg-bundle/FFmpeg-README.txt": "FFmpeg-README.txt"
+    }
+  }
+}

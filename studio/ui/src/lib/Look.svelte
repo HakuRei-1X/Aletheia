@@ -47,6 +47,16 @@
     { name: 'Neutral color', changes: [['fx.saturation', 100], ['fx.contrast', 100], ['fx.brightness', 0], ['fx.temperature', 0], ['fx.tint', 0], ['fx.hue', 0]] },
   ];
 
+  // The canvas shape, named by shape and ratio. Same sizes as Deliver.
+  const canvases = [
+    { size: '1080p', name: 'Landscape 16:9', ratio: 16 / 9 },
+    { size: '9:16', name: 'Vertical 9:16', ratio: 9 / 16 },
+    { size: '1:1', name: 'Square 1:1', ratio: 1 },
+    { size: '4:5', name: 'Portrait 4:5', ratio: 4 / 5 },
+  ] as const;
+  const canvasRatio = $derived(project.width > 0 && project.height > 0 ? project.width / project.height : 0);
+  const onCanvas = (ratio: number) => Math.abs(canvasRatio - ratio) < 0.01;
+
   function apply(changes: [string, number | boolean | string][]) {
     if (!shown) return;
     const keys = new Set(shown.properties.map((property) => property.key));
@@ -67,6 +77,16 @@
       <h3>Quick looks</h3>
       <div class="presets">
         {#each presets as p (p.name)}<button onclick={() => apply(p.changes)}>{p.name}</button>{/each}
+      </div>
+      <h3>Canvas</h3>
+      <div class="canvases" role="group" aria-label="Canvas shape">
+        {#each canvases as c (c.size)}
+          {@const on = onCanvas(c.ratio)}
+          <button class:on aria-pressed={on} title={on ? `${project.width} × ${project.height}` : undefined}
+            onclick={() => { if (!on) onedit({ op: 'output', size: c.size }); }}>
+            <i aria-hidden="true" style:aspect-ratio={c.ratio} class:wide={c.ratio > 1}></i>{c.name}
+          </button>
+        {/each}
       </div>
       <FrameStylePanel {project} {selected} {frame} {onframe} />
       {#if shown}
@@ -93,5 +113,11 @@
   .presets { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--hair); }
   .presets button { height: 28px; padding: 0 12px; border-radius: 6px; border: 1px solid #34343a; background: #19191c; color: var(--soft); }
   .presets button:hover { border-color: var(--wine); color: #fff; }
+  .canvases { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--hair); }
+  .canvases button { height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-radius: 6px; border: 1px solid #34343a; background: #19191c; color: var(--soft); text-align: left; }
+  .canvases button:hover { border-color: var(--wine); color: #fff; }
+  .canvases button.on { border-color: var(--wine); background: var(--wine); color: #fff; }
+  .canvases i { flex: none; height: 14px; border: 1.5px solid currentColor; border-radius: 2px; }
+  .canvases i.wide { height: auto; width: 18px; }
   .error { color: var(--rose); }
 </style>

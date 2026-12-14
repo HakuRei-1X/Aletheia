@@ -1,2 +1,5 @@
 target/
 gen/
+
+# FFmpeg shared build copied in for the installer (see README)
+ffmpeg-bundle/

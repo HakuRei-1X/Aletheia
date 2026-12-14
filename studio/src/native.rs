@@ -338,7 +338,7 @@ mod tests {
         project.video_effects.grain = 18.0;
         assert!(spatial_effects(&project));
         assert_eq!(plan(&project).grade.grain_levels, 11);
-        assert!(project.video_effects.filters(1280, 720).contains(&"noise=alls=10.8:allf=t+u".into()));
+        assert!(project.video_effects.filters(1280, 720).iter().any(|f| f.contains("noise=alls=10.8:allf=u")));
         project.video_effects.rgb_split = 18.0;
         project.video_effects.pixelate = 8.0;
         assert_eq!(exact_picture_reason(&project), None);

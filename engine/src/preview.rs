@@ -48,7 +48,7 @@ pub fn still_jpeg(project: &Project, width: u32, height: u32, at: f64) -> Result
 }
 
 pub fn still_jpeg_until(project:&Project,width:u32,height:u32,at:f64,cancel:impl Fn()->bool)->Result<Vec<u8>,String>{
-    match render_still(project, width, height, at, cancel, true) {
+    match render_still(project, width, height, at, cancel, Skip::Exact) {
         Err(error) if error.contains("no picture") => black_jpeg(width, height),
         other => other,
     }
@@ -65,7 +65,28 @@ fn black_jpeg(width: u32, height: u32) -> Result<Vec<u8>, String> {
     if output.stdout.starts_with(&[0xFF, 0xD8]) { Ok(output.stdout) } else { Err("FFmpeg returned no picture.".into()) }
 }
 
-fn render_still(project: &Project, width: u32, height: u32, at: f64, cancel:impl Fn()->bool, skip_ahead: bool) -> Result<Vec<u8>, String> {
+/// How a still may skip decoding before its time.
+#[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))]
+enum Skip { Never, Exact, Draft }
+
+/// A quick scrub picture when the source decoder cannot draw one: the same
+/// graph at no more than the requested size, allowed to skip frames even
+/// under temporal noise. The settled Exact frame replaces it.
+pub fn draft_jpeg_until(project: &Project, width: u32, height: u32, at: f64, cancel: impl Fn() -> bool) -> Result<Vec<u8>, String> {
+    let mut small = project.clone();
+    let fit = (width as f64 / small.export_width.max(1) as f64).min(height as f64 / small.export_height.max(1) as f64).min(1.0);
+    if fit < 0.99 {
+        small.export_width = (((small.export_width as f64 * fit) / 2.0).round() as u32 * 2).max(64);
+        small.export_height = (((small.export_height as f64 * fit) / 2.0).round() as u32 * 2).max(64);
+    }
+    match render_still(&small, width, height, at, cancel, Skip::Draft) {
+        Err(error) if error.contains("no picture") => black_jpeg(width, height),
+        other => other,
+    }
+}
+
+fn render_still(project: &Project, width: u32, height: u32, at: f64, cancel:impl Fn()->bool, skip: Skip) -> Result<Vec<u8>, String> {
     if project.duration() <= 0.0 {
         return Err("The project has no timeline yet.".into());
     }
@@ -74,7 +95,8 @@ fn render_still(project: &Project, width: u32, height: u32, at: f64, cancel:impl
     // Start each clip's decode about a second before the frame, keeping its
     // timestamps. Otherwise seek the input near the frame when the source starts
     // at zero and the cut allows it (the same rule as the egui viewer).
-    let seeks = if skip_ahead { clip_seeks(project, at, project.fps) } else { Vec::new() };
+    let seeks = match skip { Skip::Never => Vec::new(), Skip::Exact => clip_seeks(project, at, project.fps),
+        Skip::Draft => clip_seeks_for(project, at, project.fps, false) };
     let input_seek = if seeks.iter().any(Option::is_some) { None } else {
         render::paused_preview_input_seek(project, at).filter(|_| {
             let clip = &project.clips[0];
@@ -83,7 +105,7 @@ fn render_still(project: &Project, width: u32, height: u32, at: f64, cancel:impl
     };
     let job = render::prepare_preview_seeking(project, width, height, at, input_seek, &seeks)?;
     let mut cmd = media::background_ffmpeg();
-    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-filter_complex_threads", "4"]);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-filter_complex_threads"]).arg(media::filter_threads());
     render::add_preview_inputs_seeking(&mut cmd, project, input_seek, &seeks);
     cmd.arg(media::graph_file_option()).arg(&job.script)
         .args(["-map", "[vout]", "-an", "-ss"]).arg(format!("{at:.6}"))
@@ -134,7 +156,11 @@ type SourceKey = (PathBuf, SystemTime, u64);
 /// first frame cannot be read keeps its normal input.
 /// `rate` is the frame rate of the preview graph (the project rate for stills).
 pub fn clip_seeks(project: &Project, at: f64, rate: f64) -> Vec<Option<render::ClipSeek>> {
-    render::clip_seek_points(project, at).into_iter().zip(&project.clips).map(|(point, clip)| match point? {
+    clip_seeks_for(project, at, rate, true)
+}
+
+fn clip_seeks_for(project: &Project, at: f64, rate: f64, exact: bool) -> Vec<Option<render::ClipSeek>> {
+    render::clip_seek_points_for(project, at, exact).into_iter().zip(&project.clips).map(|(point, clip)| match point? {
         render::SeekPoint::From(seconds) =>
             Some(render::ClipSeek::From { seconds, origin_pts: clip_origin(&clip.path, clip.source_start)? }),
         render::SeekPoint::StandIn => Some(render::ClipSeek::StandIn { frames: clip_frames(clip, rate)? }),
@@ -254,7 +280,7 @@ impl Stream {
         let seeks = clip_seeks(project, at, graph_rate);
         let job = render::prepare_live_preview_seeking(project, width, height, at, rate, &seeks)?;
         let mut cmd = media::background_ffmpeg();
-        cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-filter_complex_threads", "4"]);
+        cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-filter_complex_threads"]).arg(media::filter_threads());
         render::add_preview_inputs_seeking(&mut cmd, project, None, &seeks);
         cmd.arg(media::graph_file_option()).arg(&job.script)
             .args(["-map", "[vout]", "-an", "-ss"]).arg(format!("{at:.6}"));
@@ -444,6 +470,13 @@ mod tests {
         looks.video_effects.tilt_shift = 50.0;
         looks.video_effects.sketch = 40.0;
         looks.video_effects.mirror_h = true;
+        let mut echo = concat.clone();
+        echo.video_effects.echo = 100.0;
+        echo.video_effects.grain = 60.0;
+        echo.video_effects.vhs = 50.0;
+        echo.video_effects.auto_enhance = true;
+        echo.video_effects.s_curve = 40.0;
+        echo.video_effects.fade = 30.0;
         let mut positioned = concat.clone();
         positioned.fps = 30.0;
         positioned.clips[1].timeline_start = Some(4.5);
@@ -451,7 +484,7 @@ mod tests {
         let mut checked = 0;
         let mut failures = Vec::new();
         let mut stand_ins = 0;
-        for project in [&concat, &positioned, &single, &blurred, &looks] {
+        for project in [&concat, &positioned, &single, &blurred, &looks, &echo] {
             let duration = project.duration();
             let starts: Vec<f64> = project.clip_starts().collect();
             let mut times = vec![3.1, 4.9, 6.66, 9.03, 11.4, duration - 0.2, duration * 0.77];
@@ -461,8 +494,8 @@ mod tests {
                 let seeks = clip_seeks(project, at, project.fps);
                 if seeks.iter().all(Option::is_none) { continue; }
                 stand_ins += seeks.iter().filter(|s| matches!(s, Some(render::ClipSeek::StandIn { .. }))).count();
-                let skipped = render_still(project, 320, 180, at, || false, true).unwrap();
-                let full = render_still(project, 320, 180, at, || false, false).unwrap();
+                let skipped = render_still(project, 320, 180, at, || false, Skip::Exact).unwrap();
+                let full = render_still(project, 320, 180, at, || false, Skip::Never).unwrap();
                 if skipped != full { failures.push((project.clips.len(), at)); }
                 checked += 1;
             }

@@ -316,7 +316,11 @@ fn run(app: AppHandle, shared: Arc<(Mutex<Shared>, Condvar)>, news: Arc<Condvar>
         let native_jpeg: Option<Vec<u8>> = None;
         if superseded(&lock.lock().unwrap()) { continue; }
         let native_draft = request.draft && native_jpeg.is_some();
-        let result = native_jpeg.map_or_else(|| preview::still_jpeg_until(&project, request.width, request.height, request.at, || superseded(&lock.lock().unwrap())), Ok);
+        let result = native_jpeg.map_or_else(|| if request.draft {
+            preview::draft_jpeg_until(&project, request.width, request.height, request.at, || superseded(&lock.lock().unwrap()))
+        } else {
+            preview::still_jpeg_until(&project, request.width, request.height, request.at, || superseded(&lock.lock().unwrap()))
+        }, Ok);
         let (id, error) = {
             let mut state = lock.lock().unwrap();
             if superseded(&state) { continue; }

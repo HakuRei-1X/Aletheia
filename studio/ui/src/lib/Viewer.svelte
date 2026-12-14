@@ -2,7 +2,7 @@
   import IdleGoo from './IdleGoo.svelte';
   import CaptionHandles from './CaptionHandles.svelte';
   import { onMount } from 'svelte';
-  import { frameUrl, inTauri, onFrame, requestFrame, streamUrl, type ItemId, type ProjectView } from './api';
+  import { frameUrl, inTauri, onFrame, preroll, requestFrame, streamUrl, type ItemId, type ProjectView } from './api';
   import type { Point } from './captionPose';
 
   let {
@@ -174,6 +174,8 @@
       if (event.run_id === null && !event.cached) renderMs = event.ms;
       error = event.error;
       if (event.error) return;
+      // The settled picture is up: ready playback from here for the next Play.
+      if (event.run_id === null && !event.native_draft && !playing && !scrubbing) preroll(event.at, renderSize.w, renderSize.h);
       shownAt = event.at;
       if (!inTauri) draw(null, event.at);
       else if (event.run_id === null) {

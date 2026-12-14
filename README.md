@@ -28,9 +28,11 @@ Sl-Envy Studio.
 ## Requirements
 
 - Windows 10 or 11, x64, with the WebView2 Runtime.
-- **FFmpeg**, beside `Aletheia.exe` or on `PATH`. A shared-DLL build (for
-  example `winget install Gyan.FFmpeg.Shared`) starts much faster than a large
-  static build, which makes previews noticeably quicker.
+- **FFmpeg.** The installer includes a shared-DLL FFmpeg build beside
+  `aletheia.exe`. The portable exe needs FFmpeg beside it or on `PATH`; a
+  shared-DLL build (for example `winget install Gyan.FFmpeg.Shared`) starts in
+  about 50 ms, while a large static build takes about a second on every
+  preview and every Play.
 - Optional: Whisper (speech) and a local `.gguf` model for Céline's AI mode.
 
 ## Build from source
@@ -46,6 +48,15 @@ cargo build --manifest-path studio/Cargo.toml --release --locked
 The app is `studio/target/release/aletheia.exe`. `build_studio.cmd` runs the
 same steps and keeps local folder paths out of the release exe. Keep Vite's
 CSS minification off (the glass effects depend on it).
+
+Installer: copy `ffmpeg.exe`, `ffprobe.exe`, the FFmpeg DLLs, and the build's
+`LICENSE` and `README.txt` (as `FFmpeg-LICENSE.txt` and `FFmpeg-README.txt`)
+into `studio/ffmpeg-bundle/`, as listed in `studio/tauri.ffmpeg.conf.json`, then
+run from `studio/`:
+
+```powershell
+npx tauri bundle --bundles nsis --config tauri.nsis.conf.json --config tauri.ffmpeg.conf.json
+```
 
 Tests:
 

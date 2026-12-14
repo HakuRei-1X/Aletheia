@@ -23,6 +23,20 @@ portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
 
+## Aletheia 0.9.72 · 2026-12-14
+
+Preview engine speed, measured in the real app at 1080p (Play 2 s, Pause, Play again), 0.9.71 with the PATH static FFmpeg vs 0.9.72 installed:
+- Play after pause: 1.0–2.1 s → 4–7 ms. `player::Player::preroll` starts the playback stream while paused (called from the Viewer when a settled frame arrives) and `play` takes it when project (Arc pointer), time, size and rate match.
+- Pause to sharp frame: tilt-shift 7.6 s → about 0.6 s; glow + tilt-shift + VHS + echo 8.7 s → about 1.6 s.
+- Tilt-shift: per-pixel `blend` expression (98 ms/frame) → mask drawn once + `maskedmerge` (<1 ms).
+- Grain and VHS: `effects::noise_plate` (one noise frame, window chosen by timestamp, `grainmerge`) replaces frame-counting `noise`, so clip seeking works with them on. The look changes slightly.
+- `effects::merge_rgb_runs` joins neighbouring `format=gbrp…format=yuv420p` sections; preview FFmpeg uses up to 16 filter threads (`media::filter_threads`).
+- Auto enhance (`normalize` smoothing 24) now counts in `render::preview_history`; before, a seeked frame could differ from export.
+- The installer ships the gyan.dev FFmpeg 9.1 shared build beside the exe (`studio/tauri.ffmpeg.conf.json`, files in ignored `studio/ffmpeg-bundle/`); it starts in about 50 ms against about 1 s for the 228 MB static build. Installer 70 MB.
+- `engine/examples/fxcost.rs` times each effect's chain per frame.
+- Look → Overview has a Canvas choice (Landscape 16:9, Vertical 9:16, Square 1:1, Portrait 4:5); Deliver's "Portrait 9:16" is now "Vertical 9:16".
+- Tested: engine and studio unit tests, the ignored pixel test `clip_seeks_render_the_same_pixels_as_a_full_decode` with grain, VHS, echo, auto enhance, S-curve and fade, installer install/verify/uninstall.
+
 ## Aletheia 0.9.71 · 2026-12-14
 
 First public GitHub release (repository renamed to `HakuRei-1X/Aletheia`; the web lookup user agent and NOTICE point there). Contains the speed work below. Built with the path remaps from `build_studio.cmd`: the exe, installer and uninstaller contain no user name or local folder strings. Checked: `--follow-up`, `--frame-style`, `--lyric-phrasing` on the built exe, and a silent install, version and hash check, and uninstall of the NSIS setup in a temporary folder. Unsigned. FFmpeg is not bundled. 0.9.70 exes moved to `outputs/old`.

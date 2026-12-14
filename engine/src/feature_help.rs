@@ -383,7 +383,7 @@ impl Feature {
             Prefs("Lyrics", control) => preferences("Captions (Whisper)", control),
             Prefs(section, control) => preferences(section, control),
             Ask("delete clip") => Spotlight::new(Timeline, Some(Edit), "Delete"),
-            Ask("vertical") => workspace(Deliver, "Portrait 9:16"),
+            Ask("vertical") => workspace(Deliver, "Vertical 9:16"),
             Open(panel, control) => match panel {
                 I::Lyrics => workspace(Lyrics, control),
                 I::Style => look("Text", None, control),

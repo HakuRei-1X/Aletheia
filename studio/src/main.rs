@@ -873,7 +873,13 @@ fn edit(app: State<'_, App>, edit: Edit) -> Result<Option<Update>, String> {
 #[tauri::command]
 fn play(app: State<'_, App>, at: f64, width: u32, height: u32, muted: Option<bool>, volume: Option<f32>) -> Result<Started, String> {
     let project = app.frames.viewer_project().ok_or("Open a project first.")?;
-    app.player.play((*project).clone(), Arc::clone(&app.frames), at, width, height, muted.unwrap_or(false), volume.filter(|v| v.is_finite()).unwrap_or(0.9))
+    app.player.play(project, Arc::clone(&app.frames), at, width, height, muted.unwrap_or(false), volume.filter(|v| v.is_finite()).unwrap_or(0.9))
+}
+
+/// Paused on `at`: get playback from there ready in the background.
+#[tauri::command]
+fn preroll(app: State<'_, App>, at: f64, width: u32, height: u32) {
+    if let Some(project) = app.frames.viewer_project() { app.player.preroll(project, at, width, height); }
 }
 
 #[tauri::command]
@@ -962,7 +968,7 @@ fn main() {
                 _ => responder.respond(missing()),
             }
         })
-        .invoke_handler(tauri::generate_handler![exact::prepare_exact, exact::discard_exact, exact::exact_source, references::lookup_reference, references::has_web_search, safety_report::report_host, safety_report::send_safety_report, tracks::apply_tracks, preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, cancel_celine, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, pick_videos, import_paths, recent_projects, autosaves, rename_autosave, remove_autosave, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, celine_glass, drag, edit, copy_clip, inspect, waveform, filmstrip, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted, set_preview_volume])
+        .invoke_handler(tauri::generate_handler![exact::prepare_exact, exact::discard_exact, exact::exact_source, references::lookup_reference, references::has_web_search, safety_report::report_host, safety_report::send_safety_report, tracks::apply_tracks, preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, cancel_celine, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, pick_videos, import_paths, recent_projects, autosaves, rename_autosave, remove_autosave, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, preroll, celine_glass, drag, edit, copy_clip, inspect, waveform, filmstrip, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted, set_preview_volume])
         .run(tauri::generate_context!())
         .expect("Aletheia could not start");
 }

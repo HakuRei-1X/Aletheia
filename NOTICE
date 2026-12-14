@@ -20,7 +20,11 @@ Third-party components:
 - Rust crates and npm packages listed in Cargo.lock, studio/Cargo.lock and
   studio/ui/package-lock.json, under their own licenses.
 - FFmpeg is not part of this repository. It is run as a separate program.
-  Builds from gyan.dev are licensed under the GPL v3; anyone who ships FFmpeg
-  with this app must follow FFmpeg's license, including offering its source.
+  The Windows installer ships the unmodified FFmpeg 9.1 shared build from
+  gyan.dev (https://www.gyan.dev/ffmpeg/builds/), licensed under the GPL v3,
+  as separate files with its LICENSE and README (FFmpeg-LICENSE.txt,
+  FFmpeg-README.txt). Source: https://github.com/FFmpeg/FFmpeg/commit/74e4393595
+  and the gyan.dev build page for the library versions it was built with.
+  Anyone who ships FFmpeg with this app must follow FFmpeg's license.
 - Optional local AI runtimes (llama.cpp, whisper.cpp) and models are not part
   of this repository and keep their own licenses.

@@ -258,7 +258,7 @@ export const outputSizes = [
   { id: '720p', name: '720p', width: 1280, height: 720 },
   { id: '1080p', name: '1080p', width: 1920, height: 1080 },
   { id: '1440p', name: '1440p', width: 2560, height: 1440 },
-  { id: '9:16', name: 'Portrait 9:16', width: 1080, height: 1920 },
+  { id: '9:16', name: 'Vertical 9:16', width: 1080, height: 1920 },
   { id: '1:1', name: 'Square 1:1', width: 1080, height: 1080 },
   { id: '4:5', name: 'Portrait 4:5', width: 1080, height: 1350 },
 ] as const;
@@ -391,6 +391,11 @@ export async function onNotice(f: (text: string) => void): Promise<() => void> {
 export async function save(saveAs: boolean): Promise<Update | null> {
   if (!inTauri) return demo.update('Saved locally');
   return invoke<Update | null>('save', { saveAs });
+}
+
+/** Paused on `at`: lets the app start playback from there in the background. */
+export function preroll(at: number, width: number, height: number) {
+  if (inTauri) void invoke('preroll', { at, width: Math.round(width), height: Math.round(height) }).catch(() => {});
 }
 
 export function requestFrame(at: number, width: number, height: number, draft = false) {

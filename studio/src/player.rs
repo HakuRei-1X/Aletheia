@@ -123,16 +123,40 @@ struct Run {
     position: Arc<Mutex<f64>>,
 }
 
+/// Playback already started while paused: FFmpeg has launched, decoded and
+/// drawn the first picture, and waits on its full pipe until Play.
+struct PreRoll {
+    project: Arc<Project>,
+    at: f64,
+    size: (u32, u32),
+    rate: f64,
+    stream: preview::Stream,
+    first: Vec<u8>,
+}
+
+impl PreRoll {
+    fn matches(&self, project: &Arc<Project>, at: f64, size: (u32, u32), rate: f64) -> bool {
+        Arc::ptr_eq(&self.project, project) && (self.at - at).abs() < 1e-9 && self.size == size && self.rate == rate
+    }
+}
+
 pub struct Player {
     app: AppHandle,
     audio: Audio,
     next_id: AtomicU32,
     run: Arc<Mutex<Option<Run>>>,
+    preroll: Arc<Mutex<Option<PreRoll>>>,
+    preroll_wanted: Arc<AtomicU32>,
+}
+
+fn start_at(project: &Project, at: f64) -> f64 {
+    if at >= project.duration() - 0.05 { 0.0 } else { at.max(0.0) }
 }
 
 impl Player {
     pub fn start(app: AppHandle) -> Self {
-        Self { audio: Audio::start(app.clone()), app, next_id: AtomicU32::new(1), run: Arc::default() }
+        Self { audio: Audio::start(app.clone()), app, next_id: AtomicU32::new(1), run: Arc::default(),
+            preroll: Arc::default(), preroll_wanted: Arc::default() }
     }
 
     /// Call after every project change so the sound is ready by the time Play is pressed.
@@ -161,12 +185,39 @@ impl Player {
         let _ = self.audio.0.send(AudioCmd::Volume(volume));
     }
 
-    pub fn play(&self, project: Project, frames: Arc<Frames>, at: f64, width: u32, height: u32, muted: bool, volume: f32) -> Result<Started, String> {
+    /// While paused on `at`, starts the playback stream in the background so
+    /// Play shows motion at once. Waits briefly so a paused picture or the
+    /// next seek goes first; a newer request or Play replaces it.
+    pub fn preroll(&self, project: Arc<Project>, at: f64, width: u32, height: u32) {
+        if project.duration() <= 0.0 || !at.is_finite() { return; }
+        let wanted = self.preroll_wanted.fetch_add(1, Ordering::SeqCst) + 1;
+        let (slot, latest, run) = (Arc::clone(&self.preroll), Arc::clone(&self.preroll_wanted), Arc::clone(&self.run));
+        let _ = thread::Builder::new().name("studio-preroll".into()).spawn(move || {
+            thread::sleep(Duration::from_millis(250));
+            let current = || latest.load(Ordering::SeqCst) == wanted && run.lock().unwrap().is_none();
+            if !current() { return; }
+            let at = start_at(&project, at);
+            let size = fit_preview(width, height);
+            let rate = project.fps.clamp(1.0, MAX_FPS);
+            if slot.lock().unwrap().as_ref().is_some_and(|ready| ready.matches(&project, at, size, rate)) { return; }
+            // Close an outdated one first: one waiting FFmpeg at a time.
+            slot.lock().unwrap().take();
+            let Ok(mut stream) = preview::Stream::start(&project, size.0, size.1, at, rate) else { return };
+            let Ok(Some(first)) = stream.next_jpeg() else { return };
+            if current() { *slot.lock().unwrap() = Some(PreRoll { project, at, size, rate, stream, first }); }
+        });
+    }
+
+    pub fn play(&self, viewer: Arc<Project>, frames: Arc<Frames>, at: f64, width: u32, height: u32, muted: bool, volume: f32) -> Result<Started, String> {
+        let project = (*viewer).clone();
         let duration = project.duration();
         if duration <= 0.0 { return Err("The project has no timeline yet.".into()); }
         let mut slot = self.run.lock().unwrap();
         if let Some(run) = slot.take() { self.stop(run); }
-        let at = if at >= duration - 0.05 { 0.0 } else { at.max(0.0) };
+        let at = start_at(&project, at);
+        self.preroll_wanted.fetch_add(1, Ordering::SeqCst);
+        let ready = self.preroll.lock().unwrap().take()
+            .filter(|ready| ready.matches(&viewer, at, fit_preview(width, height), project.fps.clamp(1.0, MAX_FPS)));
         let _ = self.audio.0.send(AudioCmd::Refresh(project.clone()));
         self.set_muted(muted);
         self.set_volume(volume);
@@ -178,7 +229,7 @@ impl Player {
         let (app, audio) = (self.app.clone(), self.audio.clone());
         let live = Arc::clone(&self.run);
         if let Err(error) = thread::Builder::new().name("studio-playback".into()).spawn(move || {
-            let error = stream(&project, &frames, &audio, at, width, height, &stop, &position, run_id).err();
+            let error = stream(&project, &frames, &audio, at, width, height, &stop, &position, run_id, ready).err();
             let mut live = live.lock().unwrap();
             if live.as_ref().is_some_and(|run| run.id == run_id) {
                 let run = live.take().unwrap();
@@ -210,14 +261,20 @@ impl Player {
 
 #[allow(clippy::too_many_arguments)]
 fn stream(project: &Project, frames: &Frames, audio: &Audio, at: f64, width: u32, height: u32,
-          stop: &Arc<AtomicBool>, position: &Mutex<f64>, run_id: u32) -> Result<(), String> {
+          stop: &Arc<AtomicBool>, position: &Mutex<f64>, run_id: u32, mut ready: Option<PreRoll>) -> Result<(), String> {
     let mut rate = project.fps.clamp(1.0, MAX_FPS);
     let mut at = at;
     let (width,height)=fit_preview(width,height);
     'render: loop {
-        let mut stream = preview::Stream::start(project, width, height, at, rate)?;
+        let (mut stream, first) = match ready.take() {
+            Some(ready) => (ready.stream, ready.first),
+            None => {
+                let mut stream = preview::Stream::start(project, width, height, at, rate)?;
+                let first = stream.next_jpeg()?.ok_or("Could not render the first preview frame.")?;
+                (stream, first)
+            }
+        };
         let duration = project.duration();
-        let first = stream.next_jpeg()?.ok_or("Could not render the first preview frame.")?;
         if stop.load(Ordering::SeqCst) { return Ok(()); }
         frames.show(first, at, run_id);
         let sound = audio.play_when_ready(at, stop)?;

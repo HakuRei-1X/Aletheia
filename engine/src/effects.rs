@@ -159,6 +159,14 @@ impl Default for VideoEffects {
 
 impl VideoEffects {
     /// Strength passed to FFmpeg's temporal uniform noise filter.
+    /// The echo-trail decay passed to FFmpeg's lagfun, as the graph rounds it.
+    pub fn echo_decay(&self) -> Option<f64> {
+        (self.echo > 0.5).then(|| ((0.5 + self.echo.clamp(0.0, 100.0) / 100.0 * 0.45) * 1000.0).round() / 1000.0)
+    }
+
+/// Frames of history the auto-enhance normalizer smooths over.
+    pub fn enhance_history(&self) -> Option<u32> { self.auto_enhance.then_some(24) }
+
     pub fn grain_strength(&self) -> Option<f64> {
         (self.grain > 0.5).then_some(self.grain * 0.6)
     }
@@ -296,6 +304,41 @@ colorchannelmixer=rr={r:.3}:gg={g:.3}:bb={b:.3}{rainbow},split=3[nz1][nz2][nz3];
 [nzb]format=gbrp,colorchannelmixer=rr={keep:.3}:gg={keep:.3}:bb={keep:.3}[nzd];[nzd][nzg]{mix},format=yuv420p")
 }
 
+/// Film-style noise that depends only on each frame's time, never on how
+/// many frames came before, so a preview may start decoding anywhere and
+/// still match the export. One noise frame twice the picture size is made
+/// once; every frame shows a window of it chosen from its timestamp, added
+/// around mid grey (`grainmerge`: A + B - 128, as `noise` adds to A).
+fn noise_plate(width: u32, height: u32, strength: f64, flags: &str, tag: &str) -> String {
+    let (half_w, half_h) = ((width / 2).max(1), (height / 2).max(1));
+    let tick = "floor(t*1000+0.5)";
+    format!("format=yuv420p,split=2[{tag}a][{tag}b];\
+color=c=black:s={}x{}:r=1:d=1,format=yuv420p,lutyuv=y=128:u=128:v=128,noise=alls={strength:.1}{flags}[{tag}n];\
+[{tag}b][{tag}n]overlay=x='-2*mod({tick}*7919,{half_w})':y='-2*mod({tick}*104729,{half_h})':eval=frame:format=yuv420[{tag}c];\
+[{tag}a][{tag}c]blend=all_mode=grainmerge", width * 2, height * 2)
+}
+
+/// Joins neighbouring RGB sections (`format=gbrp,…,format=yuv420p`) so the
+/// picture is converted to RGB and back once instead of once per effect.
+pub fn merge_rgb_runs(filters: &mut Vec<String>) {
+    const HEAD: &str = "format=gbrp,";
+    const TAIL: &str = ",format=yuv420p";
+    let simple = |f: &str| f.starts_with(HEAD) && f.ends_with(TAIL) && !f.contains('[') && !f.contains(';');
+    let mut merged: Vec<String> = Vec::with_capacity(filters.len());
+    for filter in filters.drain(..) {
+        if let Some(last) = merged.last_mut() {
+            if simple(last) && simple(&filter) {
+                last.truncate(last.len() - TAIL.len());
+                last.push(',');
+                last.push_str(&filter[HEAD.len()..]);
+                continue;
+            }
+        }
+        merged.push(filter);
+    }
+    *filters = merged;
+}
+
 impl VideoEffects {
     pub fn filters(&self, width: u32, height: u32) -> Vec<String> { self.filters_timed(width, height, &[]) }
 
@@ -381,8 +424,13 @@ impl VideoEffects {
         }
         if self.tilt_shift > 0.5 {
             let sigma = 2.0 + self.tilt_shift.clamp(0.0, 100.0) / 100.0 * 14.0 * scale;
-            filters.push(format!("split=2[tsa][tsb];[tsb]gblur=sigma={sigma:.2}[tsc];\
-[tsa][tsc]blend=all_expr='A+(B-A)*min(1,max(0,(abs(Y/H-0.5)-0.14)*3.2))',format=yuv420p"));
+            // The blur weight depends only on the row, so the mask is drawn
+            // once and reused for every frame (a per-pixel blend expression
+            // cost about 100 ms a frame at 1080p).
+            let mask = "255*min(1,max(0,(abs(Y/H-0.5)-0.14)*3.2))";
+            filters.push(format!("format=yuv420p,split=2[tsa][tsb];[tsb]gblur=sigma={sigma:.2}[tsc];\
+color=c=black:s={width}x{height}:r=1:d=1,format=yuv420p,geq=lum='{mask}':cb='{mask}':cr='{mask}'[tsm];\
+[tsa][tsc][tsm]maskedmerge,format=yuv420p"));
         }
         if self.glow > 0.5 {
             let g = self.glow.clamp(0.0, 100.0) / 100.0;
@@ -393,14 +441,15 @@ impl VideoEffects {
             filters.push(format!("split=2[ska][skb];[skb]format=gray,edgedetect=low=0.06:high=0.2,negate,format=yuv420p[skc];\
 [ska][skc]blend=c0_mode=multiply:c0_opacity={:.3}:c1_opacity=0:c2_opacity=0", self.sketch.clamp(0.0, 100.0) / 100.0));
         }
-        if self.echo > 0.5 {
-            filters.push(format!("lagfun=decay={:.3}", 0.5 + self.echo.clamp(0.0, 100.0) / 100.0 * 0.45));
+        if let Some(decay) = self.echo_decay() {
+            filters.push(format!("lagfun=decay={decay:.3}"));
         }
         if self.vhs > 0.5 {
             let v = self.vhs.clamp(0.0, 100.0) / 100.0;
             let shift = ((1.0 + 5.0 * v) * scale).round_ties_even() as i32;
             filters.push(format!("chromashift=crh={}:cbh={shift},gblur=sigma={:.2}:steps=1,\
-drawgrid=y=0:h={}:t=1:c=black@{:.3},noise=alls={:.1}:allf=t", -shift, 0.3 + 0.7 * v, ((4.0 * scale).round() as i32).max(2), 0.12 + 0.28 * v, 6.0 + 14.0 * v));
+drawgrid=y=0:h={}:t=1:c=black@{:.3},{}", -shift, 0.3 + 0.7 * v, ((4.0 * scale).round() as i32).max(2), 0.12 + 0.28 * v,
+                noise_plate(width, height, 6.0 + 14.0 * v, "", "vhn")));
         }
         let (even_w, even_h) = (width / 2 * 2, height / 2 * 2);
         if self.mirror_h {
@@ -420,7 +469,7 @@ drawgrid=y=0:h={}:t=1:c=black@{:.3},noise=alls={:.1}:allf=t", -shift, 0.3 + 0.7 
             filters.push(format!("format=gbrp,rgbashift=rh=-{px}:bh={px},format=yuv420p"));
         }
         if self.sharpen > 0.5 { filters.push(format!("unsharp=lx=5:ly=5:la={:.3}", self.sharpen/50.0)); }
-        if let Some(noise) = self.grain_strength() { filters.push(format!("noise=alls={noise:.1}:allf=t+u")); }
+        if let Some(noise) = self.grain_strength() { filters.push(noise_plate(width, height, noise, ":allf=u", "grn")); }
         if self.vignette > 0.5 { filters.push(format!("vignette=angle={:.4}", std::f64::consts::PI*(0.5-self.vignette*0.00375))); }
         filters
     }
@@ -532,7 +581,11 @@ mod tests {
         let ours = style.filters(640,360).join(",");
         assert!(ours.contains("[nzd][nzg]blend=all_mode=screen"));
         let neon = neon_edges(&style, 360, &[]);
-        assert_eq!(ours.replace(&neon, old_edge), reference);
+        // Grain is now time-seeded (noise_plate) so previews can seek; the
+        // reference used frame-counting temporal noise.
+        let grain = noise_plate(640, 360, style.grain_strength().unwrap(), ":allf=u", "grn");
+        let grain_strength = style.grain_strength().unwrap();
+        assert_eq!(ours.replace(&neon, old_edge).replace(&grain, &format!("noise=alls={grain_strength:.1}:allf=t+u")), reference);
         assert_eq!(adj.filters(640,360).join(","),fixture["adjust_filters"].as_str().unwrap());
     }
     #[test]

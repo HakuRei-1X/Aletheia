@@ -1193,9 +1193,11 @@ pub enum SeekPoint { From(f64), StandIn }
 /// Clips whose history before a preview time cannot change the picture: no
 /// temporal noise, no echo trails, no speed ranges and no AI mattes (their
 /// mask movie runs on its own clock).
-fn clip_seeks_allowed(project: &Project) -> bool {
-    let fx = &project.video_effects;
-    project.show_video && project.slows.is_empty() && fx.grain <= 0.5 && fx.echo <= 0.5 && fx.vhs <= 0.5
+/// A draft (scrub) picture may also skip frames under temporal noise, whose
+/// pattern then differs from export; the settled Exact frame never does.
+fn clip_seeks_allowed(project: &Project, _exact: bool) -> bool {
+    // Grain and VHS noise follow each frame's time (see effects::noise_plate).
+    project.show_video && project.slows.is_empty()
         && project.clips.iter().all(|c| c.chroma_key.as_ref().is_none_or(|k| k.ai.is_none()) && c.fps > 0.0)
 }
 
@@ -1204,7 +1206,15 @@ fn clip_seeks_allowed(project: &Project) -> bool {
 /// back; three frames cover FPS conversion.
 fn preview_history(project: &Project) -> f64 {
     let tick = 1.0 / project.fps.max(1.0);
-    if project.motion_blur { 1.0 + 12.0 * tick } else { 3.0 * tick }
+    let shutter = if project.motion_blur { 1.0 + 12.0 * tick } else { 3.0 * tick };
+    // Echo trails (lagfun) keep max(new, old × decay). Once decay^n × 255 is
+    // below one level, an older frame can no longer change a pixel.
+    let echo = project.video_effects.echo_decay().map_or(0.0, |decay| {
+        ((1.0_f64 / 256.0).ln() / decay.ln()).ceil() * tick + 3.0 * tick
+    });
+    // Auto enhance smooths its levels over the previous frames.
+    let enhance = project.video_effects.enhance_history().map_or(0.0, |frames| (frames as f64 + 3.0) * tick);
+    shutter.max(echo).max(enhance)
 }
 
 /// For a preview that starts at timeline time `at`, the source time each clip
@@ -1212,7 +1222,12 @@ fn preview_history(project: &Project) -> f64 {
 /// before `at`, and a clip that ends earlier keeps its last second so its
 /// segment still ends at the same time. Small skips are not worth a seek.
 pub fn clip_seek_points(project: &Project, at: f64) -> Vec<Option<SeekPoint>> {
-    if !at.is_finite() || !clip_seeks_allowed(project) { return vec![None; project.clips.len()]; }
+    clip_seek_points_for(project, at, true)
+}
+
+/// `exact: false` is for draft pictures (see `clip_seeks_allowed`).
+pub fn clip_seek_points_for(project: &Project, at: f64, exact: bool) -> Vec<Option<SeekPoint>> {
+    if !at.is_finite() || !clip_seeks_allowed(project, exact) { return vec![None; project.clips.len()]; }
     let history = preview_history(project);
     // `concat` places each clip after the previous one using that clip's frame
     // count, so in a concatenated timeline only the clip on screen may skip
@@ -1279,9 +1294,9 @@ fn build_graph_at(
     if project.show_adjustments {
         for adjustment in &project.adjustments { effects.extend(adjustment.filters(w, h)); }
     }
+    crate::effects::merge_rgb_runs(&mut effects);
     // Temporal noise advances its own state, while the other effects use the retained timestamps.
-    let skip_before = preview_at.filter(|_| project.video_effects.grain <= 0.5)
-        .and_then(|at| preview_prefix_to_skip(project, at));
+    let skip_before = preview_at.and_then(|at| preview_prefix_to_skip(project, at));
     let prefix_trim = skip_before.map(|start| format!(",trim=start={start:.6}"))
         .unwrap_or_default();
     let mut graph = Vec::new();
@@ -1688,7 +1703,7 @@ fn preview_prefix_to_skip(project: &Project, at: f64) -> Option<f64> {
     // Trim after FPS conversion to keep the same frames and timestamps even
     // with variable-rate media. Give the shutter all its history before -ss.
     let blur_history = if project.motion_blur { 12.0 / project.fps } else { 0.0 };
-    let start = at - 1.0 - blur_history;
+    let start = at - (1.0 + blur_history).max(preview_history(project) + 1.0 / project.fps.max(1.0));
     (start > 1.0).then_some(start)
 }
 
