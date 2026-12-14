@@ -23,6 +23,18 @@ portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
 
+## Aletheia 0.9.75 · 2026-12-14
+
+Local Windows build on `studio-0.9`. The installer and executable are in the workspace outputs folder. The previous 0.9.74 pair is in outputs/old. No GitHub release or automatic update was published.
+
+- A private render copy joins contiguous pieces of the same source for preview, mixing and export. Timeline splits remain selectable and undoable. Gaps, fades at cuts, speed changes, source changes, timed speed ranges and keyed clips keep separate boundaries.
+- On a blank tail, audio advances the playhead without a picture decoder. A caption-only seek preserves the frame grid and ASS timestamps. A seek to the end of a video-only edit keeps the last frame.
+- Undo retires stale mixes, frame probes and pre-roll. FFmpeg preview helpers share a 2 GiB Windows job limit when assignment succeeds. This excludes WebView2, GPU memory, export and AI. Escape stops playback. A stalled movie falls back after 3.5 seconds, and a stuck preview stops after 12 seconds without progress.
+- Céline uses the user's alignment and lead-in for newly generated lines. New settings default to 250 ms. Saved preferences and existing captions stay intact. Music transcription retries up to 30 seconds of a missing opening when a gap of at least eight seconds contains signal. A silent file produces no captions. The original two MP3 files were unavailable. The bundled Small model recovered a controlled quiet opening at 1 s and a louder phrase at 28 s, and kept a silent intro empty.
+- The four-cut test measured median Play to first advancing timecode over six runs per build. Versions 0.9.72, 0.9.73, 0.9.74 and 0.9.75 took 1,208, 1,319, 1,227.5 and 352 ms respectively. All used the same clip, audio fixture, two captions and FFmpeg. This measures startup only. One 0.9.75 run took 1,051 ms.
+- Two Windows passes through the 100-cut project resumed playback on all 20 Undo/Redo attempts, with a median of 364 ms. One monitored pass peaked at 290.6 MiB sampled FFmpeg working set. The original whole-PC lockup was not deliberately reproduced.
+- Verification passed 181 engine tests, 14 extra FFmpeg and Windows integration checks, 78 Studio tests, 80 Classic tests and 49 UI tests. Svelte reported zero errors and warnings. All six pages opened in the extracted build. Verified the executable and 85 bundled resources against the build. No in-place install on Rei's PC.
+
 ## Aletheia 0.9.74 · 2026-12-14
 
 - Updates (`studio/src/updater.rs`, `UpdateNotice.svelte`): once a day (Settings → Interface → "Check for updates once a day", on by default; "Check for updates" forces it) the app reads https://api.github.com/repos/HakuRei-1X/Aletheia/releases/latest, takes the `Aletheia-Setup.exe` asset and its GitHub `digest` (falls back to the SHA-256 line in the notes), downloads with curl into `data_dir()/updates`, checks SHA-256 with certutil, autosaves the project (`history.sync(true)`) and runs the installer with `/P /UPDATE /R` (passive, relaunches). Portable copies (no `uninstall.exe` beside the exe) only open the release page. "Later" mutes that version for the daily check. `ALETHEIA_UPDATE_FEED` (https or file URL) is a test hook. Tested end to end with a fake 0.9.99 file feed.
