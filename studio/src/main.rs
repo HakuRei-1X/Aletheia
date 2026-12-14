@@ -19,6 +19,7 @@ mod player;
 mod speech;
 mod tracks;
 mod view;
+mod whisper_models;
 
 use edit::{update, DragRequest, DragResult, Edit, Session, Update};
 use frames::Frames;
@@ -336,6 +337,31 @@ fn pick_srt() -> Result<Option<Vec<sl_envy_engine::model::Lyric>>,String> {
     let lines = sl_envy_engine::srt::parse_srt(&text);
     if lines.is_empty() { return Err("That file has no captions in it.".into()); }
     Ok(Some(lines))
+}
+
+#[derive(serde::Deserialize)]
+struct WrittenLine { start: f64, end: f64, text: String }
+
+/// Lyrics the user wrote and timed by hand (no AI), as one undoable step.
+#[tauri::command]
+fn set_lyrics(app: State<'_, App>, lines: Vec<WrittenLine>) -> Result<Update, String> {
+    let mut cues = Vec::new();
+    for line in lines {
+        let text = line.text.trim();
+        if text.is_empty() || !line.start.is_finite() || !line.end.is_finite() { continue; }
+        let start = line.start.max(0.0);
+        let end = line.end.max(start + 0.05);
+        cues.push(serde_json::from_value::<sl_envy_engine::model::Lyric>(serde_json::json!({ "start": start, "end": end, "text": text }))
+            .map_err(|e| e.to_string())?);
+    }
+    if cues.is_empty() { return Err("Write at least one line.".into()); }
+    cues.sort_by(|a, b| a.start.total_cmp(&b.start));
+    with_session(&app, |session| {
+        if session.project.lock_lyrics { return Err("The lyrics are locked.".into()); }
+        replace_lyrics(session, cues);
+        refresh_project(&app, session);
+        Ok(update(session))
+    })
 }
 
 /// Replaces the captions with an .srt file, as one undoable step.
@@ -968,7 +994,7 @@ fn main() {
                 _ => responder.respond(missing()),
             }
         })
-        .invoke_handler(tauri::generate_handler![exact::prepare_exact, exact::discard_exact, exact::exact_source, references::lookup_reference, references::has_web_search, safety_report::report_host, safety_report::send_safety_report, tracks::apply_tracks, preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, cancel_celine, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, pick_videos, import_paths, recent_projects, autosaves, rename_autosave, remove_autosave, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, preroll, celine_glass, drag, edit, copy_clip, inspect, waveform, filmstrip, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted, set_preview_volume])
+        .invoke_handler(tauri::generate_handler![exact::prepare_exact, exact::discard_exact, exact::exact_source, references::lookup_reference, references::has_web_search, safety_report::report_host, safety_report::send_safety_report, tracks::apply_tracks, preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, cancel_celine, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, pick_videos, import_paths, recent_projects, autosaves, rename_autosave, remove_autosave, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, preroll, set_lyrics, whisper_models::download_whisper_model, whisper_models::cancel_whisper_download, celine_glass, drag, edit, copy_clip, inspect, waveform, filmstrip, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted, set_preview_volume])
         .run(tauri::generate_context!())
         .expect("Aletheia could not start");
 }

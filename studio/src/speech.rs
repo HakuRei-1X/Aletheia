@@ -105,6 +105,8 @@ pub struct PrefsView {
     pub models: Vec<String>,
     /// Where whisper-cli was found, if anywhere.
     pub speech: Option<String>,
+    /// Larger models that can be downloaded into that folder: (id, bytes).
+    pub downloads: Vec<(String, u64)>,
 }
 
 fn load_object(path: &Path) -> Result<PrefChanges, String> {
@@ -150,9 +152,10 @@ pub fn view() -> PrefsView {
 
 fn view_with(prefs: Prefs) -> PrefsView {
     let dir = transcribe::speech_dir();
-    let models = dir.as_deref().map(transcribe::installed_models).unwrap_or_default()
+    let models: Vec<String> = dir.as_deref().map(transcribe::installed_models).unwrap_or_default()
         .iter().map(|m| transcribe::model_label(m).to_string()).collect();
-    PrefsView { prefs, models, speech: dir.map(|d| d.display().to_string()) }
+    let downloads = if dir.is_some() { crate::whisper_models::missing(&models).into_iter().map(|(id, bytes)| (id.to_string(), bytes)).collect() } else { Vec::new() };
+    PrefsView { prefs, models, speech: dir.map(|d| d.display().to_string()), downloads }
 }
 
 fn owned_fields(prefs: &Prefs) -> Result<PrefChanges, String> {

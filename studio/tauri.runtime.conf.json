@@ -1,0 +1,13 @@
+{
+  "bundle": {
+    "resources": {
+      "runtime-bundle/assistant/": "assistant/",
+      "runtime-bundle/speech/": "speech/",
+      "runtime-bundle/foreground-ai/": "foreground-ai/",
+      "runtime-bundle/licenses/": "licenses/"
+    },
+    "windows": {
+      "nsis": { "compression": "zlib" }
+    }
+  }
+}

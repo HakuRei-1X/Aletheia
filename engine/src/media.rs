@@ -3,8 +3,19 @@ use std::{path::{Path,PathBuf}, process::Command};
 
 /// Threads for one preview filter graph: the colour conversions and blurs
 /// scale well with cores (S-curve: 8.7 ms a 1080p frame on 4, 1.8 on 16).
+/// Two cores stay free so the sound output and the window never starve.
 pub fn filter_threads() -> String {
-    std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(4, 16).to_string()
+    std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).clamp(2, 16).to_string()
+}
+
+/// Runs a background helper (not something the user waits on) at idle CPU
+/// priority, so it never competes with playback, sound or the preview.
+pub fn idle_priority(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)] {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000 | 0x00000040);
+    }
+    cmd
 }
 
 pub fn ffmpeg_path() -> PathBuf {

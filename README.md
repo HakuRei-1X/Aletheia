@@ -33,7 +33,11 @@ Sl-Envy Studio.
   shared-DLL build (for example `winget install Gyan.FFmpeg.Shared`) starts in
   about 50 ms, while a large static build takes about a second on every
   preview and every Play.
-- Optional: Whisper (speech) and a local `.gguf` model for Céline's AI mode.
+- The installer also includes Céline's local AI (Qwen2.5 1.5B on llama.cpp),
+  Whisper Small for lyrics and captions, and the foreground AI for gameplay
+  masks. Whisper Medium and Large download from Settings when you pick them.
+  The portable exe needs these folders (`assistant`, `speech`,
+  `foreground-ai`) beside it.
 
 ## Build from source
 
@@ -54,8 +58,12 @@ Installer: copy `ffmpeg.exe`, `ffprobe.exe`, the FFmpeg DLLs, and the build's
 into `studio/ffmpeg-bundle/`, as listed in `studio/tauri.ffmpeg.conf.json`, then
 run from `studio/`:
 
+For the full installer, also put the `assistant`, `speech` (with
+`ggml-small-q5_1.bin` only), `foreground-ai` and `licenses` folders in
+`studio/runtime-bundle/` (see `studio/tauri.runtime.conf.json`), then run:
+
 ```powershell
-npx tauri bundle --bundles nsis --config tauri.nsis.conf.json --config tauri.ffmpeg.conf.json
+npx tauri bundle --bundles nsis --config tauri.nsis.conf.json --config tauri.ffmpeg.conf.json --config tauri.runtime.conf.json
 ```
 
 Tests:

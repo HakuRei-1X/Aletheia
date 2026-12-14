@@ -48,7 +48,7 @@ import Welcome from './lib/Welcome.svelte';
   import ShortcutHelp from './lib/ShortcutHelp.svelte';
   import { editorConversation } from './lib/celineConversation';
   import { findStudioControl, highlightStudioControl, waitForStudioControl } from './lib/spotlight';
-  import { applyLyricsDraft, detectBeats, generateCaptions, cancelCaptions, preferences, setPreferences, setPreviewMuted, setPreviewVolume, toggleFullscreen, type Prefs } from './lib/api';
+  import { applyLyricsDraft, setLyrics, detectBeats, generateCaptions, cancelCaptions, preferences, setPreferences, setPreviewMuted, setPreviewVolume, toggleFullscreen, type Prefs } from './lib/api';
   import { cancelGameplayMask, gameplayMaskProgress, generateGameplayMask, type GameplayActivity, type GameplaySubject } from './lib/api';
   import { parseTimecode, timecode } from './lib/time';
   import type { Point } from './lib/captionPose';
@@ -338,6 +338,14 @@ import Welcome from './lib/Welcome.svelte';
     auditionEnd = Math.min(end, project.duration);
     await play();
   }
+  async function writeLyrics(lines: { start: number; end: number; text: string }[]) {
+    await stop();
+    current = await setLyrics(lines);
+    selected = null;
+    refresh++;
+    say(`Added ${lines.length} lyric line${lines.length === 1 ? '' : 's'}. Undo brings the old ones back.`);
+  }
+
   async function applyTranscript(id: number) {
     await stop();
     current = await applyLyricsDraft(id);
@@ -1195,7 +1203,7 @@ import Welcome from './lib/Welcome.svelte';
     {/if}
     {:else if pane === 'Lyrics' && project}
     <Lyrics bind:this={lyricsPanel} {project} bind:playhead={() => playhead, seekTo} bind:selected bind:chosenLines bind:anchor={lyricAnchor} onedit={change} onaudition={audition}
-      onprefs={() => (prefsOpen = true)} onapply={applyTranscript} />
+      onprefs={() => (prefsOpen = true)} onapply={applyTranscript} onwrite={writeLyrics} />
     {:else if pane === 'Look' && project}
     <Look {frame} onframe={changeFrame} bind:this={lookPanel} {project} {selected} {playhead} onedit={change} onselect={(item) => (selected = item)} onimport={() => addMedia()}
       {gameplayMask} ongameplay={analyzeGameplay} oncancelgameplay={stopGameplay} />

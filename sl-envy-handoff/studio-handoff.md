@@ -23,6 +23,16 @@ portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
 
+## Aletheia 0.9.73 · 2026-12-14
+
+Fixes from a user report on 0.9.72, plus a complete installer.
+- Black preview / stalled Play after adding long clips: `preview::clip_frames` (frame counts for concat stand-ins) decoded the whole clip synchronously when a still or Play needed it (25.6 s for a 2-minute 144 fps HEVC clip). Stills and Play now only use counts the warm-up already made (`count: false`); the warm-up runs one at a time at idle priority (`media::idle_priority`), on the GPU decoder first (same count) with a CPU fallback.
+- Sound: preview FFmpeg leaves two cores free (`media::filter_threads`).
+- Library: the Medal place lists from the Medal folder itself (`library::medal_root`, not just `Clips`), and skips `Thumbnails`, dot folders, `Temp` and `thumbnail-*` posters.
+- Lyrics → "Write lyrics yourself": paste lines, then Tap along (Next line / Enter as each line starts) or Spread evenly (on beats when detected); `set_lyrics` replaces the lyrics as one undoable step. No AI.
+- Settings → Whisper: Download Medium / Large v3 Turbo / Large v3 (`whisper_models.rs`): curl from whisper.cpp's Hugging Face repo at a pinned revision, SHA-256 checked with certutil, into the speech folder.
+- Installer now carries `assistant` (llama.cpp + Qwen2.5 1.5B), `speech` (whisper.cpp + Small), `foreground-ai` (CLIPSeg + ONNX Runtime) and `licenses` via `studio/tauri.runtime.conf.json` (files in ignored `studio/runtime-bundle/`, from `D:\SlEnvyOfflineBuild\runtime`). NSIS compression is zlib for the large models.
+
 ## Aletheia 0.9.72 · 2026-12-14
 
 Preview engine speed, measured in the real app at 1080p (Play 2 s, Pause, Play again), 0.9.71 with the PATH static FFmpeg vs 0.9.72 installed:

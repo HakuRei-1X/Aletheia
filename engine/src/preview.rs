@@ -163,14 +163,16 @@ fn clip_seeks_for(project: &Project, at: f64, rate: f64, exact: bool) -> Vec<Opt
     render::clip_seek_points_for(project, at, exact).into_iter().zip(&project.clips).map(|(point, clip)| match point? {
         render::SeekPoint::From(seconds) =>
             Some(render::ClipSeek::From { seconds, origin_pts: clip_origin(&clip.path, clip.source_start)? }),
-        render::SeekPoint::StandIn => Some(render::ClipSeek::StandIn { frames: clip_frames(clip, rate)? }),
+        // Never count frames while someone waits: use a count the warm-up
+        // already made, else decode that clip from its start as before.
+        render::SeekPoint::StandIn => Some(render::ClipSeek::StandIn { frames: clip_frames(clip, rate, false)? }),
     }).collect()
 }
 
 /// How many frames a clip's chain gives the graph's `concat` at `rate`: the
 /// same trim, timestamps and FPS conversion as the render graph, counted
 /// after a full decode. Probed once per file version, cut and rate.
-fn clip_frames(clip: &crate::model::Clip, rate: f64) -> Option<u64> {
+fn clip_frames(clip: &crate::model::Clip, rate: f64, count: bool) -> Option<u64> {
     type Key = (PathBuf, SystemTime, u64, String);
     static CACHE: Mutex<Option<HashMap<Key, Option<u64>>>> = Mutex::new(None);
     let metadata = std::fs::metadata(&clip.path).ok()?;
@@ -180,13 +182,22 @@ fn clip_frames(clip: &crate::model::Clip, rate: f64) -> Option<u64> {
     if let Some(known) = CACHE.lock().unwrap().get_or_insert_with(HashMap::new).get(&key) {
         return *known;
     }
-    let mut cmd = media::background_ffmpeg();
-    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-i"]).arg(&clip.path)
-        .args(["-map", "0:v:0", "-an", "-vf"]).arg(&chain);
-    if media::graph_file_option() == "-/filter_complex" { cmd.args(["-fps_mode", "passthrough"]); } else { cmd.args(["-vsync", "0"]); }
-    let output = cmd.args(["-f", "null", "-progress", "pipe:1", "-"]).stderr(Stdio::null()).output().ok()?;
-    let frames = output.status.success().then(|| String::from_utf8_lossy(&output.stdout).lines()
-        .filter_map(|line| line.strip_prefix("frame=")?.trim().parse::<u64>().ok()).last()).flatten();
+    if !count { return None; }
+    // Counting needs a full decode (a 2-minute 144 fps HEVC clip: about 25 s
+    // of CPU). Prefer the GPU decoder, which keeps the same timestamps, and
+    // stay at idle priority either way.
+    let count_with = |hardware: bool| -> Option<u64> {
+        let mut cmd = media::background_ffmpeg();
+        media::idle_priority(&mut cmd);
+        cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-threads", "2"]);
+        if hardware { cmd.args(["-hwaccel", "d3d11va", "-hwaccel_output_format", "d3d11"]); }
+        cmd.arg("-i").arg(&clip.path).args(["-map", "0:v:0", "-an", "-vf"]).arg(&chain);
+        if media::graph_file_option() == "-/filter_complex" { cmd.args(["-fps_mode", "passthrough"]); } else { cmd.args(["-vsync", "0"]); }
+        let output = cmd.args(["-f", "null", "-progress", "pipe:1", "-"]).stderr(Stdio::null()).output().ok()?;
+        output.status.success().then(|| String::from_utf8_lossy(&output.stdout).lines()
+            .filter_map(|line| line.strip_prefix("frame=")?.trim().parse::<u64>().ok()).last()).flatten()
+    };
+    let frames = (if cfg!(windows) { count_with(true) } else { None }).or_else(|| count_with(false));
     CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, frames);
     frames
 }
@@ -194,6 +205,9 @@ fn clip_frames(clip: &crate::model::Clip, rate: f64) -> Option<u64> {
 /// Probes the first frame of every clip that a later preview could seek past,
 /// so the first still after opening a project does not pay for it.
 pub fn warm_up(project: &Project) {
+    // Every edit starts a warm-up; one at a time, so a slow count never runs twice.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let _ = media::graph_file_option();
     if !project.show_video { return; }
     if let [clip] = project.clips.as_slice() { let _ = source_duration(&clip.path); }
@@ -203,7 +217,7 @@ pub fn warm_up(project: &Project) {
     // Every clip but the last can be replaced by its frame count in a concatenated timeline.
     if project.clips.len() > 1 && !project.motion_blur
         && !project.clips.iter().any(|c| c.timeline_start.is_some() || c.chroma_key.is_some()) {
-        for clip in &project.clips[..project.clips.len() - 1] { let _ = clip_frames(clip, project.fps); }
+        for clip in &project.clips[..project.clips.len() - 1] { let _ = clip_frames(clip, project.fps, true); }
     }
 }
 
@@ -485,6 +499,7 @@ mod tests {
         let mut failures = Vec::new();
         let mut stand_ins = 0;
         for project in [&concat, &positioned, &single, &blurred, &looks, &echo] {
+            warm_up(project);
             let duration = project.duration();
             let starts: Vec<f64> = project.clip_starts().collect();
             let mut times = vec![3.1, 4.9, 6.66, 9.03, 11.4, duration - 0.2, duration * 0.77];

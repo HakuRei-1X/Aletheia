@@ -26,5 +26,13 @@ Third-party components:
   FFmpeg-README.txt). Source: https://github.com/FFmpeg/FFmpeg/commit/74e4393595
   and the gyan.dev build page for the library versions it was built with.
   Anyone who ships FFmpeg with this app must follow FFmpeg's license.
-- Optional local AI runtimes (llama.cpp, whisper.cpp) and models are not part
-  of this repository and keep their own licenses.
+- Local AI runtimes and models are not part of this repository and keep their
+  own licenses. The Windows installer ships them unmodified, each with its
+  license file:
+  - assistant/: llama.cpp (MIT) and Qwen2.5-1.5B-Instruct (Apache License 2.0,
+    Alibaba Cloud), see licenses/llama.cpp.txt and licenses/Qwen.txt.
+  - speech/: whisper.cpp (MIT) and the OpenAI Whisper Small weights (MIT).
+    Medium and Large are downloaded on request from
+    https://huggingface.co/ggerganov/whisper.cpp and checked by SHA-256.
+  - foreground-ai/: CLIPSeg (Apache License 2.0) and ONNX Runtime (MIT).
+  - Microsoft Visual C++ runtime DLLs, redistributed under Microsoft's terms.

@@ -899,7 +899,15 @@ export interface Prefs {
   autosave_seconds: number;
   hardware_export: boolean;
 }
-export interface PrefsView { prefs: Prefs; models: string[]; speech: string | null }
+export interface PrefsView { prefs: Prefs; models: string[]; speech: string | null; downloads?: [string, number][] }
+export interface WhisperDownload { id: string; done: number; total: number; stage: 'download' | 'verify' }
+export async function downloadWhisperModel(id: string): Promise<PrefsView> { return invoke('download_whisper_model', { id }); }
+export async function cancelWhisperDownload() { if (inTauri) await invoke('cancel_whisper_download'); }
+export function onWhisperDownload(handler: (progress: WhisperDownload) => void) {
+  if (!inTauri) return () => {};
+  const stop = listen<WhisperDownload>('whisper-download', ({ payload }) => handler(payload));
+  return () => { void stop.then((f) => f()); };
+}
 const defaultPrefs: Prefs = {
   ui_scale: 1, accent: 0, reduce_motion: false, ambient_motion: true, start_page: 1, show_media_pool: true,
   startup_orb: true, lite_preview: false, start_muted: false, video_lane_height: 176, audio_lane_height: 48, seek_step: 0.1,
@@ -961,6 +969,10 @@ export interface WhisperDraft {
 export async function transcribeLyrics(source: WhisperSource): Promise<WhisperDraft> {
   if (!inTauri) throw new Error('Whisper runs in the desktop app.');
   return invoke('transcribe_lyrics', { source });
+}
+/** Lyrics written and timed by hand. Replaces the lyrics as one undoable step. */
+export async function setLyrics(lines: { start: number; end: number; text: string }[]): Promise<Update> {
+  return invoke('set_lyrics', { lines });
 }
 export async function applyLyricsDraft(id: number): Promise<Update> {
   return invoke('apply_lyrics_draft', { id });

@@ -11,10 +11,55 @@
   } from './api';
   import { shortTime } from './time';
 
-  let { project, playhead = $bindable(0), selected = $bindable(null), chosenLines = $bindable([]), anchor = $bindable(null), onedit, onaudition, onprefs, onapply }: {
+  let { project, playhead = $bindable(0), selected = $bindable(null), chosenLines = $bindable([]), anchor = $bindable(null), onedit, onaudition, onprefs, onapply, onwrite }: {
     project: ProjectView; playhead: number; selected: ItemId | null; chosenLines: number[]; anchor: number | null; onedit: (edit: Edit) => Promise<boolean>;
     onaudition: (start: number, end: number) => void; onprefs: () => void; onapply: (id: number) => Promise<void>;
+    onwrite: (lines: { start: number; end: number; text: string }[]) => Promise<void>;
   } = $props();
+
+  // Write lyrics by hand: paste the words, then tap along or spread them.
+  let written = $state('');
+  let taps = $state<number[]>([]);
+  let tapping = $state(false);
+  let timed = $state<{ start: number; end: number; text: string }[] | null>(null);
+  let writing = $state(false);
+  const writtenLines = $derived(written.split(/\r?\n/).map((line) => line.trim()).filter(Boolean));
+
+  function startTapping() {
+    taps = [];
+    timed = null;
+    tapping = true;
+    onaudition(playhead, project.duration);
+  }
+
+  function tap() {
+    if (!tapping) return;
+    taps = [...taps, playhead];
+    // One tap starts each line; one more ends the last line.
+    if (taps.length > writtenLines.length) {
+      tapping = false;
+      timed = writtenLines.map((text, i) => ({ text, start: taps[i], end: Math.max(taps[i + 1], taps[i] + 0.05) }));
+    }
+  }
+
+  function spreadEvenly() {
+    tapping = false;
+    const from = playhead < project.duration - 1 ? playhead : 0;
+    const span = Math.max(0.5, project.duration - from);
+    const step = span / writtenLines.length;
+    const beats = project.beats.filter((beat) => beat >= from);
+    const snap = (time: number) => beats.length ? beats.reduce((a, b) => Math.abs(b - time) < Math.abs(a - time) ? b : a) : time;
+    const starts = writtenLines.map((_, i) => i === 0 ? from : snap(from + i * step));
+    timed = writtenLines.map((text, i) => ({ text, start: starts[i], end: Math.max(i + 1 < starts.length ? starts[i + 1] : from + span, starts[i] + 0.05) }));
+  }
+
+  async function applyWritten() {
+    if (!timed?.length) return;
+    writing = true;
+    try { await onwrite(timed); timed = null; taps = []; }
+    catch (error) { message = String(error); }
+    finally { writing = false; }
+  }
 
   let query = $state('');
   let title = $state('');
@@ -209,6 +254,37 @@
 
 <section class="lyrics glass enter" aria-label="Lyrics">
   <div class="bar"><span>Lyrics</span><span>{project.lyrics.length} {project.lyrics.length === 1 ? 'line' : 'lines'}</span></div>
+  <details class="transcribe write">
+    <summary>Write lyrics yourself</summary>
+    <p class="note">One line per caption. No AI: you set the timing.</p>
+    <textarea bind:value={written} rows="5" placeholder="Paste or type the lyrics here" aria-label="Lyrics to write" disabled={tapping || locked}></textarea>
+    <div class="actions">
+      {#if tapping}
+        <button class="primary" onclick={tap} onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); tap(); } }}>
+          {taps.length < writtenLines.length ? 'Next line' : 'End last line'}
+        </button>
+        <button class="ib" onclick={() => { tapping = false; taps = []; }}>Cancel</button>
+        <span class="note">{taps.length < writtenLines.length ? `${taps.length + 1}/${writtenLines.length}: ${writtenLines[taps.length]}` : 'Tap when the last line ends.'}</span>
+      {:else}
+        <button class="ib" disabled={!writtenLines.length || locked || project.duration <= 0} onclick={startTapping}
+          title="Plays from the playhead. Press Next line (or Enter) as each line starts.">Tap along</button>
+        <button class="ib" disabled={!writtenLines.length || locked || project.duration <= 0} onclick={spreadEvenly}
+          title="Spaces the lines evenly from the playhead to the end, on beats when the song has them.">Spread evenly</button>
+      {/if}
+    </div>
+    {#if timed}
+      <ol class="draft">
+        {#each timed as line}
+          <li><span class="at">{shortTime(line.start)}</span> {line.text}</li>
+        {/each}
+      </ol>
+      <div class="actions">
+        <button class="primary" onclick={applyWritten} disabled={locked || writing}>Use these lyrics</button>
+        <button class="ib" onclick={() => (timed = null)} disabled={writing}>Discard</button>
+        <span class="note">Replaces the current lyrics. Undo brings them back.</span>
+      </div>
+    {/if}
+  </details>
   <details class="transcribe" bind:this={whisperPanel}>
     <summary>Generate with Whisper</summary>
     <div class="actions">
@@ -363,6 +439,8 @@
   .checker { padding: 12px; display: flex; flex-direction: column; gap: 10px; border-bottom: 1px solid var(--hair); max-height: 60%; overflow-y: auto; }
   .transcribe { flex: none; margin: 6px 12px; padding-bottom: 4px; border-bottom: 1px solid var(--hair); }
   .transcribe summary { cursor: pointer; color: var(--soft); padding: 4px 0; }
+  .write { display: grid; gap: 6px; }
+  .write textarea { width: 100%; box-sizing: border-box; resize: vertical; border-radius: 6px; border: 1px solid #2c2c31; background: #141416; color: var(--text); font: inherit; padding: 6px 8px; }
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .actions label { display: inline-flex; align-items: center; gap: 4px; color: var(--soft); }
   .editor-actions { column-gap: 3px; }

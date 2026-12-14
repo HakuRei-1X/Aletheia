@@ -48,7 +48,27 @@ pub fn medal_folder() -> Option<PathBuf> {
         if let Ok(p) = serde_json::from_slice::<PathBuf>(&bytes) { if p.is_dir() { return Some(p); } }
     }
     let existing: Vec<PathBuf> = medal_candidates().into_iter().filter(|p| p.is_dir()).collect();
-    existing.iter().find(|p| has_video(p, 0)).cloned().or_else(|| existing.into_iter().next())
+    existing.iter().find(|p| has_video(p, 0)).cloned().or_else(|| existing.into_iter().next()).map(medal_root)
+}
+
+/// Medal keeps clips in `Clips` and edits, reels and Video Editor exports in
+/// sibling folders. List from the Medal folder itself so none are missed.
+fn medal_root(found: PathBuf) -> PathBuf {
+    let is_clips = found.file_name().is_some_and(|n| n.eq_ignore_ascii_case("clips"));
+    match found.parent() {
+        Some(parent) if is_clips && parent.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().contains("medal")) => parent.to_path_buf(),
+        _ => found,
+    }
+}
+
+/// Folders apps keep for themselves (Medal's thumbnail caches, temp files).
+fn skipped_folder(name: &str) -> bool {
+    name.starts_with('.') || ["thumbnails", "temp", "databases", "cache", "$recycle.bin"].iter().any(|w| name.eq_ignore_ascii_case(w))
+}
+
+/// Poster images Medal writes beside clips (`thumbnail-…jpg`).
+fn generated_thumbnail(path: &Path, kind: &str) -> bool {
+    kind == "image" && path.file_stem().is_some_and(|s| s.to_string_lossy().to_ascii_lowercase().starts_with("thumbnail"))
 }
 
 /// The game a Medal clip belongs to: its folder under Clips, else the name
@@ -121,8 +141,13 @@ pub fn list(folder: &Path) -> Vec<Clip> {
         let Ok(entries) = std::fs::read_dir(dir) else { return };
         for e in entries.flatten() {
             let path = e.path();
-            if path.is_dir() { if depth < 6 { walk(root, &path, depth + 1, out); } continue; }
+            if path.is_dir() {
+                let skip = path.file_name().is_some_and(|n| skipped_folder(&n.to_string_lossy()));
+                if depth < 6 && !skip { walk(root, &path, depth + 1, out); }
+                continue;
+            }
             let Some(kind) = kind_of(&path) else { continue };
+            if generated_thumbnail(&path, kind) { continue; }
             let meta = e.metadata().ok();
             let modified = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
             let rel = path.strip_prefix(root).unwrap_or(&path);
@@ -357,6 +382,21 @@ mod tests {
         assert!(!draft.exists());
         assert_eq!(fs::read(&saved).unwrap(), original);
         assert_eq!(fs::read_to_string(&labels).unwrap(), "{}");
+    }
+
+    #[test]
+    fn medal_lists_from_its_root_without_thumbnail_caches() {
+        let root = std::env::temp_dir().join(format!("aletheia-medal-{}", std::process::id()));
+        let medal = root.join("Medal");
+        for dir in ["Clips/Valorant", "Edits", "Thumbnails", ".Thumbnails", "Video-Editor", "Screenshots"] { fs::create_dir_all(medal.join(dir)).unwrap(); }
+        for file in ["Clips/Valorant/MedalTVValorant20261201.mp4", "Edits/edit.mp4", "Thumbnails/a.jpg", ".Thumbnails/b.jpg",
+            "Video-Editor/render.mp4", "Video-Editor/thumbnail-1795533985056.jpg", "Screenshots/shot.png"] { fs::write(medal.join(file), b"x").unwrap(); }
+        assert_eq!(medal_root(medal.join("Clips")), medal);
+        assert_eq!(medal_root(root.join("Videos")), root.join("Videos"));
+        let mut names: Vec<String> = list(&medal).into_iter().map(|c| c.name).collect();
+        names.sort();
+        assert_eq!(names, ["MedalTVValorant20261201", "edit", "render", "shot"]);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

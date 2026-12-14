@@ -2,7 +2,7 @@
   import { trackChoice } from './trackChoice';
   import { liquid } from './liquid';
   import { onMount } from 'svelte';
-  import { preferences, restorePreferences, setPreferences, type Prefs, type PrefsView } from './api';
+  import { cancelWhisperDownload, downloadWhisperModel, onWhisperDownload, preferences, restorePreferences, setPreferences, type Prefs, type PrefsView, type WhisperDownload } from './api';
 
   let { onclose, onchange, topbar = $bindable('dark') }: {
     onclose: () => void;
@@ -25,6 +25,19 @@
   const autosaves = [15, 30, 60, 120, 300];
   const models: [string, string][] = [['', 'Automatic'], ['tiny', 'Tiny'], ['base', 'Base'], ['small', 'Small'], ['medium', 'Medium'], ['large-v3-turbo', 'Large v3 Turbo'], ['large-v3', 'Large v3']];
   const modes: [string, string, string][] = [['impact', 'Impact', 'Short phrases of 1–3 words'], ['word', 'Word', 'One word at a time'], ['line', 'Line', 'Full lyric lines']];
+
+  let fetching = $state<WhisperDownload | null>(null);
+  let fetchError = $state('');
+  const label = (id: string) => models.find(([key]) => key === id)?.[1] ?? id;
+  const megabytes = (bytes: number) => `${Math.round(bytes / 1e6)} MB`;
+  async function fetchModel(id: string, bytes: number) {
+    fetchError = '';
+    fetching = { id, done: 0, total: bytes, stage: 'download' };
+    try { const next = await downloadWhisperModel(id); if (live) view = next; }
+    catch (failure) { if (live) fetchError = String(failure); }
+    finally { if (live) fetching = null; }
+  }
+  onMount(() => onWhisperDownload((progress) => { if (fetching?.id === progress.id) fetching = progress; }));
 
   onMount(() => {
     const previousFocus = document.activeElement;
@@ -153,6 +166,19 @@
           {#each models as [id, name]}<option value={id} disabled={!!id && !view.models.includes(name) && !(['medium', 'large-v3'].includes(id) && view.models.includes('Large v3 Turbo'))}>{name}</option>{/each}
         </select>
       </label>
+      {#if view.downloads?.length}
+        <div class="downloads" role="group" aria-label="Download Whisper models">
+          {#each view.downloads as [id, bytes] (id)}
+            {#if fetching?.id === id}
+              <span class="val">{fetching.stage === 'verify' ? 'Checking…' : `${label(id)}: ${Math.floor(100 * fetching.done / Math.max(1, fetching.total))}%`}</span>
+              <button class="ib" onclick={() => cancelWhisperDownload()}>Cancel</button>
+            {:else}
+              <button class="ib" disabled={!!fetching} onclick={() => fetchModel(id, bytes)}>Download {label(id)} ({megabytes(bytes)})</button>
+            {/if}
+          {/each}
+        </div>
+        {#if fetchError}<div class="found">{fetchError}</div>{/if}
+      {/if}
       <label>Language <input value={view.prefs.language}
         onchange={(event) => save('language', event.currentTarget.value)} placeholder="auto, en, ja…" /></label>
       <div class="field" role="group" aria-label="Caption style">Caption style
@@ -220,4 +246,5 @@
   .seg { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: #1a1a1e; }
   .seg button { flex: 1; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--soft); }
   .seg button.on { background: var(--wine); color: #fff; }
+  .downloads { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 </style>

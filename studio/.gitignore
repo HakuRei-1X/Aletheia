@@ -3,3 +3,5 @@ gen/
 
 # FFmpeg shared build copied in for the installer (see README)
 ffmpeg-bundle/
+# Céline AI, Whisper and foreground AI runtimes copied in for the installer (see README)
+runtime-bundle/
