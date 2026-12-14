@@ -174,6 +174,12 @@
       if (event.run_id === null && !event.cached) renderMs = event.ms;
       error = event.error;
       if (event.error) return;
+      if (event.black) {
+        painted = false;
+        picture = '';
+        shownAt = event.at;
+        return;
+      }
       // The settled picture is up: ready playback from here for the next Play.
       if (event.run_id === null && !event.native_draft && !playing && !scrubbing) preroll(event.at, renderSize.w, renderSize.h);
       shownAt = event.at;

@@ -90,6 +90,7 @@ struct Shared {
     /// Numbers every picture the page hears about, from either source.
     shown: u64,
     playback: Option<u32>,
+    black_from: f64,
 }
 
 impl Shared {
@@ -131,6 +132,8 @@ struct FrameEvent {
     ms: u64,
     error: Option<String>,
     run_id: Option<u32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    black: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     cached: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -193,7 +196,20 @@ impl Frames {
         self.news.notify_all();
         // The page only needs the time from playback pictures; the stream
         // carries the picture itself.
-        let _ = self.app.emit("frame", FrameEvent { id, at, ms: 0, error: None, run_id: Some(run_id), cached: false, native_draft: false });
+        let _ = self.app.emit("frame", FrameEvent { black: false, id, at, ms: 0, error: None, run_id: Some(run_id), cached: false, native_draft: false });
+    }
+
+    /// The monitor already has a black background. No JPEG or decoder needed.
+    pub fn black(&self, at: f64, run_id: u32) {
+        let id = {
+            let mut shared = self.shared.0.lock().unwrap();
+            if shared.playback != Some(run_id) { return; }
+            shared.latest = None;
+            shared.shown += 1;
+            shared.shown
+        };
+        let _ = self.app.emit("frame", FrameEvent { black: true, id, at, ms: 0, error: None,
+            run_id: Some(run_id), cached: false, native_draft: false });
     }
 
     // Includes a Céline draft while its preview is active.
@@ -207,6 +223,7 @@ impl Frames {
         let _ = thread::Builder::new().name("preview-warm-up".into()).spawn(move || preview::warm_up(&warm));
         let (lock, wake) = &*self.shared;
         let mut shared = lock.lock().unwrap();
+        shared.black_from = crate::player::black_from(&project);
         shared.project = Some(Arc::new(project));
         shared.revision += 1;
         shared.latest = None;
@@ -234,13 +251,21 @@ impl Frames {
             });
             shared.last_scrub=Some((request,ticket));
         }
-        if let Some(image) = shared.cache.get(request) {
+        if shared.project.is_some() && at >= shared.black_from {
+            shared.wanted = None;
+            shared.ahead = None;
+            shared.latest = None;
+            let id = shared.publish_still(ticket, None).expect("latest request is publishable");
+            drop(shared);
+            let _ = self.app.emit("frame", FrameEvent { black: true, id, at, ms: 0, error: None,
+                run_id: None, cached: false, native_draft: false });
+        } else if let Some(image) = shared.cache.get(request) {
             shared.wanted = None;
             let id = shared.publish_still(ticket, Some(image.jpeg)).expect("latest request is publishable");
             drop(shared);
             if draft {wake.notify_all();}
             self.news.notify_all();
-            let _ = self.app.emit("frame", FrameEvent { id, at, ms: 0, error: None, run_id: None, cached: true, native_draft: image.native_draft });
+            let _ = self.app.emit("frame", FrameEvent { black: false, id, at, ms: 0, error: None, run_id: None, cached: true, native_draft: image.native_draft });
         } else {
             shared.wanted = Some((request, ticket));
             wake.notify_all();
@@ -336,7 +361,7 @@ fn run(app: AppHandle, shared: Arc<(Mutex<Shared>, Condvar)>, news: Arc<Condvar>
             (id, error)
         };
         news.notify_all();
-        let _ = app.emit("frame", FrameEvent { id, at: request.at, ms: began.elapsed().as_millis() as u64, error, run_id: None, cached: false, native_draft });
+        let _ = app.emit("frame", FrameEvent { black: false, id, at: request.at, ms: began.elapsed().as_millis() as u64, error, run_id: None, cached: false, native_draft });
     }
 }
 

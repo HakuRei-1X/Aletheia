@@ -153,6 +153,26 @@ fn start_at(project: &Project, at: f64) -> f64 {
     if at >= project.duration() - 0.05 { 0.0 } else { at.max(0.0) }
 }
 
+/// Only bypass the picture renderer once the entire remaining timeline
+/// is black. A gap before a later clip or caption still needs the renderer.
+pub(crate) fn black_from(project: &Project) -> f64 {
+    if project.motion_blur || !project.slows.is_empty()
+        || (project.show_adjustments && !project.adjustments.is_empty())
+        || !project.video_effects.filters(project.export_width, project.export_height).is_empty()
+        || project.cinema_layers().any(|b| b.range(project.duration()).is_some())
+    {
+        return f64::INFINITY;
+    }
+    let mut end = if project.show_video { project.video_duration() } else { 0.0 };
+    if project.show_images {
+        for image in &project.images { end = end.max(image.end); }
+    }
+    if project.show_lyrics {
+        for line in &project.lyrics { end = end.max(line.end); }
+    }
+    end
+}
+
 impl Player {
     pub fn start(app: AppHandle) -> Self {
         Self { audio: Audio::start(app.clone()), app, next_id: AtomicU32::new(1), run: Arc::default(),
@@ -197,6 +217,7 @@ impl Player {
             let current = || latest.load(Ordering::SeqCst) == wanted && run.lock().unwrap().is_none();
             if !current() { return; }
             let at = start_at(&project, at);
+            if at >= black_from(&project) { return; }
             let size = fit_preview(width, height);
             let rate = project.fps.clamp(1.0, MAX_FPS);
             if slot.lock().unwrap().as_ref().is_some_and(|ready| ready.matches(&project, at, size, rate)) { return; }
@@ -265,25 +286,33 @@ fn stream(project: &Project, frames: &Frames, audio: &Audio, at: f64, width: u32
     let mut rate = project.fps.clamp(1.0, MAX_FPS);
     let mut at = at;
     let (width,height)=fit_preview(width,height);
+    let blank = black_from(project);
+    let duration = project.duration();
     'render: loop {
-        let (mut stream, first) = match ready.take() {
-            Some(ready) => (ready.stream, ready.first),
-            None => {
-                let mut stream = preview::Stream::start(project, width, height, at, rate)?;
-                let first = stream.next_jpeg()?.ok_or("Could not render the first preview frame.")?;
-                (stream, first)
-            }
+        let mut stream = if at >= blank {
+            frames.black(at, run_id);
+            None
+        } else {
+            let (stream, first) = match ready.take() {
+                Some(ready) => (ready.stream, ready.first),
+                None => {
+                    let mut stream = preview::Stream::start(project, width, height, at, rate)?;
+                    let first = stream.next_jpeg()?.ok_or("Could not render the first preview frame.")?;
+                    (stream, first)
+                }
+            };
+            if stop.load(Ordering::SeqCst) { return Ok(()); }
+            frames.show(first, at, run_id);
+            Some(stream)
         };
-        let duration = project.duration();
-        if stop.load(Ordering::SeqCst) { return Ok(()); }
-        frames.show(first, at, run_id);
         let sound = audio.play_when_ready(at, stop)?;
         if stop.load(Ordering::SeqCst) { return Ok(()); }
         let began = Instant::now();
         let clock = || if sound { audio.position().unwrap_or(at + began.elapsed().as_secs_f64()) }
                        else { at + began.elapsed().as_secs_f64() };
         let mut index = 1u64;
-        while let Some(jpeg) = stream.next_jpeg()? {
+        while let Some(pictures) = stream.as_mut() {
+            let Some(jpeg) = pictures.next_jpeg()? else { break; };
             if stop.load(Ordering::SeqCst) { return Ok(()); }
             let time = at + index as f64 / rate;
             index += 1;
@@ -298,6 +327,7 @@ fn stream(project: &Project, frames: &Frames, audio: &Audio, at: f64, width: u32
             }
             let now = clock();
             if now >= duration || began.elapsed().as_secs_f64() > duration - at + 1.0 { break; }
+            if now >= blank { break; }
             // A late renderer used to discard every remaining frame while the
             // soundtrack continued. Resync from the master clock at a sustainable
             // display rate. The graph still evaluates the project at its own FPS.
@@ -315,10 +345,14 @@ fn stream(project: &Project, frames: &Frames, audio: &Audio, at: f64, width: u32
             *position.lock().unwrap() = time;
             frames.show(jpeg, time, run_id);
         }
-        // Let the sound reach the end of the timeline before stopping.
-        while !stop.load(Ordering::SeqCst) && clock() < duration - 0.02 && began.elapsed().as_secs_f64() < duration - at + 1.0 {
-            *position.lock().unwrap() = clock().min(duration);
-            thread::sleep(Duration::from_millis(20));
+        drop(stream);
+        // Keep publishing the audio clock even when the picture stream ends early.
+        while !stop.load(Ordering::SeqCst) && began.elapsed().as_secs_f64() < duration - at + 1.0 {
+            let now = clock();
+            if now >= duration { break; }
+            *position.lock().unwrap() = now;
+            if now >= blank { frames.black(now, run_id); }
+            thread::sleep(Duration::from_millis(16));
         }
         if !stop.load(Ordering::SeqCst) { *position.lock().unwrap() = duration; }
         return Ok(());
@@ -332,6 +366,26 @@ fn reduced_rate(rate: f64) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_can_skip_pictures_only_after_the_last_visible_item() {
+        let mut p = Project { song: Some("song.mp3".into()), song_duration: Some(180.0), ..Project::default() };
+        assert_eq!(black_from(&p), 0.0);
+        p.clips.push(serde_json::from_value(serde_json::json!({
+            "path":"test.mp4", "name":"test", "source_start":0.0, "source_end":11.05,
+            "fps":60, "width":1920, "height":1080, "has_audio":false
+        })).unwrap());
+        assert_eq!(black_from(&p), 11.05);
+        p.lyrics.push(serde_json::from_value(serde_json::json!({
+            "text":"later", "start":28, "end":30
+        })).unwrap());
+        assert_eq!(black_from(&p), 30.0);
+        p.show_lyrics = false;
+        p.clips[0].timeline_start = Some(60.0);
+        assert_eq!(black_from(&p), 71.05);
+        p.video_effects.grain = 50.0;
+        assert!(black_from(&p).is_infinite());
+    }
 
     #[test]
     fn overloaded_playback_has_bounded_resync_attempts() {

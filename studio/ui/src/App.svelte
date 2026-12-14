@@ -572,10 +572,11 @@ import Welcome from './lib/Welcome.svelte';
     if (event.key !== 'Enter' && event.key !== 'Escape') return;
     event.preventDefault();
     const input = event.currentTarget as HTMLInputElement;
-    if (event.key === 'Escape') { input.blur(); return; }
+    if (event.key === 'Escape') { timeDraft = null; input.blur(); return; }
     const target = parseTimecode(input.value, project?.fps ?? 30);
     if (target === null) { say('Enter a timecode such as 00:00:05:00.'); return; }
     const session = current?.session_id;
+    timeDraft = null;
     input.blur();
     await stop();
     if (project && current?.session_id === session) playhead = Math.min(target, project.full_duration);

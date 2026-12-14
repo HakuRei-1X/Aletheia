@@ -79,7 +79,7 @@ export interface ProjectView {
   tracks?: Record<string, boolean>;
   mixer: Mixer;
 }
-export interface FrameEvent { id: number; at: number; ms: number; error: string | null; run_id: number | null; cached?: boolean; native_draft?: boolean }
+export interface FrameEvent { id: number; at: number; ms: number; error: string | null; run_id: number | null; cached?: boolean; native_draft?: boolean; black?: boolean }
 
 export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
