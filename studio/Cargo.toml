@@ -1,6 +1,6 @@
 [package]
 name = "aletheia"
-version = "0.9.75"
+version = "1.0.0"
 edition = "2021"
 description = "Aletheia video editor"
 
@@ -30,4 +30,6 @@ image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
 opt-level = 3
 lto = "thin"
 codegen-units = 1
-panic = "abort"
+# Unwind so a failed background task can be reported in the crash dialog
+# while the editor keeps running (abort would end the app at once).
+panic = "unwind"

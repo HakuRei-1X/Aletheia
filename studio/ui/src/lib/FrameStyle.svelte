@@ -20,6 +20,8 @@
   const ratio = $derived(aspectLabel(project.width, project.height));
   const box = $derived(frameBox(aspect, ready ? poster!.aspect : aspect, frame.crop));
   let live = $state<number | null>(null);
+  // Keep the dragged number until the saved value arrives, then follow it.
+  $effect(() => { void frame.blur; live = null; });
   const blur = $derived(frame.background === 'blur');
   const changed = $derived(frame.crop !== defaultFrame.crop || frame.background !== defaultFrame.background || frame.blur !== defaultFrame.blur);
 </script>
@@ -75,7 +77,7 @@
         <label class="amount">Blur strength <output>{live ?? frame.blur}%</output>
           <input type="range" aria-label="Blur strength" min="1" max="100" value={frame.blur}
             oninput={event => (live = event.currentTarget.valueAsNumber)}
-            onchange={event => { live = null; onframe({...frame, blur:event.currentTarget.valueAsNumber}); }} />
+            onchange={event => onframe({...frame, blur:event.currentTarget.valueAsNumber})} />
         </label>
       {/if}
     </div>

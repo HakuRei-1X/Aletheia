@@ -33,11 +33,13 @@ Sl-Envy Studio.
   shared-DLL build (for example `winget install Gyan.FFmpeg.Shared`) starts in
   about 50 ms, while a large static build takes about a second on every
   preview and every Play.
-- Aletheia checks GitHub for a newer release once a day and offers to update
+- Aletheia checks GitHub for a newer release once a day. A green arrow in the
+  title bar shows when one is out; nothing downloads or installs until you click it
   (Settings → Interface turns this off). Nothing else is sent.
-- The installer also includes Céline's local AI (Qwen2.5 1.5B on llama.cpp),
-  Whisper Small for lyrics and captions, and the foreground AI for gameplay
-  masks. Whisper Medium and Large download from Settings when you pick them.
+- The installer includes Céline's AI runtime (llama.cpp), Whisper Small for
+  lyrics and captions, and the foreground AI for gameplay masks. Céline's
+  model (Qwen2.5 1.5B, 1.1 GB) downloads from her panel the first time;
+  Whisper Medium and Large download from Settings when you pick them.
   The portable exe needs these folders (`assistant`, `speech`,
   `foreground-ai`) beside it.
 
@@ -60,7 +62,7 @@ Installer: copy `ffmpeg.exe`, `ffprobe.exe`, the FFmpeg DLLs, and the build's
 into `studio/ffmpeg-bundle/`, as listed in `studio/tauri.ffmpeg.conf.json`, then
 run from `studio/`:
 
-For the full installer, also put the `assistant`, `speech` (with
+For the full installer, also put the `assistant` (without `model.gguf`), `speech` (with
 `ggml-small-q5_1.bin` only), `foreground-ai` and `licenses` folders in
 `studio/runtime-bundle/` (see `studio/tauri.runtime.conf.json`), then run:
 
@@ -94,9 +96,13 @@ Notes for contributors: [`PARITY.md`](PARITY.md) (feature checklist),
 
 ## Privacy
 
-Aletheia works offline. Lyric lookups (LRCLIB) and web references happen
-only when you ask, and each web lookup asks for approval first. The local AI
-server listens only on 127.0.0.1 with a per-session key.
+Aletheia works offline. It goes online only to check GitHub for a newer
+version once a day (Settings → Interface turns this off), to download a
+model you ask for (Céline's model, Whisper Medium or Large, from Hugging
+Face), and to reach an AI server you set up yourself. Lyric lookups
+(LRCLIB) and web references happen only when you ask, and each web lookup
+asks for approval first. The local AI server listens only on 127.0.0.1
+with a per-session key.
 
 ## License and credit
 
@@ -106,6 +112,23 @@ build on it, keep the copyright notice and the [`NOTICE`](NOTICE) file, and
 please credit **Rei ([github.com/HakuRei-1X](https://github.com/HakuRei-1X))**
 visibly, for example in your README or About screen.
 
-The names "Aletheia" and "Céline" and the Aletheia logo are not covered by
-the license; forks should use their own. FFmpeg is a separate program with
-its own license (GPL for the common Windows builds).
+Using the app is also covered by [`TERMS.md`](TERMS.md) (no warranty, no liability,
+you are responsible for your content and for checking AI results); the
+installer asks you to agree to it.
+
+The names "Aletheia" and "Céline" (as used for this software) and the
+Aletheia logo are not covered by the license. Forks must use their own, and
+this software's names and logo may not be used to misrepresent it (see
+[`TERMS.md`](TERMS.md), section 10). Contributions are accepted under
+[`CONTRIBUTING.md`](CONTRIBUTING.md). FFmpeg is a separate program with its
+own license (GPL for the common Windows builds).
+
+## Acknowledgements
+
+Aletheia is made by Rei, with help from AI coding assistants: Anthropic's
+Claude and OpenAI's Codex. Synced lyrics come from
+[LRCLIB](https://lrclib.net); speech recognition is
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp); Céline runs
+[Qwen2.5](https://huggingface.co/Qwen) through
+[llama.cpp](https://github.com/ggml-org/llama.cpp); video is processed by
+[FFmpeg](https://ffmpeg.org).

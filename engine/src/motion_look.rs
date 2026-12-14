@@ -78,6 +78,9 @@ pub enum Edit {
     ImageKeyNumber { index: usize, key: usize, field: ImageKeyField, value: f64 },
     ImageKeyEase { index: usize, key: usize, ease: Ease },
     ImagePreset { index: usize, preset: ImagePresetKind },
+    /// Dragged in the preview: moves the image (and its whole keyframed path)
+    /// by dx, dy percent of the frame and scales its width, as one step.
+    ImagePlace { index: usize, dx: f64, dy: f64, #[serde(default = "one")] scale: f64 },
     CinemaAdd { at: f64 },
     CinemaRemove { index: usize },
     CinemaNumber { index: usize, field: CinemaField, value: f64 },
@@ -140,6 +143,8 @@ fn set<T: PartialEq>(target: &mut T, value: T) -> bool {
     *target = value;
     true
 }
+
+fn one() -> f64 { 1.0 }
 
 fn image(project: &mut Project, index: usize) -> Result<&mut ImageOverlay, String> {
     project.images.get_mut(index).ok_or_else(|| "That image is gone.".into())
@@ -247,6 +252,20 @@ pub fn apply(project: &mut Project, edit: Edit) -> Result<bool, String> {
             let next = vec![from, to];
             if serde_json::to_vec(&image.keyframes).ok() == serde_json::to_vec(&next).ok() { return Ok(false); }
             image.keyframes = next;
+            true
+        }
+        ImagePlace { index, dx, dy, scale } => {
+            let image = image(project, index)?;
+            let (dx, dy) = (number(dx, -300.0, 300.0)? as f32, number(dy, -300.0, 300.0)? as f32);
+            let scale = number(scale, 0.05, 20.0)? as f32;
+            if dx.abs() < 0.001 && dy.abs() < 0.001 && (scale - 1.0).abs() < 0.0001 { return Ok(false); }
+            let place = |x: &mut f32, y: &mut f32, w: &mut f32| {
+                *x = (*x + dx).clamp(-100.0, 200.0);
+                *y = (*y + dy).clamp(-100.0, 200.0);
+                *w = (*w * scale).clamp(1.0, 100.0);
+            };
+            place(&mut image.x_pct, &mut image.y_pct, &mut image.width_pct);
+            for key in &mut image.keyframes { place(&mut key.x_pct, &mut key.y_pct, &mut key.width_pct); }
             true
         }
         CinemaAdd { at } => {
@@ -425,6 +444,21 @@ mod tests {
         assert_eq!(session.project.images[0].keyframes[0].easing, "linear");
         assert!(session.apply(SessionEdit::Undo).unwrap());
         assert!(session.project.images[0].keyframes.is_empty());
+    }
+
+    #[test]
+    fn dragging_an_image_moves_its_whole_path_in_one_undo_step() {
+        let mut session = Session::new_project();
+        session.project.images.push(ImageOverlay { end: 4.0, ..ImageOverlay::default() });
+        session.history = crate::storage::History::new(&session.project);
+        assert!(edit(&mut session, json!({"type": "image_key_add", "index": 0, "at": 1.0})).unwrap());
+        assert!(edit(&mut session, json!({"type": "image_place", "index": 0, "dx": 10.0, "dy": -5.0, "scale": 1.5})).unwrap());
+        let image = &session.project.images[0];
+        assert_eq!((image.x_pct, image.y_pct, image.width_pct), (60.0, 45.0, 36.0));
+        assert_eq!((image.keyframes[0].x_pct, image.keyframes[0].width_pct), (60.0, 36.0));
+        assert!(!edit(&mut session, json!({"type": "image_place", "index": 0, "dx": 0.0, "dy": 0.0})).unwrap());
+        assert!(session.apply(SessionEdit::Undo).unwrap());
+        assert_eq!(session.project.images[0].x_pct, 50.0);
     }
 
     #[test]

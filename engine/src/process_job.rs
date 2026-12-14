@@ -3,7 +3,9 @@ use windows::{core::PCWSTR, Win32::System::{JobObjects::*, Threading::GetCurrent
 
 pub fn contain_children() -> windows::core::Result<()> {
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // Breakaway is allowed only for programs started with `outside_job`
+    // (the update installer, the browser, Explorer), which must outlive us.
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
     // The unnamed handle is non-inheritable. Assignment before any spawning also
     // covers helpers that start and finish before the editor could track their PID.
     unsafe {
@@ -16,6 +18,18 @@ pub fn contain_children() -> windows::core::Result<()> {
         let _ = handle.into_raw_handle();
     }
     Ok(())
+}
+
+/// Starts a program that must keep running after Aletheia closes (the update
+/// installer, the browser, Explorer), outside the job that stops every other
+/// helper with the app. If an outer job forbids leaving, it starts normally.
+pub fn spawn_outside<I, S>(program: impl AsRef<std::ffi::OsStr>, args: I) -> std::io::Result<std::process::Child>
+where I: IntoIterator<Item = S> + Clone, S: AsRef<std::ffi::OsStr> {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new(program.as_ref()).args(args.clone())
+        .creation_flags(0x0100_0000) // CREATE_BREAKAWAY_FROM_JOB
+        .spawn()
+        .or_else(|_| std::process::Command::new(program.as_ref()).args(args).spawn())
 }
 
 #[cfg(test)]

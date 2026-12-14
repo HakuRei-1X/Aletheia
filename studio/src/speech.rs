@@ -57,7 +57,7 @@ impl Default for Prefs {
             whisper_model: String::new(),
             language: "auto".into(),
             caption_mode: "impact".into(),
-            lead_in: 0.25,
+            lead_in: 0.1,
             word_alignment: true,
             autosave_seconds: 60,
             hardware_export: true,
@@ -361,6 +361,19 @@ pub enum Source {
 }
 
 impl Source {
+    /// The audio for lyrics. From the Timeline, game audio and voice chat
+    /// are left out whenever there is music: they only confuse Whisper
+    /// (on Rei's songs mixed with a Valorant clip it heard no lyrics at all).
+    pub fn lyrics_input(self, project: &Project) -> Result<AudioSource, String> {
+        let music = project.song.is_some() || project.audio_tracks.iter().any(|track| !track.muted);
+        if matches!(self, Self::Timeline) && project.music_enabled() && music && project.mix_game_audio {
+            let mut songs = project.clone();
+            songs.mix_game_audio = false;
+            return self.input(&songs);
+        }
+        self.input(project)
+    }
+
     pub fn input(self, project: &Project) -> Result<AudioSource, String> {
         match self {
             Self::Timeline => {

@@ -21,6 +21,7 @@ pub mod inspect;
 pub mod items;
 pub mod keyframe;
 pub mod lyric_check;
+pub mod lyric_sync;
 pub mod lyric_selection;
 pub mod legacy;
 pub mod local_server;

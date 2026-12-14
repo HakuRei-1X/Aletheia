@@ -25,7 +25,7 @@ pub struct ProjectView {
     pub lyrics: Vec<LyricItem>,
     pub text_looks: Vec<String>,
     pub audio: Vec<Item>,
-    pub images: Vec<Item>,
+    pub images: Vec<ImageItem>,
     /// Impacts, adjustment layers and slow-motion ranges.
     pub effects: Vec<Item>,
     pub slow_ranges: Vec<sl_envy_engine::slow::Range>,
@@ -77,6 +77,35 @@ pub struct Item {
     /// Its own color on the timeline (effects), as `#rrggbb`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<&'static str>,
+}
+
+/// An image overlay, with where it sits so the preview can show a handle.
+#[derive(Serialize)]
+pub struct ImageItem {
+    #[serde(flatten)]
+    item: Item,
+    place: ImagePlace,
+}
+
+/// Percent of the frame, like the image's own fields. `aspect` is the
+/// picture's height over width (None when its header can't be read).
+#[derive(Serialize)]
+pub struct ImagePlace {
+    x: f32, y: f32, width: f32, rotation: f64, aspect: Option<f64>, path: String,
+    keys: Vec<ImageKey>,
+}
+
+#[derive(Serialize)]
+pub struct ImageKey { time: f64, x: f32, y: f32, width: f32, rotation: f64, easing: String }
+
+/// Picture sizes by path and modified time, so a view doesn't reread headers.
+fn picture_aspect(path: &std::path::Path) -> Option<f64> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static SIZES: OnceLock<Mutex<HashMap<(std::path::PathBuf, Option<std::time::SystemTime>), Option<f64>>>> = OnceLock::new();
+    let key = (path.to_path_buf(), std::fs::metadata(path).and_then(|m| m.modified()).ok());
+    let mut sizes = SIZES.get_or_init(Default::default).lock().ok()?;
+    *sizes.entry(key).or_insert_with(|| sl_envy_engine::import::picture_size(path).map(|(w, h)| h as f64 / w as f64))
 }
 
 #[derive(Serialize)]
@@ -183,7 +212,15 @@ impl ProjectView {
         }));
         let images = project.images.iter().enumerate().filter_map(|(i, image)| {
             let (start, end) = project.image_range(image)?;
-            Some(Item { color: None, id: Some(Id::Image(i)), name: image.name.clone(), start, end, track: 0, wave: None })
+            Some(ImageItem {
+                item: Item { color: None, id: Some(Id::Image(i)), name: image.name.clone(), start, end, track: 0, wave: None },
+                place: ImagePlace {
+                    x: image.x_pct, y: image.y_pct, width: image.width_pct, rotation: image.rotation,
+                    aspect: picture_aspect(&image.path), path: image.path.to_string_lossy().into_owned(),
+                    keys: image.keyframes.iter().map(|k| ImageKey { time: k.time, x: k.x_pct, y: k.y_pct, width: k.width_pct,
+                        rotation: k.rotation_offset, easing: k.easing.clone() }).collect(),
+                },
+            })
         }).collect();
         let impact_name = |a: &sl_envy_engine::effects::Adjustment| {
             sl_envy_engine::effects::IMPACTS.iter()

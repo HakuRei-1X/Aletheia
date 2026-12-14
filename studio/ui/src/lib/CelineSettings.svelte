@@ -1,20 +1,23 @@
 <script lang="ts">
   // Céline's AI settings, shared with Classic through preferences.json.
   import { onMount } from 'svelte';
-  import { aiSettings, pickAiPath, setAiSettings, type AiPrefs } from './api';
+  import { aiSettings, pickAiPath, setAiSettings, type AiPrefs, type AiStatus } from './api';
+  import CelineInstall from './CelineInstall.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
   let prefs = $state<AiPrefs | null>(null);
   let found = $state<string | null>(null);
+  let download = $state<number | null>(null);
+  const apply = (s: AiStatus) => { prefs = s.prefs; found = s.found; download = s.download; };
   let saved = $state(false);
   const providers = ['Built-in model', 'My model file (GGUF)', 'AI server (OpenAI-compatible)'];
 
-  onMount(async () => { const s = await aiSettings(); prefs = s.prefs; found = s.found; });
+  onMount(async () => apply(await aiSettings()));
 
   async function save() {
     if (!prefs) return;
     const s = await setAiSettings($state.snapshot(prefs));
-    prefs = s.prefs; found = s.found; saved = true;
+    apply(s); saved = true;
     setTimeout(() => (saved = false), 1600);
   }
   async function pick(kind: 'folder' | 'model') {
@@ -37,7 +40,9 @@
         {#each providers as name, i}<option value={i}>{name}</option>{/each}
       </select>
     </label>
-    {#if prefs.ai_provider !== 2}
+    {#if download}
+      <CelineInstall bytes={download} ondone={apply} />
+    {:else if prefs.ai_provider !== 2}
       <div class="found" class:ok={found}>
         {#if found}<span>Local runtime found</span><code>{found}</code>
         {:else}<span>Local runtime not found</span><small>Pick the folder that holds llama-completion.exe and model.gguf.</small>{/if}

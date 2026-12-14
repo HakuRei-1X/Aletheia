@@ -37,13 +37,35 @@ pub struct Answer {
 
 /// What Studio knows about Céline's AI: the saved settings and the bundled
 /// runtime it found, if any.
+/// `download` is the size of Céline's built-in model when the runtime is
+/// here but the model is not (the installer leaves it out).
 #[derive(Serialize)]
-pub struct AiStatus { pub prefs: assistant::AiPrefs, pub found: Option<String> }
+pub struct AiStatus { pub prefs: assistant::AiPrefs, pub found: Option<String>, pub download: Option<u64> }
 
 pub fn status() -> AiStatus {
     let prefs = assistant::ai_prefs();
     let found = assistant::find_runtime(&prefs.ai_assistant_dir).map(|d| d.display().to_string());
-    AiStatus { prefs, found }
+    let download = (prefs.ai_provider == 0 && found.is_none() && assistant::find_engine(&prefs.ai_assistant_dir).is_some())
+        .then_some(MODEL.2);
+    AiStatus { prefs, found, download }
+}
+
+/// Qwen2.5 1.5B Instruct, Q4_K_M, from Qwen's own repository at a pinned
+/// revision: (file, revision, bytes, sha256). The same file 0.9.74 bundled.
+const MODEL: (&str, &str, u64, &str) = ("qwen2.5-1.5b-instruct-q4_k_m.gguf", "91cad51170dc346986eccefdc2dd33a9da36ead9",
+    1_117_320_736, "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e");
+
+/// Downloads Céline's model into the runtime folder; returns the new status.
+#[tauri::command]
+pub async fn download_celine_model(app: AppHandle) -> Result<AiStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = assistant::find_engine(&assistant::ai_prefs().ai_assistant_dir)
+            .ok_or("Céline's runtime is missing. Reinstall Aletheia to add it.")?;
+        let (file, revision, bytes, sha) = MODEL;
+        let url = format!("https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/{revision}/{file}");
+        crate::whisper_models::fetch(&app, "celine-download", "celine", &url, &dir.join("model.gguf"), bytes, sha)
+    }).await.map_err(|e| e.to_string())??;
+    Ok(status())
 }
 
 /// Marks an error the UI answers with a "Set up Céline" button.
@@ -263,7 +285,10 @@ fn ask_model(app: &AppHandle, request: &str, history: &[String], project: &Proje
     if let Some(question)=assistant::clarify_target(request) {return Ok(plain(question));}
     let prefs = assistant::ai_prefs();
     let backend = prefs.backend();
-    let dir = assistant::find_runtime(&prefs.ai_assistant_dir);
+    let dir = if backend.kind == 1 { assistant::find_engine(&prefs.ai_assistant_dir) } else { assistant::find_runtime(&prefs.ai_assistant_dir) };
+    if backend.kind == 0 && dir.is_none() && assistant::find_engine(&prefs.ai_assistant_dir).is_some() {
+        return Err(format!("{SETUP}Céline AI isn't installed. You can still ask for direct edits like “split at 2s” or “make captions bold”. Download Céline AI (1.1 GB) to use the rest."));
+    }
     if backend.kind != 2 && dir.is_none() {
         return Err(format!("{SETUP}I need a model to interpret that. You can still ask for direct edits like “split at 2s” or “make captions bold”. Choose Set up Céline and select the folder with llama-completion.exe and model.gguf, or connect an AI server."));
     }

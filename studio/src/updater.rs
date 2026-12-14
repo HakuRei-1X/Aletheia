@@ -125,6 +125,7 @@ fn fetch_release() -> Result<Release, String> {
 #[tauri::command]
 pub async fn check_update(force: bool) -> Result<Option<Release>, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        clean_installed();
         let mut settings = load();
         if !force && (!settings.check || now().saturating_sub(settings.last) < DAY) { return Ok(None); }
         let release = fetch_release();
@@ -136,6 +137,16 @@ pub async fn check_update(force: bool) -> Result<Option<Release>, String> {
         *FOUND.lock().unwrap() = Some((release.clone(), None));
         Ok(Some(release))
     }).await.map_err(|e| e.to_string())?
+}
+
+/// Deletes downloaded installers for this version or older: once an update
+/// is installed, its 1.4 GB installer is no longer needed.
+fn clean_installed() {
+    for entry in std::fs::read_dir(folder()).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(version) = name.strip_prefix("Aletheia-").and_then(|rest| rest.strip_suffix("-Setup.exe")) else { continue };
+        if !newer(version, env!("CARGO_PKG_VERSION")) { let _ = std::fs::remove_file(entry.path()); }
+    }
 }
 
 #[tauri::command]
@@ -232,12 +243,12 @@ pub fn open_release_page() -> Result<(), String> {
     let page = FOUND.lock().unwrap().as_ref().map(|(release, _)| release.page.clone())
         .unwrap_or_else(|| "https://github.com/HakuRei-1X/Aletheia/releases/latest".into());
     if !page.starts_with("https://github.com/HakuRei-1X/Aletheia/") { return Err("That isn't an Aletheia release page.".into()); }
-    std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", &page]).spawn()
+    sl_envy_engine::process_job::spawn_outside("rundll32.exe", ["url.dll,FileProtocolHandler", page.as_str()])
         .map(|_| ()).map_err(|e| e.to_string())
 }
 
 fn launch(installer: &Path) -> Result<(), String> {
-    std::process::Command::new(installer).args(["/P", "/UPDATE", "/R"]).spawn()
+    sl_envy_engine::process_job::spawn_outside(installer, ["/P", "/UPDATE", "/R"])
         .map(|_| ()).map_err(|e| format!("Could not start the installer: {e}"))
 }
 

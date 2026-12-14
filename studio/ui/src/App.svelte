@@ -47,6 +47,8 @@ import Welcome from './lib/Welcome.svelte';
   import ContextMenu, { type MenuItem } from './lib/ContextMenu.svelte';
   import Preferences from './lib/Preferences.svelte';
   import UpdateNotice from './lib/UpdateNotice.svelte';
+  import CrashDialog from './lib/CrashDialog.svelte';
+  import type { Release } from './lib/api';
   import ShortcutHelp from './lib/ShortcutHelp.svelte';
   import { editorConversation } from './lib/celineConversation';
   import { findStudioControl, highlightStudioControl, waitForStudioControl } from './lib/spotlight';
@@ -258,7 +260,12 @@ import Welcome from './lib/Welcome.svelte';
       retryMovie = fallback;
       video.onerror = fallback;
       video.onended = () => {
-        if (valid()) { playhead = duration; void stop(true); }
+        if (!valid()) return;
+        // A file can end before the timeline does (a shorter video stream, or
+        // music after it). Carry on with the engine instead of stopping.
+        const reached = Math.max(0, video.currentTime - source.offset);
+        if (reached < duration - 0.1) { playhead = reached; fallback(); return; }
+        playhead = duration; void stop(true);
       };
       activeSource = source;
       movie = video;
@@ -472,6 +479,8 @@ import Welcome from './lib/Welcome.svelte';
   }
   let prefsOpen = $state(false);
   let updateNotice: UpdateNotice;
+  // Set when GitHub has a newer version: lights the title-bar arrow.
+  let updateFound = $state.raw<Release | null>(null);
   let trackSettings = $state<TrackSettings | null>(null);
   function openTracks() {
     if (!current || trackSettings) return;
@@ -617,6 +626,12 @@ import Welcome from './lib/Welcome.svelte';
 
   const resetCaptionPositions = () => change({ op: 'textlook', action: { type: 'reset_caption_positions' } });
   const placeCaption = (item: ItemId, anchor: Point) => change({ op: 'textlook', action: { type: 'move_caption', line: item.index, anchor } });
+  const placeImage = (item: ItemId, dx: number, dy: number, scale: number) =>
+    change({ op: 'motionlook', action: { type: 'image_place', index: item.index, dx, dy, scale } });
+  function selectImage(item: ItemId) {
+    selected = item;
+    openSide('inspector');
+  }
 
   async function captionMenu(item: ItemId, at: number, x: number, y: number) {
     const session = current?.session_id;
@@ -855,7 +870,7 @@ import Welcome from './lib/Welcome.svelte';
   }
 
   function key(event: KeyboardEvent) {
-    if (trackSettings || projectDialog || videoChoice || (event.target as HTMLElement).closest('.pages .options')) return;
+    if (trackSettings || projectDialog || videoChoice || (event.target instanceof Element && event.target.closest('.pages .options'))) return;
     const tag = (event.target as HTMLElement).tagName;
     if ((event.target as HTMLElement).isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || searching) return;
     if (shortcutHelp) {
@@ -1206,6 +1221,12 @@ import Welcome from './lib/Welcome.svelte';
     <button class="celine-toggle" class:on={side === 'celine'} onclick={() => showSide('celine')} aria-pressed={side === 'celine'}>
       <span aria-hidden="true"></span>Céline
     </button>
+    {#if updateFound}
+      <button class="update-arrow" title={`Aletheia ${updateFound.version} is available. Click to update.`} aria-label={`Update to Aletheia ${updateFound.version}`}
+        onclick={() => updateFound && updateNotice?.show(updateFound)}>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M3 13h10" /></svg>
+      </button>
+    {/if}
     <div class="win" role="group" aria-label="Window">
       <button class="min" aria-label="Minimize" onclick={() => windowAction('minimize')}><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 5h8" /></svg></button>
       <button class="max" aria-label="Maximize" onclick={() => windowAction('maximize')}><svg viewBox="0 0 10 10" aria-hidden="true"><rect x="1.5" y="1.5" width="7" height="7" /></svg></button>
@@ -1307,6 +1328,7 @@ import Welcome from './lib/Welcome.svelte';
       <Viewer {movie} {project} sessionId={current?.session_id ?? 0} {playhead} playing={playing || !!backendPause} {scrubbing} lite={prefs?.lite_preview}
         previewScale={previewFull ? 1 : previewScale} ambient={animateAmbient}
         oncaptionedit={editCaption} oncaptioncontext={captionMenu} oncaptionmove={placeCaption}
+        {selected} onimageselect={selectImage} onimageplace={placeImage}
         {refresh} bind:size={viewerSize} />
       <div class="transport">
         <button class="ib" aria-label="Back one second" onclick={() => step(-1)} disabled={!project}>⏮</button>
@@ -1361,7 +1383,8 @@ import Welcome from './lib/Welcome.svelte';
     <ProjectDetails name={project.name} onrename={(name) => change({ op: 'output', name })} onclose={closeProjectDialog} />
   {/if}
   {#if prefsOpen}<Preferences bind:topbar onchange={changedPreferences} onclose={() => (prefsOpen = false)} onupdate={(found) => updateNotice?.show(found)} />{/if}
-  <UpdateNotice bind:this={updateNotice} />
+  <UpdateNotice bind:this={updateNotice} onfound={(found) => (updateFound = found)} />
+  <CrashDialog onrecovery={() => (projectDialog = 'autosaves')} />
   {#if shortcutHelp}<ShortcutHelp onclose={() => (shortcutHelp = false)} />{/if}
   {#if previewFull}<button class="unfocus ib" onclick={() => fullscreen()} title="Exit fullscreen viewer (Esc)">Exit fullscreen</button>
   {:else if focusView}<button class="unfocus ib" onclick={() => (focusView = false)} title="Leave focus viewer (Esc)">Exit focus</button>{/if}
@@ -1388,6 +1411,9 @@ import Welcome from './lib/Welcome.svelte';
   .top.light :global(.ib:hover:not(:disabled)), .top.light :global(.ib.on) { background: rgba(0, 0, 0, .07); color: #000; box-shadow: none; }
   .top.light .status { color: #6e6e73; }
   .top.light .badge { background: rgba(0, 0, 0, .06); color: #55555a; }
+  .update-arrow { width: 28px; height: 28px; display: grid; place-items: center; border: 0; border-radius: 7px; background: transparent; color: #3ba55d; }
+  .update-arrow:hover { background: rgba(59, 165, 93, .16); }
+  .update-arrow svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   .top.light .celine-toggle { color: var(--wine); }
   .top.light .celine-toggle.on { background: var(--wine); color: #fff; }
   .top.light .celine-toggle span { background: #c4466e; }

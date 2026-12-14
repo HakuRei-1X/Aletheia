@@ -1,24 +1,31 @@
 <script lang="ts">
-  // A quiet corner card when a newer Aletheia is on GitHub: Update downloads
-  // and checks the installer, then Restart installs it and opens the new version.
+  // Never installs by itself. A newer Aletheia on GitHub only lights the
+  // download arrow in the title bar; this card opens when that is clicked.
+  // Update downloads and checks the installer; Restart and install runs it.
   import { onMount } from 'svelte';
   import {
-    cancelUpdateDownload, checkUpdate, downloadUpdate, installUpdate, laterUpdate, onUpdateProgress, openReleasePage,
+    cancelUpdateDownload, checkUpdate, downloadUpdate, installUpdate, onUpdateProgress, openReleasePage,
     type Release, type UpdateProgress,
   } from './api';
 
+  let { onfound }: { onfound?: (release: Release) => void } = $props();
   let release = $state<Release | null>(null);
+  let open = $state(false);
   let progress = $state<UpdateProgress | null>(null);
   let ready = $state(false);
   let busy = $state(false);
   let error = $state('');
 
-  export function show(found: Release) { release = found; ready = false; error = ''; progress = null; }
+  /** Opens the card for a release (from the arrow or Check for updates). */
+  export function show(found: Release) {
+    if (release?.version !== found.version) { ready = false; error = ''; progress = null; }
+    release = found; open = true; onfound?.(found);
+  }
 
   onMount(() => {
     const stop = onUpdateProgress((next) => { if (busy) progress = next; });
     // Startup work first; the check itself asks GitHub at most once a day.
-    const timer = setTimeout(() => { void checkUpdate(false).then((found) => { if (found) show(found); }).catch(() => {}); }, 8000);
+    const timer = setTimeout(() => { void checkUpdate(false).then((found) => { if (found) { release = found; onfound?.(found); } }).catch(() => {}); }, 8000);
     return () => { stop(); clearTimeout(timer); };
   });
 
@@ -39,14 +46,11 @@
     catch (failure) { error = String(failure); busy = false; }
   }
 
-  function later() {
-    if (busy) return;
-    if (release) void laterUpdate(release.version);
-    release = null;
-  }
+  // Closes the card; the arrow stays until the update is installed.
+  function later() { open = false; }
 </script>
 
-{#if release}
+{#if release && open}
   <div class="update glass" role="dialog" aria-label="Update available">
     <strong>Aletheia {release.version} is available</strong>
     {#if ready}
@@ -69,13 +73,13 @@
         <button class="primary" onclick={update}>{release.installable ? 'Update' : 'Open download page'}</button>
       {/if}
       <button class="ib" onclick={() => openReleasePage()}>What's new</button>
-      {#if !progress}<button class="ib" onclick={later} disabled={busy}>Later</button>{/if}
+      <button class="ib" onclick={later}>{progress ? 'Hide' : 'Later'}</button>
     </div>
   </div>
 {/if}
 
 <style>
-  .update { position: fixed; right: 18px; bottom: 18px; z-index: 60; width: 320px; padding: 14px; border-radius: 10px;
+  .update { position: fixed; right: 18px; top: 52px; z-index: 60; width: 320px; padding: 14px; border-radius: 10px;
     display: grid; gap: 8px; box-shadow: 0 10px 34px rgba(0, 0, 0, .45); animation: enter .16s var(--ease-out); }
   p { margin: 0; color: var(--soft); line-height: 1.45; }
   .error { color: var(--rose); }

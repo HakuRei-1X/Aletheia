@@ -19,7 +19,7 @@
   ];
 </script>
 
-<svelte:window onclick={(e) => { if (open && !(e.target as HTMLElement).closest('.toolsmenu')) open = false; }} onkeydown={(e) => { if (e.key === 'Escape') open = false; }} />
+<svelte:window onclick={(e) => { if (open && !(e.target instanceof Element && e.target.closest('.toolsmenu'))) open = false; }} onkeydown={(e) => { if (e.key === 'Escape') open = false; }} />
 
 <div class="toolsmenu">
   <button class="ib" class:on={open} aria-expanded={open} aria-haspopup="menu" disabled={!project} onclick={() => (open = !open)}>Tools{busy ? ' …' : ''}</button>

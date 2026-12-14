@@ -154,6 +154,23 @@
   let zoom = $state(0); // pixels per second, 0 = fit
   let scroll = $state(0); // seconds at the left edge
   let override = $state<{ id: ItemId; start: number; end: number; snapped: [number, string] | null } | null>(null);
+  // After a release, the dragged position (and fade) stays drawn until the
+  // edited project arrives; dropping it at once flashed the old place.
+  let heldFor: ProjectView | null = null;
+  let heldTimer: ReturnType<typeof setTimeout> | undefined;
+  function hold() {
+    heldFor = project;
+    clearTimeout(heldTimer);
+    // An edit that changed nothing sends no new project: let go after a moment.
+    heldTimer = setTimeout(release, 1500);
+  }
+  function release() {
+    clearTimeout(heldTimer);
+    heldFor = null;
+    override = null;
+    fadePreview = null;
+  }
+  $effect(() => { if (heldFor && project !== heldFor) release(); });
   let tipX = $state(0);
   let hoverCursor = $state('default');
 
@@ -535,8 +552,8 @@
     const g = gesture;
     gesture = null;
     scrubbing = false;
-    fadePreview = null;
-    if (event.type === 'pointercancel') { override = null; marquee = null; return; }
+    if (event.type === 'pointercancel') { override = null; fadePreview = null; marquee = null; return; }
+    if (g?.kind !== 'fade') fadePreview = null;
     if (g?.kind === 'marquee') {
       const {px, py} = local(event);
       if (g.project === project) {
@@ -553,19 +570,25 @@
       const delta = local(event).px - g.originX;
       const { values, side, scale, length } = g.hit;
       const seconds = dragFade(values, side, delta / scale, length)[side];
-      if (Math.abs(delta) >= 1 && seconds !== values[side]) onedit({ op: 'fade', item: g.id, incoming: !side, seconds });
-    }
-    override = null;
+      if (Math.abs(delta) >= 1 && seconds !== values[side]) {
+        fadePreview = { id: g.id, values: dragFade(values, side, delta / scale, length), side };
+        hold();
+        onedit({ op: 'fade', item: g.id, incoming: !side, seconds });
+      } else fadePreview = null;
+    } else if (g?.kind === 'fade') fadePreview = null;
     if (g?.kind === 'drag' && g.project === project && Math.abs(local(event).px - g.originX) >= 3) {
       // The last asynchronous move can arrive after pointerup. Resolve the actual release position.
       try {
-        const { start, end } = await dragResult(g, local(event).px, event.altKey);
-        if (g.project !== project) return;
+        const { start, end, snapped } = await dragResult(g, local(event).px, event.altKey);
+        if (g.project !== project) { override = null; return; }
+        override = { id: g.id, start, end, snapped: null };
+        void snapped;
+        hold();
         if (g.id.kind === 'lyric' && g.handle === 'body' && chosenSet.has(g.id.index) && chosenLines.length > 1) {
           onedit({ op:'lyrics', action:{ kind:'shift', indices: chosenLines, seconds:start - project.lyrics[g.id.index].start } });
         } else onedit({ op: 'times', item: g.id, start, end });
-      } catch { /* project closed during release */ }
-    }
+      } catch { override = null; /* project closed during release */ }
+    } else override = null;
   }
 
   function context(event: MouseEvent) {

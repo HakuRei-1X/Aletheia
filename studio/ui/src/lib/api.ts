@@ -15,6 +15,9 @@ export interface CaptionLayout {
   font_size: number; text: string; font: string; bold: boolean; italic: boolean;
   animation: string; animation_seconds: number; keys: CaptionPoseKey[]; movable: boolean;
 }
+export interface ImageKey { time: number; x: number; y: number; width: number; rotation: number; easing: string }
+export interface ImagePlace { x: number; y: number; width: number; rotation: number; aspect: number | null; path: string; keys: ImageKey[] }
+export interface ImageItem extends Item { place?: ImagePlace }
 export interface LyricItem extends Item { confidence?: number | null; reviewed?: boolean; look?: number | null; caption?: CaptionLayout }
 export type LyricAction =
   | { kind: 'add'; at: number }
@@ -70,7 +73,7 @@ export interface Mixer {
 export interface ProjectView {
   name: string; path: string; duration: number; full_duration: number; fps: number; width: number; height: number;
   frame?: { crop: string; blurred: boolean; blur: number };
-  media: MediaItem[]; clips: Item[]; lyrics: LyricItem[]; audio: Item[]; images: Item[]; effects: Item[]; beats: number[];
+  media: MediaItem[]; clips: Item[]; lyrics: LyricItem[]; audio: Item[]; images: ImageItem[]; effects: Item[]; beats: number[];
   clip_sources?: WaveRef[]; clip_fades?: [number, number][]; audio_fades?: [number, number][];
   clip_order?: number[]; clip_mutes?: boolean[]; audio_mutes?: boolean[]; video_gaps?: [number, number][];
   slow_ranges?: { start: number; end: number; speed: number }[];
@@ -668,8 +671,9 @@ function demoProject(): ProjectView {
 }
 
 export interface AiPrefs { ai_provider: number; ai_model_path: string; ai_url: string; ai_model: string; ai_key: string; ai_assistant_dir: string }
-export interface AiStatus { prefs: AiPrefs; found: string | null }
-const demoAi: AiStatus = { prefs: { ai_provider: 0, ai_model_path: '', ai_url: 'http://localhost:11434/v1', ai_model: '', ai_key: '', ai_assistant_dir: '' }, found: null };
+/** `download`: bytes of Céline's model when the runtime is installed without it. */
+export interface AiStatus { prefs: AiPrefs; found: string | null; download: number | null }
+const demoAi: AiStatus = { prefs: { ai_provider: 0, ai_model_path: '', ai_url: 'http://localhost:11434/v1', ai_model: '', ai_key: '', ai_assistant_dir: '' }, found: null, download: null };
 export async function aiSettings(): Promise<AiStatus> {
   if (!inTauri) return structuredClone(demoAi);
   return invoke<AiStatus>('ai_settings');
@@ -681,6 +685,12 @@ export async function setAiSettings(prefs: AiPrefs): Promise<AiStatus> {
 export async function pickAiPath(kind: 'folder' | 'model'): Promise<string | null> {
   if (!inTauri) return kind === 'folder' ? 'C:\\Aletheia\\assistant' : 'C:\\Models\\my-model.gguf';
   return invoke<string | null>('pick_ai_path', { kind });
+}
+export async function downloadCelineModel(): Promise<AiStatus> { return invoke<AiStatus>('download_celine_model'); }
+export function onCelineDownload(handler: (progress: WhisperDownload) => void) {
+  if (!inTauri) return () => {};
+  const stop = listen<WhisperDownload>('celine-download', ({ payload }) => handler(payload));
+  return () => { void stop.then((f) => f()); };
 }
 /** Errors Studio marks with this prefix get a "Set up Céline" button. */
 export const SETUP = '[setup] ';
@@ -927,7 +937,7 @@ export function onWhisperDownload(handler: (progress: WhisperDownload) => void) 
 const defaultPrefs: Prefs = {
   ui_scale: 1, accent: 0, reduce_motion: false, ambient_motion: true, start_page: 1, show_media_pool: true,
   startup_orb: true, lite_preview: false, start_muted: false, video_lane_height: 176, audio_lane_height: 48, seek_step: 0.1,
-  whisper_model: '', language: 'auto', caption_mode: 'impact', lead_in: 0.25, word_alignment: true,
+  whisper_model: '', language: 'auto', caption_mode: 'impact', lead_in: 0.1, word_alignment: true,
   autosave_seconds: 60, hardware_export: true,
 };
 const demoPrefs: PrefsView = { prefs: { ...defaultPrefs }, models: ['Small'], speech: null };
@@ -982,9 +992,10 @@ export interface WhisperDraft {
   count: number;
   lines: { start: number; end: number; text: string; confidence: number | null }[];
 }
-export async function transcribeLyrics(source: WhisperSource): Promise<WhisperDraft> {
+/** With published lyrics, their words are timed to the audio instead of using Whisper's words. */
+export async function transcribeLyrics(source: WhisperSource, published?: { plain?: string | null; synced?: string | null }): Promise<WhisperDraft> {
   if (!inTauri) throw new Error('Whisper runs in the desktop app.');
-  return invoke('transcribe_lyrics', { source });
+  return invoke('transcribe_lyrics', { source, published: published ?? null });
 }
 /** Lyrics written and timed by hand. Replaces the lyrics as one undoable step. */
 export async function setLyrics(lines: { start: number; end: number; text: string }[]): Promise<Update> {

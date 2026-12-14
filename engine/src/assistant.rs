@@ -611,6 +611,16 @@ pub fn is_runtime(dir: &std::path::Path) -> bool {
 /// beside the exe or a folder up, then beside any editor in the parent
 /// folder, then the copy the Offline build extracted (newest first).
 pub fn find_runtime(chosen: &str) -> Option<std::path::PathBuf> {
+    runtime_places(chosen).into_iter().find(|d| is_runtime(d))
+}
+
+/// The llama.cpp runtime folder, with or without Céline's model. The
+/// installer leaves the model out; it downloads into this folder.
+pub fn find_engine(chosen: &str) -> Option<std::path::PathBuf> {
+    runtime_places(chosen).into_iter().find(|d| d.join("llama-completion.exe").is_file())
+}
+
+fn runtime_places(chosen: &str) -> Vec<std::path::PathBuf> {
     use std::path::PathBuf;
     let mut places: Vec<PathBuf> = Vec::new();
     let chosen = chosen.trim();
@@ -637,7 +647,7 @@ pub fn find_runtime(chosen: &str) -> Option<std::path::PathBuf> {
         extracted.sort_by(|a, b| b.0.cmp(&a.0));
         places.extend(extracted.into_iter().map(|(_, p)| p));
     }
-    places.into_iter().find(|d| is_runtime(d))
+    places
 }
 
 pub fn infer(input: String, on_edit: impl FnOnce()) -> Result<Answer, String> {
@@ -1347,10 +1357,38 @@ fn wait_inference(child: &mut std::process::Child) -> Result<std::process::ExitS
     Err(failure)
 }
 
+/// An API key may go to https anywhere, or to plain http only on this PC.
+fn key_safe_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    if lower.starts_with("https://") { return true; }
+    let Some(rest) = lower.strip_prefix("http://") else { return false };
+    // Host and port, before any path; user:pass@ forms are refused.
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') { return false; }
+    let host = if let Some(v6) = authority.strip_prefix('[') { v6.split(']').next().unwrap_or("") }
+        else { authority.rsplit_once(':').map_or(authority, |(host, _)| host) };
+    host == "localhost" || host == "::1" || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+#[test]
+fn api_keys_only_travel_encrypted_or_locally() {
+    for safe in ["https://api.example.com/v1/chat/completions", "http://localhost:11434/v1/chat/completions",
+        "http://127.0.0.1:8080/chat/completions", "http://[::1]:1234/v1/chat/completions", "HTTPS://X.AI/v1"] {
+        assert!(key_safe_url(safe), "{safe}");
+    }
+    for unsafe_url in ["http://api.example.com/v1/chat/completions", "http://192.168.1.5:11434/v1", "http://localhost.evil.com/v1",
+        "http://localhost@evil.com/v1", "http://127.0.0.1.evil.com/v1", "ftp://localhost/x", "localhost:11434/v1"] {
+        assert!(!key_safe_url(unsafe_url), "{unsafe_url}");
+    }
+}
+
 fn server_prompt<T: serde::de::DeserializeOwned>(text: &str, ai: &AiBackend, schema: &str, temperature: &str) -> Result<T, String> {
     let base = ai.url.trim().trim_end_matches('/');
     if base.is_empty() { return Err("Set your AI server address in Preferences > AI assistant.".into()); }
     let url = if base.ends_with("/chat/completions") { base.to_owned() } else { format!("{base}/chat/completions") };
+    if !ai.key.trim().is_empty() && !key_safe_url(&url) {
+        return Err("Your API key would be sent unencrypted. Use an https:// server address, or http:// only for a server on this PC.".into());
+    }
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let mut headers = String::from("Content-Type: application/json\n");
     if !ai.key.trim().is_empty() { headers.push_str(&format!("Authorization: Bearer {}\n", ai.key.trim())); }
@@ -1377,8 +1415,8 @@ fn server_prompt<T: serde::de::DeserializeOwned>(text: &str, ai: &AiBackend, sch
         check_turn()?;
         let response = tmp.path().join("response");
         let errors = tmp.path().join("errors");
-        let mut child = crate::media::background_command("curl.exe")
-            .args(["-sS", "--max-time", "240", "--fail-with-body", "-H"])
+        let mut child = crate::media::background_command(crate::media::system_curl())
+            .args(["-sS", "--max-time", "240", "--proto", "=http,https", "--fail-with-body", "-H"])
             .arg(format!("@{}", tmp.path().join("headers.txt").display()))
             .arg("--data-binary").arg(format!("@{}", request.display()))
             .arg(&url)

@@ -1,6 +1,7 @@
 <script lang="ts">
   import IdleGoo from './IdleGoo.svelte';
   import CaptionHandles from './CaptionHandles.svelte';
+  import ImageHandles from './ImageHandles.svelte';
   import { onMount } from 'svelte';
   import { frameUrl, inTauri, onFrame, preroll, requestFrame, streamUrl, type ItemId, type ProjectView } from './api';
   import type { Point } from './captionPose';
@@ -17,6 +18,9 @@
     oncaptionedit,
     oncaptioncontext,
     oncaptionmove,
+    selected = null,
+    onimageselect = () => {},
+    onimageplace = () => {},
     refresh = 0,
     size = $bindable({ w: 0, h: 0 }),
   }: {
@@ -25,6 +29,9 @@
     oncaptionedit: (item: ItemId, at: number) => void;
     oncaptioncontext: (item: ItemId, at: number, x: number, y: number) => void;
     oncaptionmove: (item: ItemId, point: Point) => void;
+    selected?: ItemId | null;
+    onimageselect?: (item: ItemId) => void;
+    onimageplace?: (item: ItemId, dx: number, dy: number, scale: number) => void;
   } = $props();
 
   function mountMovie(node: HTMLElement, video: HTMLVideoElement) {
@@ -217,7 +224,11 @@
           <canvas class="playback" class:concealed={!painted} bind:this={surface} aria-label="Program monitor"></canvas>
         {/if}
       {:else}<canvas bind:this={canvas} aria-label="Program monitor"></canvas>{/if}
-      {#if !movie && project.tracks?.show_lyrics && !project.tracks.lock_lyrics && !scrubbing && !error && (!waiting || playing)}
+      {#if !movie && !scrubbing && !error && !playing}
+        <ImageHandles {project} at={shownAt} width={fit.w} height={fit.h} {playing} {selected}
+          onselect={onimageselect} onplace={onimageplace} />
+      {/if}
+      {#if !movie && project.tracks?.show_lyrics && !project.tracks.lock_lyrics && !scrubbing && !error}
         <CaptionHandles {project} at={shownAt} width={fit.w} height={fit.h} {playing}
           onedit={oncaptionedit} oncontext={oncaptioncontext} onmove={oncaptionmove} />
       {/if}

@@ -49,7 +49,13 @@
     const step = span / writtenLines.length;
     const beats = project.beats.filter((beat) => beat >= from);
     const snap = (time: number) => beats.length ? beats.reduce((a, b) => Math.abs(b - time) < Math.abs(a - time) ? b : a) : time;
-    const starts = writtenLines.map((_, i) => i === 0 ? from : snap(from + i * step));
+    // Snap to beats, but never onto the same beat as the line before.
+    const starts: number[] = [];
+    writtenLines.forEach((_, i) => {
+      const even = from + i * step;
+      const beat = i === 0 ? from : snap(even);
+      starts.push(i === 0 || beat > starts[i - 1] + 0.2 ? beat : Math.max(even, starts[i - 1] + 0.2));
+    });
     timed = writtenLines.map((text, i) => ({ text, start: starts[i], end: Math.max(i + 1 < starts.length ? starts[i + 1] : from + span, starts[i] + 0.05) }));
   }
 
@@ -71,6 +77,9 @@
   let busy = $state<string | null>(null);
   let message = $state<string | null>(null);
   let source = $state('timeline');
+  // Whose words: Whisper's own, or the published lyrics timed to the audio.
+  let words = $state<'whisper' | 'published'>('whisper');
+  let synced = $state(false);
   let transcribing = $state(false);
   let applying = $state(false);
   let transcript = $state<WhisperDraft | null>(null);
@@ -99,8 +108,7 @@
       seconds = guess.seconds;
       title = guess.query.title;
       query = [guess.query.artist, guess.query.title].filter(Boolean).join(' ');
-      if (query && project.lyrics.length) await search();
-      else if (!project.lyrics.length) message = 'Generate or import lyrics to check them against published words.';
+      if (query) await search();
       else message = "I couldn't tell the song's name. Type it above and search.";
     } catch (error) {
       message = String(error);
@@ -130,8 +138,9 @@
     try {
       if (transcript) await discardLyricsDraft(transcript.id);
       transcript = null;
-      const draft = await transcribeLyrics(chosenSource);
-      if (active) transcript = draft;
+      const usePublished = words === 'published' && match;
+      const draft = await transcribeLyrics(chosenSource, usePublished ? { plain: match.plain, synced: match.synced } : undefined);
+      if (active) { transcript = draft; synced = !!usePublished; }
       else await discardLyricsDraft(draft.id);
     } catch (failure) { if (active) whisperMessage = String(failure); }
     finally { if (active) transcribing = false; }
@@ -163,7 +172,7 @@
       found = result.found;
       chosen = result.best;
       if (!found.length) message = 'No published lyrics found. Try the artist and title, spelled out.';
-      else await check();
+      else if (project.lyrics.length) await check();
     } catch (error) {
       message = String(error);
     } finally {
@@ -295,17 +304,28 @@
           {#each project.mixer.tracks as track (track.index)}<option value={String(track.index)}>{track.name}</option>{/each}
         </select>
       </label>
+      <label>Words
+        <select bind:value={words} disabled={transcribing}>
+          <option value="whisper">What Whisper hears</option>
+          <option value="published">Published lyrics</option>
+        </select>
+      </label>
       <button class="ib" onclick={onprefs}>Settings…</button>
       {#if transcribing}
         <button class="ib" onclick={() => cancelCaptions()}>Cancel Whisper</button>
       {:else}
-        <button class="primary" disabled={locked || project.duration <= 0 || applying} onclick={transcribe}>Transcribe</button>
+        <button class="primary" disabled={locked || project.duration <= 0 || applying || (words === 'published' && !match)} onclick={transcribe}>{words === 'published' ? 'Sync lyrics' : 'Transcribe'}</button>
       {/if}
     </div>
+    {#if words === 'published'}
+      <p class="note">{match
+        ? `Uses the words of “${match.title} · ${match.artist}” and times them to the audio. Change the match below.`
+        : 'Search for the song below first. The published words are then timed to the audio.'}</p>
+    {/if}
     {#if transcribing}<p class="busy" role="status">Transcribing audio…</p>{/if}
     {#if whisperMessage}<p class="note" role="status">{whisperMessage}</p>{/if}
     {#if transcript}
-      <p class="note">{transcript.count} generated {transcript.count === 1 ? 'line' : 'lines'}. Applying replaces the current lyrics.</p>
+      <p class="note">{transcript.count} {synced ? 'synced' : 'generated'} {transcript.count === 1 ? 'line' : 'lines'}. Applying replaces the current lyrics.{synced ? ' Lines Whisper could not hear were placed from the published timing; the Low confidence filter shows them.' : ''}</p>
       <ol class="draft">
         {#each transcript.lines as line}
           <li><span class="at">{shortTime(line.start)}</span> {line.text}</li>

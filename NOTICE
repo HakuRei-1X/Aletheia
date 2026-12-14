@@ -11,8 +11,10 @@ in this NOTICE file, as section 4(d) of the License describes. Please credit
 "Rei (https://github.com/HakuRei-1X)" visibly, for example in an About
 screen, README or credits section.
 
-The names "Aletheia" and "Celine", and the Aletheia logo, are not licensed
-under the Apache License (section 6). A fork must use its own name and logo.
+The names "Aletheia" and "Celine" as used for this software, and the Aletheia
+logo, are not licensed under the Apache License (section 6). A fork must use
+its own name and logo, and this software's names and logo may not be used to
+misrepresent it or to suggest the author endorses anything (see TERMS.md).
 
 Third-party components:
 - Liberation Sans fonts (assets/fonts), SIL Open Font License 1.1;
@@ -29,8 +31,10 @@ Third-party components:
 - Local AI runtimes and models are not part of this repository and keep their
   own licenses. The Windows installer ships them unmodified, each with its
   license file:
-  - assistant/: llama.cpp (MIT) and Qwen2.5-1.5B-Instruct (Apache License 2.0,
-    Alibaba Cloud), see licenses/llama.cpp.txt and licenses/Qwen.txt.
+  - assistant/: llama.cpp (MIT), see licenses/llama.cpp.txt. Céline's model,
+    Qwen2.5-1.5B-Instruct (Apache License 2.0, Alibaba Cloud, see
+    licenses/Qwen.txt), is downloaded on request from
+    https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF and checked by SHA-256.
   - speech/: whisper.cpp (MIT) and the OpenAI Whisper Small weights (MIT).
     Medium and Large are downloaded on request from
     https://huggingface.co/ggerganov/whisper.cpp and checked by SHA-256.

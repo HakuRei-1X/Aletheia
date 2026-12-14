@@ -55,19 +55,25 @@ fn download(app: &AppHandle, id: &str) -> Result<(), String> {
     let &(_, file, bytes, expected) = DOWNLOADS.iter().find(|(known, ..)| *known == id)
         .ok_or("That Whisper model cannot be downloaded.")?;
     let dir = transcribe::speech_dir().ok_or("Whisper isn't installed. Reinstall Aletheia to add it.")?;
-    let target = dir.join(file);
-    if std::fs::metadata(&target).is_ok_and(|m| m.len() == bytes) { return Ok(()); }
-    if RUNNING.lock().unwrap().is_some() { return Err("Another model is downloading.".into()); }
-    let part = dir.join(format!("{file}.part"));
     let url = format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/{REVISION}/{file}");
+    fetch(app, "whisper-download", id, &url, &dir.join(file), bytes, expected)
+}
+
+/// Downloads `url` to `target` through a `.part` file, reporting progress
+/// as `event`, and keeps it only when its SHA-256 matches. One at a time.
+pub(crate) fn fetch(app: &AppHandle, event: &str, id: &str, url: &str, target: &Path, bytes: u64, expected: &str) -> Result<(), String> {
+    if std::fs::metadata(target).is_ok_and(|m| m.len() == bytes) { return Ok(()); }
+    if RUNNING.lock().unwrap().is_some() { return Err("Another model is downloading.".into()); }
+    let name = target.file_name().ok_or("Bad download path.")?.to_string_lossy();
+    let part = target.with_file_name(format!("{name}.part"));
     let child = background_command(curl())
         .args(["--disable", "--silent", "--show-error", "--fail", "--location", "--proto", "=https", "--retry", "3", "--output"])
-        .arg(&part).arg(&url).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()
+        .arg(&part).arg(url).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()
         .map_err(|e| format!("Could not start the download: {e}"))?;
     *RUNNING.lock().unwrap() = Some(child);
     let status = loop {
         let done = std::fs::metadata(&part).map_or(0, |m| m.len());
-        let _ = app.emit("whisper-download", Progress { id: id.into(), done, total: bytes, stage: "download" });
+        let _ = app.emit(event, Progress { id: id.into(), done, total: bytes, stage: "download" });
         let mut running = RUNNING.lock().unwrap();
         let Some(child) = running.as_mut() else { break None };
         match child.try_wait() {
@@ -82,13 +88,13 @@ fn download(app: &AppHandle, id: &str) -> Result<(), String> {
         let _ = std::fs::remove_file(&part);
         return Err(if status.is_none() { "Download cancelled.".into() } else { "The download failed. Check the internet connection and try again.".into() });
     };
-    let _ = app.emit("whisper-download", Progress { id: id.into(), done: bytes, total: bytes, stage: "verify" });
+    let _ = app.emit(event, Progress { id: id.into(), done: bytes, total: bytes, stage: "verify" });
     let actual = sha256(&part);
     if actual.as_deref() != Ok(expected) {
         let _ = std::fs::remove_file(&part);
         return Err("The downloaded model did not match its checksum, so it was removed. Try again.".into());
     }
-    std::fs::rename(&part, &target).map_err(|e| format!("Could not save the model: {e}"))
+    std::fs::rename(&part, target).map_err(|e| format!("Could not save the model: {e}"))
 }
 
 /// Model ids that can be downloaded and are not installed yet.

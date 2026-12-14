@@ -47,6 +47,10 @@ impl Chunk {
     }
 }
 
+/// whisper.cpp's DTW places a word about 0.12-0.19 s after its onset (measured
+/// against synthetic speech with known onsets); sung words drift later still.
+const DTW_LAG: f64 = 0.12;
+
 pub fn build_cues(transcript: Transcript, mode: Mode, lead: f64) -> Vec<Lyric> {
     let (limit, chars) = if mode == Mode::Word { (1, 40) } else { (3, 22) };
     let mut chunks: Vec<Chunk> = Vec::new();
@@ -57,9 +61,12 @@ pub fn build_cues(transcript: Transcript, mode: Mode, lead: f64) -> Vec<Lyric> {
         // DTW positions use 10 ms units; segment boundaries can precede the spoken word by seconds.
         let aligned = tokens.iter().filter(|token| token.text.chars().any(char::is_alphanumeric))
             .filter_map(|token| token.t_dtw).find(|time| time.is_finite() && *time >= 0.0);
-        let start = aligned.map_or(segment.offsets.from as f64/1000.0,|time| time/100.0);
-        let length = segment.offsets.to.saturating_sub(segment.offsets.from) as f64/1000.0;
-        let end = start+length.max(0.04);
+        let start = aligned.map_or(segment.offsets.from as f64/1000.0,|time| (time/100.0-DTW_LAG).max(0.0));
+        let (from, to) = (segment.offsets.from as f64/1000.0, segment.offsets.to as f64/1000.0);
+        // A first word's segment often begins at 0 s and spans the whole intro;
+        // measured from there it would look held for seconds and never join.
+        let from = match aligned { Some(time) if time/100.0 - from > 1.0 => (time/100.0).min(to), _ => from };
+        let end = start+(to-from).max(0.04);
         let p = if tokens.is_empty() { 0.5 } else {
             tokens.iter().map(|t| t.p.clamp(0.0,1.0)).sum::<f64>()/tokens.len() as f64
         };
@@ -218,9 +225,18 @@ fn strip_music_tags(transcript: &mut Transcript) {
         for (j, part) in segments.iter().enumerate().skip(i).take(8) {
             label.push_str(&part.text);
             if label.trim_end().ends_with([']', ')']) {
-                let name = label.trim().trim_matches(['[', ']', '(', ')']).trim().to_lowercase();
-                if matches!(name.as_str(), "inaudible" | "silence" | "music" | "instrumental"
-                    | "applause" | "blank_audio" | "background music" | "no speech") {
+                let whole = label.trim();
+                let name = whole.trim_matches(['[', ']', '(', ')']).trim().to_lowercase();
+                // Whisper writes non-speech in square brackets, in any language
+                // ("[끝]", "[Musik]"); lyrics never come that way.
+                if whole.starts_with('[') && whole.ends_with(']') {
+                    remove[i..=j].fill(true);
+                    break;
+                }
+                // Whisper words these many ways: "(soft music)", "[upbeat music playing]".
+                let sound = ["music", "instrumental", "inaudible", "silence", "applause", "blank_audio",
+                    "no speech", "laughter", "laughs", "cheering", "beeping", "static", "drums", "guitar"];
+                if sound.iter().any(|word| name.contains(word)) {
                     remove[i..=j].fill(true);
                 }
                 break;
@@ -331,6 +347,10 @@ pub fn recognize(mut source: AudioSource, cli: &Path, model: &Path, language: &s
     let onset = std::fs::File::open(&audio).and_then(|mut file| first_signal(&mut file)).unwrap_or(0.0);
     if onset.is_infinite() { return Ok(Vec::new()); }
     let language = if language.trim().is_empty() { "auto" } else { language.trim() };
+    // Whisper's Auto guesses from the first 30 s, often an instrumental intro
+    // (it called Post Malone's "Circles" Khmer). Guess from sung parts instead.
+    let detected = if language == "auto" { detect_language(cli, model, &audio, dir.path(), cancel)? } else { None };
+    let language = detected.as_deref().unwrap_or(language);
     let listen = |path: &Path, name: &str| -> Result<Transcript, String> {
         let base = dir.path().join(name);
         let mut command = media::background_command(cli);
@@ -344,7 +364,7 @@ pub fn recognize(mut source: AudioSource, cli: &Path, model: &Path, language: &s
         serde_json::from_slice(&data).map_err(|e| format!("Invalid Whisper transcript: {e}"))
     };
     let mut transcript = listen(&audio, "result")?;
-    if timeline_range.is_some() { strip_music_tags(&mut transcript); }
+    strip_music_tags(&mut transcript);
     let mut cues = build_cues(transcript, mode, lead);
     if let Some((start, end)) = timeline_range {
         if let Some(limit) = opening_gap(&cues, end - start).filter(|limit| onset + 0.5 < *limit) {
@@ -375,6 +395,38 @@ pub fn recognize(mut source: AudioSource, cli: &Path, model: &Path, language: &s
         cues.retain(|cue| cue.end > cue.start);
     }
     Ok(cues)
+}
+
+/// The language of the audio, judged from three 30 s slices spread over it
+/// rather than its start. None when the audio is short or no guess is sure.
+fn detect_language(cli: &Path, model: &Path, audio: &Path, dir: &Path, cancel: &Receiver<()>) -> Result<Option<String>, String> {
+    // 16 kHz mono 16-bit WAV: 32 000 bytes a second after the header.
+    let seconds = std::fs::metadata(audio).map(|m| m.len().saturating_sub(44) as f64 / 32000.0).unwrap_or(0.0);
+    if seconds < 45.0 { return Ok(None); }
+    let mut votes: Vec<(String, f64)> = Vec::new();
+    for share in [0.25, 0.5, 0.75] {
+        let slice = dir.join(format!("language-{}.wav", (share * 100.0) as u32));
+        let at = (seconds * share - 15.0).max(0.0);
+        let mut cut = media::background_ffmpeg();
+        cut.args(["-v", "error", "-nostdin", "-y", "-ss", &format!("{at:.3}"), "-t", "30", "-i"]).arg(audio).arg(&slice);
+        checked(&mut cut, "FFmpeg", cancel)?;
+        let Ok(out) = media::background_command(cli).arg("-m").arg(model).arg("-f").arg(&slice)
+            .args(["-l", "auto", "-dl"]).output() else { continue };
+        let text = String::from_utf8_lossy(&out.stderr).into_owned() + &String::from_utf8_lossy(&out.stdout);
+        if let Some((code, p)) = parse_detected(&text) {
+            match votes.iter_mut().find(|(c, _)| *c == code) { Some(v) => v.1 += p, None => votes.push((code, p)) }
+        }
+    }
+    votes.sort_by(|a, b| b.1.total_cmp(&a.1));
+    Ok(votes.into_iter().next().filter(|(_, total)| *total >= 1.0).map(|(code, _)| code))
+}
+
+/// "auto-detected language: en (p = 0.92)" -> ("en", 0.92)
+fn parse_detected(text: &str) -> Option<(String, f64)> {
+    let rest = &text[text.find("auto-detected language:")? + "auto-detected language:".len()..];
+    let code = rest.split_whitespace().next()?.to_owned();
+    let p = rest.split("p =").nth(1)?.trim_start().split(|c: char| c != '.' && !c.is_ascii_digit()).next()?.parse().ok()?;
+    code.chars().all(|c| c.is_ascii_lowercase()).then_some((code, p))
 }
 
 pub fn model_label(path: &Path) -> &str {
@@ -458,9 +510,26 @@ mod timing_tests {
         let cues = build_cues(input, Mode::Line, 0.25);
         assert_eq!(cues.len(), 3);
         assert_eq!(cues[0].start, 0.0);
-        assert_eq!((cues[1].start, cues[1].end), (1.35, 2.75));
+        // 1.60 s DTW onset, less the measured DTW lag (0.12) and the lead (0.25).
+        assert_eq!((cues[1].start, cues[1].end), (1.23, 2.75));
         assert_eq!(cues[2].start, 2.75);
         assert_eq!(build_cues(words(&[("one", 500, 0.8)]), Mode::Line, 0.0)[0].start, 0.5);
+    }
+
+    #[test]
+    fn reads_whisper_language_guess() {
+        assert_eq!(parse_detected("whisper_full_with_state: auto-detected language: en (p = 0.899294)\n"), Some(("en".into(), 0.899294)));
+        assert_eq!(parse_detected("nothing here"), None);
+    }
+
+    #[test]
+    fn any_square_bracket_tag_is_removed_so_the_opening_retry_still_runs() {
+        // "Be My Baby": Whisper put "[끝]" at 0:01, which hid the 30 s intro gap.
+        let mut input = words(&[("[끝]", 940, 0.92), ("Be", 30180, 0.8), ("my", 30500, 0.8)]);
+        strip_music_tags(&mut input);
+        let cues = build_cues(input, Mode::Line, 0.1);
+        assert!(cues[0].text.starts_with("Be"));
+        assert!(opening_gap(&cues, 217.0).is_some());
     }
 
     #[test]

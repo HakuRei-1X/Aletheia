@@ -231,3 +231,12 @@ pub fn graph_file_option() -> &'static str {
         if supported().unwrap_or(false) { "-/filter_complex" } else { "-filter_complex_script" }
     })
 }
+
+/// Windows' own curl, by full path, so a curl.exe elsewhere on PATH or
+/// beside the app is never run instead.
+pub fn system_curl() -> std::path::PathBuf {
+    #[cfg(windows)]
+    { std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32").join("curl.exe") }
+    #[cfg(not(windows))]
+    { std::path::PathBuf::from("curl") }
+}

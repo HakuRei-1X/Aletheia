@@ -24,7 +24,7 @@
   const run = (f: () => void) => () => { open = false; f(); };
 </script>
 
-<svelte:window onclick={(e) => { if (open && !(e.target as HTMLElement).closest('.filemenu')) open = false; }} onkeydown={(e) => { if (e.key === 'Escape') open = false; }} />
+<svelte:window onclick={(e) => { if (open && !(e.target instanceof Element && e.target.closest('.filemenu'))) open = false; }} onkeydown={(e) => { if (e.key === 'Escape') open = false; }} />
 
 <div class="filemenu">
   <button class="ib" class:on={open} aria-expanded={open} aria-haspopup="menu" onclick={toggle}>File</button>

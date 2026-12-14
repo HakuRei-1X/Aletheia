@@ -19,7 +19,7 @@
   const choose = (item: MenuItem) => { if (item.enabled === false || !item.run) return; onclose(); item.run(); };
 </script>
 
-<svelte:window onpointerdown={(e) => { if (!(e.target as HTMLElement).closest('.ctx')) onclose(); }} onkeydown={(e) => { if (e.key === 'Escape') onclose(); }} onblur={onclose} onresize={onclose} />
+<svelte:window onpointerdown={(e) => { if (!(e.target instanceof Element && e.target.closest('.ctx'))) onclose(); }} onkeydown={(e) => { if (e.key === 'Escape') onclose(); }} onblur={onclose} onresize={onclose} />
 
 <div class="ctx float-surface" role="menu" tabindex="-1" bind:this={box} style:left="{left}px" style:top="{top}px" style:transform-origin={origin} oncontextmenu={(e) => e.preventDefault()} use:liquid={{ radius: 10, strength: 28, blur: 5 }}>
   {#each items as item, i (i)}

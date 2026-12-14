@@ -6,6 +6,8 @@
   import { referenceIntent, type Lookup } from './references';
   import SafetyReport from './SafetyReport.svelte';
   import CelineSettings from './CelineSettings.svelte';
+  import CelineInstall from './CelineInstall.svelte';
+  import { aiSettings } from './api';
   import { liquid } from './liquid';
   import LavaLamp from './LavaLamp.svelte';
   import EditorIcon from './EditorIcon.svelte';
@@ -49,6 +51,9 @@
     toggleSuggestions?.focus();
   }
   let settings = $state(false);
+  // Bytes to download when Céline's model isn't installed; null when she's ready.
+  let missing = $state<number | null>(null);
+  $effect(() => { if (!settings) void aiSettings().then((s) => (missing = s.download)).catch(() => {}); });
   const messages = $derived($conversation.messages);
   const thinking = $derived($conversation.thinking);
   const steps = $derived($conversation.steps);
@@ -73,7 +78,7 @@
       <span class="wave" class:run={ambient} class:busy={thinking} aria-hidden="true">
         {#each Array(16) as _, i}<i style:--i={i}></i>{/each}
       </span>
-      <span class="status">{!$conversation.ready ? 'Connecting' : thinking ? 'Working' : 'Ready'}</span>
+      <span class="status">{!$conversation.ready ? 'Connecting' : thinking ? 'Working' : missing ? 'AI not installed' : 'Ready'}</span>
       <button class="ib gear" title="Check a reference" aria-label="Check a reference" disabled={busy}
         onclick={() => checkReference(referenceIntent($conversation.composer) ?? {source:'web', input:$conversation.composer}, !!$conversation.composer)}>
         <EditorIcon name="web" />
@@ -89,6 +94,7 @@
     <CelineSettings onclose={() => (settings = false)} />
     {:else}
     <div class="body" bind:this={body}>
+      {#if missing}<CelineInstall bytes={missing} compact={messages.length > 0} ondone={(s) => (missing = s.download)} />{/if}
       {#each messages as message (message.id)}
         <div class="msg {message.from}" class:error={message.error}>
           {#if message.from === 'celine'}

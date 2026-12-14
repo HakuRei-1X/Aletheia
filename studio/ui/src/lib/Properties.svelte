@@ -25,6 +25,11 @@
     set(property, Math.min(property.control.max, Math.max(property.control.min, value)));
   }
 
+  // A slider being dragged shows its number live; the number stays until the
+  // edited values arrive, so it never flashes back to the old one.
+  let live = $state<Record<string, number>>({});
+  $effect(() => { void shown; live = {}; });
+
   const digits = (step: number) => (step >= 1 ? 0 : step >= 0.1 ? 1 : step >= 0.01 ? 2 : 3);
 </script>
 
@@ -37,9 +42,10 @@
         <label class="row">
           <span>{property.label}</span>
           <input type="range" min={c.min} max={c.max} step={c.step} value={property.value}
-            aria-label={property.label} onchange={(e) => commitNumber(property, e.currentTarget.value)} />
+            aria-label={property.label} oninput={(e) => (live[property.key] = e.currentTarget.valueAsNumber)}
+            onchange={(e) => commitNumber(property, e.currentTarget.value)} />
           <span class="num">
-            <input type="number" min={c.min} max={c.max} step={c.step} value={Number(property.value).toFixed(digits(c.step))}
+            <input type="number" min={c.min} max={c.max} step={c.step} value={Number(live[property.key] ?? property.value).toFixed(digits(c.step))}
               aria-label={`${property.label} value`}
               onchange={(e) => commitNumber(property, e.currentTarget.value)}
               onkeydown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); e.stopPropagation(); }} />

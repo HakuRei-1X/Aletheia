@@ -4,10 +4,13 @@
       "runtime-bundle/assistant/": "assistant/",
       "runtime-bundle/speech/": "speech/",
       "runtime-bundle/foreground-ai/": "foreground-ai/",
-      "runtime-bundle/licenses/": "licenses/"
+      "runtime-bundle/licenses/": "licenses/",
+      "../TERMS.md": "TERMS.md"
     },
     "windows": {
-      "nsis": { "compression": "zlib" }
+      "nsis": {
+        "compression": "zlib"
+      }
     }
   }
 }

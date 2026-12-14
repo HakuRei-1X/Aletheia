@@ -81,7 +81,7 @@ fn from_file_name(path: &Path) -> Query {
 }
 
 fn curl() -> std::process::Command {
-    crate::media::background_command(if cfg!(windows) { "curl.exe" } else { "curl" })
+    crate::media::background_command(crate::media::system_curl())
 }
 
 /// Searches LRCLIB. Needs a connection; says so plainly when there is none.

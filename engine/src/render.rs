@@ -1006,11 +1006,13 @@ fn audio_filter_lines(project: &Project) -> Result<Vec<String>, String> {
     if stems.is_empty() {
         graph.push(format!("anullsrc=r=48000:cl=stereo:d={duration:.6}[aout]"));
     } else if stems.len()==1 {
-        graph.push(format!("[{}]apad=whole_dur={duration:.6},atrim=duration={duration:.6}[aout]",stems[0]));
+        // A single song can already peak above full scale (mastered loud MP3s
+        // do); the limiter keeps every export below -1.5 dB so it never clips.
+        graph.push(format!("[{}]apad=whole_dur={duration:.6},alimiter=limit=0.84:level=false,atrim=duration={duration:.6}[aout]",stems[0]));
     } else {
         let paths = stems.iter().map(|stem|format!("[{stem}]")).collect::<String>();
         graph.push(format!(
-            "{paths}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0,volume=0.85,alimiter=limit=0.95,atrim=duration={duration:.6}[aout]",
+            "{paths}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0,volume=0.85,alimiter=limit=0.84:level=false,atrim=duration={duration:.6}[aout]",
             stems.len()
         ));
     }
@@ -1507,10 +1509,12 @@ fn build_graph_at(
         graph.push(format!("[{canvas}]null[video]"));
     } else {
         let videos = (0..project.clips.len()).map(|i| format!("[v{i}]")).collect::<String>();
-        let tail = (project.duration() - project.video_duration()).max(0.0);
-        let pad = if tail > 0.0 {
-            format!(",tpad=stop_mode=add:stop_duration={tail:.9}")
-        } else { String::new() };
+        // A file's picture can stop a little before its stated length
+        // (variable frame rate clips, or sound that runs longer). Hold the
+        // last picture briefly so that gap is never a black frame, then pad
+        // with black (music after the video) and cut at the timeline end.
+        let tail = (project.duration() - project.video_duration()).max(0.0) + project.video_duration();
+        let pad = format!(",tpad=stop_mode=clone:stop_duration=0.25,tpad=stop_mode=add:stop_duration={tail:.9},trim=end={:.9}", project.duration());
         // Stand-in frames end before the preview's history; drop them here.
         let stand_ins = clip_seeks.iter().any(|seek| matches!(seek, Some(ClipSeek::StandIn { .. })));
         let skip = preview_at.filter(|_| stand_ins).map(|at| format!(",trim=start={:.6}", (at - preview_history(project)).max(0.0))).unwrap_or_default();
@@ -1673,6 +1677,10 @@ fn build_graph_at(
     let trim_end = if skip_before.is_some() || canvas_start > 0 { "end" } else { "duration" };
     graph.push(format!("[{last}]trim={trim_end}={:.9},format=yuv420p[master]", project.duration()));
     match target {
+        // Label the frames BT.709 so players and upload checks read the colours
+        // as intended; FFmpeg 9 takes the file's colour tags from the frames.
+        RenderTarget::Export if project.export_height >= 720 =>
+            graph.push("[master]setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vout]".into()),
         RenderTarget::Export => graph.push("[master]null[vout]".into()),
         RenderTarget::LivePreview { .. } => {
             let cadence = display_fps.filter(|&limit| fps > limit)

@@ -21,6 +21,7 @@ mod tracks;
 mod view;
 mod whisper_models;
 mod updater;
+mod crash;
 
 use edit::{update, DragRequest, DragResult, Edit, Session, Update};
 use frames::Frames;
@@ -716,7 +717,7 @@ fn retry_export(app: State<'_, App>, handle: tauri::AppHandle, id: u64) -> Resul
 #[tauri::command]
 fn reveal(path: String) {
     #[cfg(windows)]
-    { let _ = std::process::Command::new("explorer").arg(format!("/select,{path}")).spawn(); }
+    { let _ = sl_envy_engine::process_job::spawn_outside("explorer", [format!("/select,{path}")]); }
     #[cfg(not(windows))]
     { let _ = path; }
 }
@@ -788,19 +789,37 @@ fn replace_lyrics(session: &mut Session, lines: Vec<sl_envy_engine::model::Lyric
 }
 
 async fn transcribe_into<T>(
-    app: &App, source: speech::Source,
+    app: &App, source: speech::Source, lyrics: bool, published: Option<Published>,
     use_draft: impl FnOnce(&mut Session, speech::Draft) -> Result<T, String>,
 ) -> Result<T, String> {
-    let prefs = speech::prefs();
+    let mut prefs = speech::prefs();
+    // Published lyrics are placed on Whisper's single words, heard without lead-in.
+    let output = published.as_ref().map(|_| (prefs.caption_mode.clone(), prefs.lead_in));
+    if published.is_some() { prefs.caption_mode = "word".into(); prefs.lead_in = 0.0; }
     let (base, audio, run) = with_session(app, |session| {
         let base = speech::ReviewBase::capture(session.id(), &session.project)?;
-        let audio = source.input(&session.project)?;
+        let audio = if lyrics { source.lyrics_input(&session.project)? } else { source.input(&session.project)? };
         let run = app.captions.begin();
         *app.lyrics_draft.lock().unwrap() = None;
         Ok((base, audio, run))
     })?;
+    let range = match &audio {
+        sl_envy_engine::transcribe::AudioSource::Track { start, end, .. } => (*start, *end),
+        sl_envy_engine::transcribe::AudioSource::Timeline(project) => (0.0, project.duration()),
+        sl_envy_engine::transcribe::AudioSource::File(_) => (0.0, f64::MAX),
+    };
     let (run, lines) = tauri::async_runtime::spawn_blocking(move || {
         let lines = speech::recognize(audio, &run, &prefs, false);
+        let lines = match (published, output) {
+            (Some(published), Some((mode, lead))) => lines.and_then(|heard| {
+                use sl_envy_engine::{lyric_sync, transcribe::Mode};
+                let lines = lyric_sync::parse(published.plain.as_deref(), published.synced.as_deref());
+                let mode = match mode.as_str() { "word" => Mode::Word, "line" => Mode::Line, _ => Mode::Impact };
+                let end = heard.iter().map(|w| w.end).fold(range.0, f64::max).max(range.0 + 1.0);
+                lyric_sync::sync(&heard, &lines, (range.0, range.1.min(end + 30.0)), mode, lead).map(|(cues, _)| cues)
+            }),
+            _ => lines,
+        };
         (run, lines)
     }).await.map_err(|error| error.to_string())?;
     with_session(app, |session| {
@@ -812,10 +831,15 @@ async fn transcribe_into<T>(
     })
 }
 
+/// Published lyrics (from the lyrics database) to time to the audio instead
+/// of using Whisper's own words.
+#[derive(serde::Deserialize)]
+struct Published { plain: Option<String>, synced: Option<String> }
+
 /// Tools still generates captions immediately, as one undoable change.
 #[tauri::command]
 async fn generate_captions(app: State<'_, App>) -> Result<Update, String> {
-    transcribe_into(&app, speech::Source::Timeline, |session, draft| {
+    transcribe_into(&app, speech::Source::Timeline, false, None, |session, draft| {
         replace_lyrics(session, draft.lines);
         refresh_project(&app, session);
         Ok(update(session))
@@ -824,8 +848,8 @@ async fn generate_captions(app: State<'_, App>) -> Result<Update, String> {
 
 /// The Lyrics page reviews all lines before replacing the current lyrics.
 #[tauri::command]
-async fn transcribe_lyrics(app: State<'_, App>, source: speech::Source) -> Result<speech::Review, String> {
-    transcribe_into(&app, source, |_, draft| {
+async fn transcribe_lyrics(app: State<'_, App>, source: speech::Source, published: Option<Published>) -> Result<speech::Review, String> {
+    transcribe_into(&app, source, true, published, |_, draft| {
         let review = draft.review();
         *app.lyrics_draft.lock().unwrap() = Some(draft);
         Ok(review)
@@ -945,8 +969,12 @@ fn save(app: State<'_, App>, save_as: bool) -> Result<Option<Update>, String> {
 }
 
 fn main() {
+    // Every helper (FFmpeg, Whisper, Céline's model, the browser view) joins
+    // Aletheia's job: it shows under Aletheia in Task Manager and closes with it.
+    let _ = sl_envy_engine::process_job::contain_children();
     tauri::Builder::default()
         .setup(|tauri_app| {
+            crash::install(tauri_app.handle());
             let handle = tauri_app.handle().clone();
             let frames = Arc::new(Frames::start(handle.clone()));
             let stream = stream::start(Arc::clone(&frames));
@@ -996,7 +1024,7 @@ fn main() {
                 _ => responder.respond(missing()),
             }
         })
-        .invoke_handler(tauri::generate_handler![exact::prepare_exact, exact::discard_exact, exact::exact_source, references::lookup_reference, references::has_web_search, safety_report::report_host, safety_report::send_safety_report, tracks::apply_tracks, preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, cancel_celine, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, pick_videos, import_paths, recent_projects, autosaves, rename_autosave, remove_autosave, open_autosave, ai_settings, set_ai_settings, pick_ai_path, open_project, startup_project, request_frame, preroll, set_lyrics, whisper_models::download_whisper_model, whisper_models::cancel_whisper_download, updater::check_update, updater::update_settings, updater::set_update_check, updater::later_update, updater::download_update, updater::cancel_update_download, updater::install_update, updater::open_release_page, celine_glass, drag, edit, copy_clip, inspect, waveform, filmstrip, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted, set_preview_volume])
+        .invoke_handler(tauri::generate_handler![exact::prepare_exact, exact::discard_exact, exact::exact_source, references::lookup_reference, references::has_web_search, safety_report::report_host, safety_report::send_safety_report, tracks::apply_tracks, preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, cancel_celine, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, pick_videos, import_paths, recent_projects, autosaves, rename_autosave, remove_autosave, open_autosave, ai_settings, set_ai_settings, pick_ai_path, celine::download_celine_model, open_project, startup_project, request_frame, preroll, set_lyrics, whisper_models::download_whisper_model, whisper_models::cancel_whisper_download, updater::check_update, updater::update_settings, updater::set_update_check, updater::later_update, updater::download_update, updater::cancel_update_download, updater::install_update, updater::open_release_page, crash::heartbeat, crash::force_close, crash::record_crash, crash::last_crash, crash::dismiss_crash, crash::crash_shown, crash::test_freeze, celine_glass, drag, edit, copy_clip, inspect, waveform, filmstrip, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted, set_preview_volume])
         .run(tauri::generate_context!())
         .expect("Aletheia could not start");
 }

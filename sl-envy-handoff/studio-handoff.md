@@ -23,9 +23,21 @@ portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
 
-## Aletheia 0.9.75 · 2026-12-14
+## Aletheia 1.0.0 · 2026-12-15
 
-Local Windows build on `studio-0.9`. The installer and executable are in the workspace outputs folder. The previous 0.9.74 pair is in outputs/old. No GitHub release or automatic update was published.
+Released on GitHub (tag v1.0.0; 0.9.75 was never published, its work ships here). Codex's playback and Whisper work (below) plus:
+
+- Crash safety (`studio/src/crash.rs`, `CrashDialog.svelte`): a panic hook writes `crashes/crash-<unix>.txt` in the data folder (newest 20 kept) with a stable code `ALE-XXXXXX` (FNV hash of place and message without digits) and tells the window, which offers Copy error details, Force close (`force_close`: try_lock the session, recovery sync, exit) and Keep working. Window errors (`error`, non-string `unhandledrejection`) go through `record_crash`. `last_crash` shows an unseen report on the next launch ("closed unexpectedly", Open Recovery). The window sends `heartbeat(visible)` every 2 s; 20 s without one while visible opens a native rfd box "Aletheia is not responding" (Yes exits). Release now builds with `panic = "unwind"` (was abort) so a failed background task is reported while the editor keeps running. `ALETHEIA_TEST_PANIC` panics a background thread after 8 s (test hook).
+- `process_job::contain_children` is now called first in `main`: Aletheia and every helper share one kill-on-close job, so helpers show under Aletheia in Task Manager and never outlive it. The update installer, rundll32 (browser) and Explorer start with `spawn_outside` (CREATE_BREAKAWAY_FROM_JOB, falls back to a normal start).
+- Terms of use (`TERMS.md`, the NSIS licence page, installed beside the exe) and `CONTRIBUTING.md` (contributors also license Rei to relicense, including paid versions).
+- Website v18 (`outputs/aletheia-v18-deploy`): `version.js` fills the version from the GitHub releases/latest API.
+
+- Installer 393 MB instead of 1.5 GB: Céline's model (Qwen2.5 1.5B Instruct Q4_K_M, 1,117,320,736 bytes) is no longer bundled. `celine::download_celine_model` fetches it from Qwen/Qwen2.5-1.5B-Instruct-GGUF at revision 91cad511… into the runtime folder as `assistant/model.gguf`, checked by SHA-256 (`whisper_models::fetch` is the shared verified download). `AiStatus.download` is set when the runtime is here without the model; Céline's panel and settings then show "Céline AI isn't installed" (`CelineInstall.svelte`) and her status reads "AI not installed". Direct edits still work. Updates from 0.9.74 keep the bundled model: Tauri's /UPDATE mode installs over the old files without uninstalling. A full uninstall deletes the downloaded model and Whisper models (`studio/nsis-hooks.nsh`).
+- Updates are manual only: a newer release lights a green download arrow in the title bar; the card opens only from that arrow (or Settings → Check for updates). Later closes the card; the arrow stays.
+- Security: an API key is only sent over https, or http to this PC (`assistant::key_safe_url`). Céline's AI-server requests and the lyric check use Windows' own curl by full path (`media::system_curl`). The update installers of older versions are deleted at the next check.
+- Lyrics: DTW word times are corrected by 0.12 s (measured lag); the default lead-in for new settings is 0.10 s. The first word no longer splits off from its line; sound tags such as "(soft music)" are removed.
+- Playback: a video file whose picture ends before its stated length is padded to the timeline end; the direct movie path hands over to the engine when the file ends early.
+- Git history: the 12 early commits with a personal email were rewritten to the GitHub no-reply address and force-pushed (main, studio-0.9, tags v0.9.71–v0.9.74).
 
 - A private render copy joins contiguous pieces of the same source for preview, mixing and export. Timeline splits remain selectable and undoable. Gaps, fades at cuts, speed changes, source changes, timed speed ranges and keyed clips keep separate boundaries.
 - On a blank tail, audio advances the playhead without a picture decoder. A caption-only seek preserves the frame grid and ASS timestamps. A seek to the end of a video-only edit keeps the last frame.
