@@ -452,7 +452,8 @@ pub fn plan(t: &str, project: &Project, playhead: f64) -> Option<(Vec<Step>, f64
     }
     if has(t, &["beat sync", "beat-sync", "sync to the beat", "sync cuts", "cut on the beat", "cut to the beat", "cut on every beat", "cut on beat", "cuts to the beat", "cut every 2 beats", "cut every two beats", "snap cuts", "snap the cuts"]) {
         let kind = if has(t, &["snap"]) { 3 } else if has(t, &["2 beats", "two beats", "other beat"]) { 2 } else { 1 };
-        steps.push(Step::NeedBeats); steps.push(Step::BeatCut(kind)); summary.push("beat-synced cuts".into());
+        if !project.clips.is_empty() { steps.push(Step::NeedBeats); }
+        steps.push(Step::BeatCut(kind)); summary.push("beat-synced cuts".into());
     }
     let text_target = has(t, &["text", "caption", "lyric", "subtitle", "title", "words"]);
     for (keys, preset) in [(&["karaoke"][..], "Karaoke"), (&["glitch"][..], "Glitch"), (&["chrome", "metallic"][..], "Chrome"),
@@ -1043,6 +1044,9 @@ pub fn execute(step: &Step, run: &mut Run, playhead: f64, tools: &mut dyn Tools)
             Ok(format!("added a velocity ramp at {}: fast in, slow motion, fast out", tc(*at)))
         }
         Step::BeatCut(kind) => {
+            if run.draft.clips.is_empty() {
+                return Err("add a video clip before cutting on beats. Your audio will stay in place".into());
+            }
             let n = match kind { 3 => crate::beats::snap_cuts_to_beats(&mut run.draft), k => crate::beats::cut_on_beats(&mut run.draft, *k as usize, 0.0) };
             if n == 0 { return Ok("the cuts already sit on the beat".into()); }
             Ok(format!("made {n} cut{} on the beat", if n == 1 { "" } else { "s" }))
@@ -1188,6 +1192,22 @@ mod tests {
         let line = execute(&Step::MusicLyrics, &mut run, 0.0, &mut Fake).unwrap();
         assert!(line.contains("2 timed lyric lines"), "{line}");
         assert_eq!(run.draft.lyrics.len(), 2);
+    }
+
+    #[test]
+    fn audio_only_beat_cuts_ask_for_video_before_scanning_or_proposing_changes() {
+        let mut p = with_music();
+        p.song_duration = Some(10.0);
+        p.clips.clear();
+        for request in ["cut on the beat", "cut every two beats", "snap cuts"] {
+            let (steps, _, _) = plan(request, &p, 0.0).unwrap();
+            assert!(!steps.contains(&Step::NeedBeats));
+            let cut = steps.iter().find(|s| matches!(s, Step::BeatCut(_))).unwrap();
+            let mut run = Run::new(&p, 0.0);
+            let message = execute(cut, &mut run, 0.0, &mut Fake).unwrap_err();
+            assert!(message.contains("add a video clip"), "{message}");
+            assert_eq!(serde_json::to_vec(&run.draft).unwrap(), serde_json::to_vec(&p).unwrap());
+        }
     }
 
     #[test]
