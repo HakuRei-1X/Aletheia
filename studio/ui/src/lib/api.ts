@@ -900,6 +900,22 @@ export interface Prefs {
   hardware_export: boolean;
 }
 export interface PrefsView { prefs: Prefs; models: string[]; speech: string | null; downloads?: [string, number][] }
+// ---- Updates: newest GitHub release, verified download, passive install ----
+export interface Release { version: string; page: string; bytes: number; installable: boolean }
+export interface UpdateProgress { done: number; total: number; stage: 'download' | 'verify' }
+export async function checkUpdate(force = false): Promise<Release | null> { return inTauri ? invoke('check_update', { force }) : null; }
+export async function updateSettings(): Promise<{ check: boolean; current: string }> { return inTauri ? invoke('update_settings') : { check: true, current: 'demo' }; }
+export async function setUpdateCheck(check: boolean): Promise<{ check: boolean; current: string }> { return invoke('set_update_check', { check }); }
+export async function laterUpdate(version: string) { if (inTauri) await invoke('later_update', { version }); }
+export async function downloadUpdate() { await invoke('download_update'); }
+export async function cancelUpdateDownload() { if (inTauri) await invoke('cancel_update_download'); }
+export async function openReleasePage() { if (inTauri) await invoke('open_release_page'); }
+export async function installUpdate() { await invoke('install_update'); }
+export function onUpdateProgress(handler: (progress: UpdateProgress) => void) {
+  if (!inTauri) return () => {};
+  const stop = listen<UpdateProgress>('update-download', ({ payload }) => handler(payload));
+  return () => { void stop.then((f) => f()); };
+}
 export interface WhisperDownload { id: string; done: number; total: number; stage: 'download' | 'verify' }
 export async function downloadWhisperModel(id: string): Promise<PrefsView> { return invoke('download_whisper_model', { id }); }
 export async function cancelWhisperDownload() { if (inTauri) await invoke('cancel_whisper_download'); }

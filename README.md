@@ -33,6 +33,8 @@ Sl-Envy Studio.
   shared-DLL build (for example `winget install Gyan.FFmpeg.Shared`) starts in
   about 50 ms, while a large static build takes about a second on every
   preview and every Play.
+- Aletheia checks GitHub for a newer release once a day and offers to update
+  (Settings → Interface turns this off). Nothing else is sent.
 - The installer also includes Céline's local AI (Qwen2.5 1.5B on llama.cpp),
   Whisper Small for lyrics and captions, and the foreground AI for gameplay
   masks. Whisper Medium and Large download from Settings when you pick them.

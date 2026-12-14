@@ -24,10 +24,10 @@
   const canvasRatio = $derived(aspectLabel(project.width,project.height));
   const targets = [
     { id: 'custom', name: 'Original', detail: 'Project size and fps' },
-    { id: 'tiktok', name: 'TikTok', detail: 'Up to 1080p, 60 fps' },
-    { id: 'reel', name: 'Reels', detail: 'Instagram' },
-    { id: 'story', name: 'Stories', detail: 'Short video' },
-    { id: 'android', name: 'Phone', detail: 'Smaller file for sharing' },
+    { id: 'tiktok', name: '1080p · 287 MB', detail: 'Up to 1080p, 60 fps, under 287 MB' },
+    { id: 'reel', name: '1080p · 1 GB', detail: 'Up to 1080p, 60 fps, under 1 GB' },
+    { id: 'story', name: '1080p · 100 MB', detail: 'Up to 1080p, under 100 MB, clips up to 60 s' },
+    { id: 'android', name: 'Phone · 72 MB', detail: 'Smaller file for sharing, under 72 MB' },
   ] as const;
   const qualities = [
     { id: 'fast', name: 'Small file' },
@@ -166,7 +166,7 @@
       </div>
     {/if}
     {#if target === 'story' && project.duration > 60.5}
-      <p class="note">This edit exceeds the 60-second Story duration.</p>
+      <p class="note">This edit is longer than 60 seconds, the limit this preset is made for.</p>
     {/if}
 
     <h3>Output</h3>

@@ -23,6 +23,12 @@ portable CPU-only operation and editing quality against Sol and Sonnet.
 The plan records the measured routing failures, relevant files, remaining
 work and verification criteria.
 
+## Aletheia 0.9.74 · 2026-12-14
+
+- Updates (`studio/src/updater.rs`, `UpdateNotice.svelte`): once a day (Settings → Interface → "Check for updates once a day", on by default; "Check for updates" forces it) the app reads https://api.github.com/repos/HakuRei-1X/Aletheia/releases/latest, takes the `Aletheia-Setup.exe` asset and its GitHub `digest` (falls back to the SHA-256 line in the notes), downloads with curl into `data_dir()/updates`, checks SHA-256 with certutil, autosaves the project (`history.sync(true)`) and runs the installer with `/P /UPDATE /R` (passive, relaunches). Portable copies (no `uninstall.exe` beside the exe) only open the release page. "Later" mutes that version for the daily check. `ALETHEIA_UPDATE_FEED` (https or file URL) is a test hook. Tested end to end with a fake 0.9.99 file feed.
+- Deliver presets named by limits, no brands: 1080p · 287 MB / 1080p · 1 GB / 1080p · 100 MB / Phone · 72 MB (ids unchanged).
+- Build caches and `studio/runtime-bundle` live on `D:\AletheiaBuild` behind junctions.
+
 ## Aletheia 0.9.73 · 2026-12-14
 
 Fixes from a user report on 0.9.72, plus a complete installer.

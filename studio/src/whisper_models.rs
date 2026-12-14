@@ -30,7 +30,7 @@ fn curl() -> PathBuf {
     { PathBuf::from("curl") }
 }
 
-fn sha256(path: &Path) -> Result<String, String> {
+pub(crate) fn sha256(path: &Path) -> Result<String, String> {
     let output = background_command("certutil").arg("-hashfile").arg(path).arg("SHA256")
         .stdout(Stdio::piped()).stderr(Stdio::null()).output().map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&output.stdout);
@@ -78,7 +78,7 @@ fn download(app: &AppHandle, id: &str) -> Result<(), String> {
         drop(running);
         std::thread::sleep(Duration::from_millis(250));
     };
-    let Some(status) = status.filter(|status| status.success()) else {
+    let Some(_) = status.filter(|status| status.success()) else {
         let _ = std::fs::remove_file(&part);
         return Err(if status.is_none() { "Download cancelled.".into() } else { "The download failed. Check the internet connection and try again.".into() });
     };

@@ -2,10 +2,12 @@
   import { trackChoice } from './trackChoice';
   import { liquid } from './liquid';
   import { onMount } from 'svelte';
+  import { checkUpdate, setUpdateCheck, updateSettings, type Release } from './api';
   import { cancelWhisperDownload, downloadWhisperModel, onWhisperDownload, preferences, restorePreferences, setPreferences, type Prefs, type PrefsView, type WhisperDownload } from './api';
 
-  let { onclose, onchange, topbar = $bindable('dark') }: {
+  let { onclose, onchange, onupdate, topbar = $bindable('dark') }: {
     onclose: () => void;
+    onupdate?: (release: Release) => void;
     onchange: (prefs: Prefs) => void;
     topbar?: string;
   } = $props();
@@ -26,6 +28,20 @@
   const models: [string, string][] = [['', 'Automatic'], ['tiny', 'Tiny'], ['base', 'Base'], ['small', 'Small'], ['medium', 'Medium'], ['large-v3-turbo', 'Large v3 Turbo'], ['large-v3', 'Large v3']];
   const modes: [string, string, string][] = [['impact', 'Impact', 'Short phrases of 1–3 words'], ['word', 'Word', 'One word at a time'], ['line', 'Line', 'Full lyric lines']];
 
+  let updates = $state<{ check: boolean; current: string } | null>(null);
+  let updateNote = $state('');
+  let checking = $state(false);
+  onMount(() => { void updateSettings().then((next) => { if (live) updates = next; }).catch(() => {}); });
+  async function checkNow() {
+    checking = true; updateNote = '';
+    try {
+      const found = await checkUpdate(true);
+      if (!live) return;
+      if (found) { updateNote = `Aletheia ${found.version} is available.`; onupdate?.(found); }
+      else updateNote = 'You have the newest version.';
+    } catch (failure) { if (live) updateNote = String(failure); }
+    finally { if (live) checking = false; }
+  }
   let fetching = $state<WhisperDownload | null>(null);
   let fetchError = $state('');
   const label = (id: string) => models.find(([key]) => key === id)?.[1] ?? id;
@@ -137,6 +153,15 @@
         onchange={(event) => save('ambient_motion', event.currentTarget.checked)} /> Ambient background animation</label>
       <label class="check"><input type="checkbox" checked={view.prefs.startup_orb}
         onchange={(event) => save('startup_orb', event.currentTarget.checked)} /> Show startup animation</label>
+      {#if updates}
+        <label class="check"><input type="checkbox" checked={updates.check}
+          onchange={async (event) => { updates = await setUpdateCheck(event.currentTarget.checked); }} /> Check for updates once a day</label>
+        <div class="downloads">
+          <span class="val">Version {updates.current}</span>
+          <button class="ib" onclick={checkNow} disabled={checking}>{checking ? 'Checking…' : 'Check for updates'}</button>
+          {#if updateNote}<span class="val" role="status">{updateNote}</span>{/if}
+        </div>
+      {/if}
 
       <h4>Playback</h4>
       <label class="check"><input type="checkbox" checked={view.prefs.lite_preview}

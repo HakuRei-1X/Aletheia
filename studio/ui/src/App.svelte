@@ -45,6 +45,7 @@ import Welcome from './lib/Welcome.svelte';
   import ToolsMenu from './lib/ToolsMenu.svelte';
   import ContextMenu, { type MenuItem } from './lib/ContextMenu.svelte';
   import Preferences from './lib/Preferences.svelte';
+  import UpdateNotice from './lib/UpdateNotice.svelte';
   import ShortcutHelp from './lib/ShortcutHelp.svelte';
   import { editorConversation } from './lib/celineConversation';
   import { findStudioControl, highlightStudioControl, waitForStudioControl } from './lib/spotlight';
@@ -449,6 +450,7 @@ import Welcome from './lib/Welcome.svelte';
     ] };
   }
   let prefsOpen = $state(false);
+  let updateNotice: UpdateNotice;
   let trackSettings = $state<TrackSettings | null>(null);
   function openTracks() {
     if (!current || trackSettings) return;
@@ -1331,7 +1333,8 @@ import Welcome from './lib/Welcome.svelte';
   {:else if projectDialog === 'rename' && project}
     <ProjectDetails name={project.name} onrename={(name) => change({ op: 'output', name })} onclose={closeProjectDialog} />
   {/if}
-  {#if prefsOpen}<Preferences bind:topbar onchange={changedPreferences} onclose={() => (prefsOpen = false)} />{/if}
+  {#if prefsOpen}<Preferences bind:topbar onchange={changedPreferences} onclose={() => (prefsOpen = false)} onupdate={(found) => updateNotice?.show(found)} />{/if}
+  <UpdateNotice bind:this={updateNotice} />
   {#if shortcutHelp}<ShortcutHelp onclose={() => (shortcutHelp = false)} />{/if}
   {#if previewFull}<button class="unfocus ib" onclick={() => fullscreen()} title="Exit fullscreen viewer (Esc)">Exit fullscreen</button>
   {:else if focusView}<button class="unfocus ib" onclick={() => (focusView = false)} title="Leave focus viewer (Esc)">Exit focus</button>{/if}
