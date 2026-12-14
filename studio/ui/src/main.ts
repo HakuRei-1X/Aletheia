@@ -4,8 +4,21 @@ import './app.css';
 import App from './App.svelte';
 import CelineWindow from './CelineWindow.svelte';
 import { isCelineWindow } from './lib/api';
+import { keepLocal } from './lib/shortcutScope';
 
 export default mount(isCelineWindow ? CelineWindow : App, { target: document.getElementById('app')! });
+
+// Space activates a tabbed-to control. A mouse click on a toolbar button
+// should still let the next Space start playback.
+let tabbing = false;
+window.addEventListener('pointerdown', () => { tabbing = false; }, true);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Tab') tabbing = true;
+  const target = e.target;
+  if (!(target instanceof HTMLElement)) return;
+  const button = tabbing && target.matches('button, summary');
+  if (keepLocal(e, button)) e.stopPropagation();
+});
 
 // No browser menus ("Save image as…") on the editor; text fields keep theirs.
 window.addEventListener('contextmenu', (e) => {

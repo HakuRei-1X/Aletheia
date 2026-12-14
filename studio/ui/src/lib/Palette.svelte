@@ -3,6 +3,7 @@
 </script>
 
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { liquid } from './liquid';
   // Ctrl+K action search, like the current editor's "Search actions".
   let { actions, onclose }: { actions: Action[]; onclose: () => void } = $props();
@@ -18,9 +19,22 @@
       .filter((a) => words.every((w) => `${a.name} ${a.detail}`.toLowerCase().includes(w)));
   });
 
-  $effect(() => { field?.focus(); });
+  onMount(() => {
+    const opener = document.activeElement;
+    const dialog = field?.closest('[role="dialog"]');
+    field?.focus();
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected &&
+          (document.activeElement === document.body || dialog?.contains(document.activeElement))) {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  });
   $effect(() => { void query; index = 0; });
-  $effect(() => { list?.children[index]?.scrollIntoView({ block: 'nearest' }); });
+  $effect(() => {
+    index = Math.min(index, Math.max(0, matches.length - 1));
+    list?.children[index]?.scrollIntoView({ block: 'nearest' });
+  });
 
   function choose(action: Action | undefined) {
     if (!action) return;
@@ -30,21 +44,35 @@
 
   function key(event: KeyboardEvent) {
     event.stopPropagation();
+    if (event.isComposing) return;
     if (event.key === 'Escape') { event.preventDefault(); onclose(); }
-    else if (event.key === 'ArrowDown') { event.preventDefault(); index = Math.max(0, Math.min(matches.length - 1, index + 1)); }
-    else if (event.key === 'ArrowUp') { event.preventDefault(); index = Math.max(0, index - 1); }
-    else if (event.key === 'Enter') { event.preventDefault(); choose(matches[index]); }
+    else if (event.key === 'Tab') {
+      event.preventDefault();
+      const result = list?.children[index]?.querySelector('button');
+      (event.target === field && result ? result : field)?.focus();
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const move = event.key === 'ArrowDown' ? 1 : -1;
+      index = Math.max(0, Math.min(matches.length - 1, index + move));
+      if (event.target !== field) list?.children[index]?.querySelector('button')?.focus();
+    } else if (event.key === 'Enter' && event.target === field) {
+      event.preventDefault();
+      choose(matches[index]);
+    }
   }
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="scrim" onclick={onclose}>
-  <div class="palette float-surface centered" use:liquid={{ radius: 6, strength: 32, blur: 6 }} role="dialog" aria-modal="true" aria-label="Search actions" tabindex="-1" onclick={(e) => e.stopPropagation()}>
-    <input bind:this={field} bind:value={query} onkeydown={key} placeholder="Find a tool or action…" aria-label="Search actions" />
-    <ul bind:this={list} style:--row={index} role="listbox">
+  <div class="palette float-surface centered" use:liquid={{ radius: 6, strength: 32, blur: 6 }} role="dialog" aria-modal="true" aria-label="Search actions" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={key}>
+    <input bind:this={field} bind:value={query} placeholder="Find a tool or action…" aria-label="Search actions"
+      role="combobox" aria-expanded="true" aria-controls="action-results" aria-autocomplete="list"
+      aria-activedescendant={matches[index] ? 'action-result-' + index : undefined} />
+    <ul bind:this={list} id="action-results" style:--row={index} role="listbox" aria-label="Actions">
       {#each matches as action, i (action.name)}
-        <li role="option" aria-selected={i === index}>
-          <button class:on={i === index} onmousemove={() => (index = i)} onclick={() => choose(action)}>
+        <li role="option" id={'action-result-' + i} aria-selected={i === index}>
+          <button class:on={i === index} tabindex={i === index ? 0 : -1} onfocus={() => (index = i)}
+            onmousemove={() => { if (document.activeElement === field) index = i; }} onclick={() => choose(action)}>
             <span class="name">{action.name}</span>
             <span class="detail">{action.detail}</span>
             {#if action.keys}<kbd>{action.keys}</kbd>{/if}

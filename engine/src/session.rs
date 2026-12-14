@@ -456,8 +456,15 @@ impl Session {
                         true
                     }
                     "cut_beats" => {
+                        if p.clips.is_empty() { return Err("Add a video clip before cutting on beats.".into()); }
                         let every = value.as_u64().unwrap_or(1).max(1) as usize;
-                        if crate::beats::cut_on_beats(p, every, at) == 0 { return Err("No beats to cut on. Detect beats on the song first.".into()); }
+                        if crate::beats::cut_on_beats(p, every, at) == 0 {
+                            return Err(if crate::beats::timeline_beats(p).is_empty() {
+                                "Detect beats on a song or audio track first."
+                            } else {
+                                "No new cuts fit on the video after the playhead."
+                            }.into());
+                        }
                         true
                     }
                     "snap_cuts" => {
@@ -657,6 +664,22 @@ mod tests {
 
     fn timeline(item: Item, action: TimelineAction) -> Edit {
         Edit::Timeline { item, action }
+    }
+
+    #[test]
+    fn beat_cut_explains_why_no_video_can_be_split_without_changing_history() {
+        let command = |at| Edit::Tool { name: "cut_beats".into(), at, value: serde_json::json!(1) };
+        let mut s = session();
+        s.project.song = Some("music.wav".into());
+        s.project.song_duration = Some(10.0);
+        assert!(s.apply(command(0.0)).unwrap_err().contains("Detect beats"));
+        s.project.detected_beats.insert("music.wav".into(), vec![1.0, 2.0]);
+        assert!(s.apply(command(3.0)).unwrap_err().contains("playhead"));
+        s.project.clips.clear();
+        assert!(s.apply(command(0.0)).unwrap_err().contains("Add a video clip"));
+        assert_eq!(s.revision(), 0);
+        assert!(!s.history.can_undo());
+        assert_eq!(crate::beats::timeline_beats(&s.project), [1.0, 2.0]);
     }
 
     #[test]
