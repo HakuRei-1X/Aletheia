@@ -287,6 +287,22 @@
                   "type": "object",
                   "properties": {
                     "kind": {
+                      "const": "motion_blur"
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "enabled"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
                       "const": "lyric_style"
                     },
                     "setting": {

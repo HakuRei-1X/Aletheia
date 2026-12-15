@@ -39,9 +39,10 @@ pub enum Step {
     Speed(Option<usize>, f64),
     Mute(Option<usize>, bool),
     DeleteClip(usize),
+    MotionBlur(bool),
     Fades(Option<usize>, f64, f64),
     Format(u32, u32),
-    Grade { saturation: Option<f64>, contrast: Option<f64>, brightness: Option<f64> },
+    Grade { saturation: Option<f64>, contrast: Option<f64>, brightness: Option<f64>, clip: Option<usize> },
     CaptionStyle(StyleChange),
     MusicVolume(f32),
     CloseGaps,
@@ -110,18 +111,24 @@ fn percent(text: &str) -> Option<f64> {
 fn factor(text: &str) -> Option<f64> {
     words(text).iter().find_map(|w| w.strip_suffix(['x', '×']).and_then(|n| n.parse::<f64>().ok()))
         .or_else(|| percent(text).map(|p| p / 100.0))
+        // Spoken amounts: "half speed", "double", "twice as fast", "a quarter".
+        .or_else(|| {
+            let w = words(text);
+            let any = |names: &[&str]| w.iter().any(|x| names.contains(&x.as_str()));
+            if any(&["half"]) { Some(0.5) } else if any(&["quarter"]) { Some(0.25) } else if any(&["double", "twice", "2x"]) { Some(2.0) } else { None }
+        })
 }
 
 fn clip_index(text: &str, count: usize) -> Option<usize> {
     let w = words(text);
     for (i, word) in w.iter().enumerate() {
-        if word == "clip" || word == "scene" || word == "shot" {
+        if word == "clip" || word == "scene" || word == "shot" || word == "cut" {
             if let Some(n) = w.get(i + 1).and_then(|n| n.parse::<usize>().ok()) { return n.checked_sub(1); }
         }
     }
     let ordinals = [("first", 0usize), ("second", 1), ("third", 2), ("fourth", 3), ("fifth", 4)];
     for (i, word) in w.iter().enumerate() {
-        if matches!(w.get(i + 1).map(String::as_str), Some("clip" | "scene" | "shot")) {
+        if matches!(w.get(i + 1).map(String::as_str), Some("clip" | "scene" | "shot" | "cut")) {
             if word == "last" { return count.checked_sub(1); }
             if let Some((_, n)) = ordinals.iter().find(|(o, _)| o == word) { return Some(*n); }
             for suffix in ["st", "nd", "rd", "th"] {
@@ -336,7 +343,7 @@ pub fn plan(t: &str, project: &Project, playhead: f64) -> Option<(Vec<Step>, f64
     let has_music = project.song.is_some() || !project.audio_tracks.is_empty();
     let sung = has(t, &["music", "song", "track", "audio", "soundtrack", "vocals", "singing"]);
     let lyric_word = has(t, &["lyric", "transcribe", "transcript", "caption", "subtitle", "words", "whisper"]);
-    let writing = has(t, &["write", "original", "about ", "make up", "compose", "invent", "new lyrics", "bigger", "smaller", "bold", "italic", "color", "colour", "font", "style", "volume", "quieter", "louder", "under dialogue", "duck", "lower the", "turn down", "turn up"]);
+    let writing = has(t, &["write", "original", "about ", "make up", "compose", "invent", "new lyrics", "bigger", "smaller", "slanted", "tilted", "shrink", "enlarge", "thicker", "thinner", "outline", "glow", "shadow", "bold", "italic", "color", "colour", "font", "style", "volume", "quieter", "louder", "under dialogue", "duck", "lower the", "turn down", "turn up"]);
     let picked_audio = has_music && !writing && !wants_duck && crate::transcribe::mentions_audio_clip(project, t);
     let use_audio = picked_audio
         && words(t).iter().any(|w| matches!(w.as_str(), "use" | "pick" | "choose"))
@@ -372,31 +379,40 @@ pub fn plan(t: &str, project: &Project, playhead: f64) -> Option<(Vec<Step>, f64
         steps.push(Step::Filler); summary.push("remove filler words".to_owned());
     }
     if has(t, &["close gap", "close the gap", "remove gaps", "close gaps"]) { steps.push(Step::CloseGaps); summary.push("close gaps".into()); }
-    let cut_verb = has(t, &["cut ", "remove ", "delete ", "trim "]);
+    let cut_verb = has(t, &["cut ", "remove ", "delete ", "trim ", "chop ", "drop ", "snip ", "lose ", "get rid of", "take off", "take out", "ditch "]);
     if cut_verb && ts.len() >= 2 && !has(t, &["clip "]) {
         let (a, b) = (ts[0].min(ts[1]), ts[0].max(ts[1]));
         steps.push(Step::RemoveRange(a, b)); summary.push(format!("cut {}–{}", tc(a), tc(b)));
-    } else if cut_verb && ts.len() == 1 && has(t, &["first", "start", "beginning", "intro"]) {
+    } else if cut_verb && ts.len() == 1 && has(t, &["first", "start", "beginning", "intro", "opening"]) {
         steps.push(Step::RemoveRange(0.0, ts[0])); summary.push(format!("trim the first {:.1} s", ts[0]));
-    } else if cut_verb && ts.len() == 1 && has(t, &["last", "end", "ending", "outro"]) {
+    } else if cut_verb && ts.len() == 1 && has(t, &["last", "final", "end", "ending", "outro"]) {
         let end = project.video_duration();
         steps.push(Step::RemoveRange((end - ts[0]).max(0.0), end)); summary.push(format!("trim the last {:.1} s", ts[0]));
     }
-    if has(t, &["split"]) {
+    if has(t, &["blur"]) && has(t, &["motion", "move", "moving", "movement", "smooth", "smoother", "fast action"]) {
+        let on = !has(t, &["remove", "turn off", "disable", "get rid", "without", "no ", "stop", "off"]);
+        steps.push(Step::MotionBlur(on)); summary.push(if on { "motion blur on".into() } else { "motion blur off".into() });
+    }
+    if has(t, &["split"]) || (has(t, &["cut at", "cut it at", "cut the video at", "cut right at"]) && !ts.is_empty() && !has(t, &["first", "last"])) {
         let at = if has(t, &["playhead", "here", "current"]) || ts.is_empty() { playhead } else { ts[0] };
         steps.push(Step::Split(at)); summary.push(format!("split at {}", tc(at)));
     }
-    if has(t, &["delete clip", "remove clip", "delete the clip", "remove the clip", "delete scene", "remove scene"]) {
+    if has(t, &["delete clip", "remove clip", "delete the clip", "remove the clip", "delete scene", "remove scene", "get rid of clip", "get rid of the clip", "drop clip", "drop the clip", "ditch clip", "ditch the clip", "kill clip", "kill the clip", "lose clip", "lose the clip"]) {
+        if let Some(i) = clip_index(t, count) { steps.push(Step::DeleteClip(i)); summary.push(format!("delete clip {}", i + 1)); }
+    } else if has(t, &["delete ", "remove "]) && has(t, &["first clip", "second clip", "third clip", "fourth clip", "last clip", "first scene", "second scene", "first shot", "second shot"]) {
         if let Some(i) = clip_index(t, count) { steps.push(Step::DeleteClip(i)); summary.push(format!("delete clip {}", i + 1)); }
     }
-    if has(t, &["speed", "slow down", "faster", "slower", "slow-mo", "slow mo"]) && !has(t, &["timed speed"]) {
+    let has_factor = words(t).iter().any(|w| w.strip_suffix(['x', '×']).map_or(false, |n| n.parse::<f64>().is_ok()));
+    if (has(t, &["bump", "run at", "play at", "play it at", "set it to", "set clip"]) && has_factor && has(t, &["clip", "scene", "shot", "video"])) || has(t, &["speed", "slow down", "faster", "slower", "go slower", "go faster", "quicker", "run faster", "run slower", "slow-mo", "slow mo", "as fast", "slow the", "slow clip", "slow it", "slow this", "make it slow", "twice as"]) && !has(t, &["timed speed"]) {
         let target = if bulk(t) { None } else { clip_index(t, count) };
-        let value = factor(t).unwrap_or(if has(t, &["slow", "slower"]) { 0.75 } else { 1.25 });
+        // "slow clip 3 to 0.5": a bare number right after "to"/"at" is the speed.
+        let bare = { let w = words(t); w.windows(2).find_map(|p| (p[0] == "to" || p[0] == "at").then(|| p[1].parse::<f64>().ok()).flatten().filter(|n| (0.1..=8.0).contains(n))) };
+        let value = factor(t).or(bare).unwrap_or(if has(t, &["slow", "slower"]) { 0.75 } else { 1.25 });
         steps.push(Step::Speed(target, value.clamp(0.25, 2.0)));
         summary.push(format!("speed {value}×"));
     }
-    if has(t, &["mute", "unmute", "silence"]) && has(t, &["clip", "scene", "shot", "video"]) && (!has(t, &["music"]) || has(t,&["mute clip ", "mute the clip ", "mute video ", "mute the video "])) {
-        let on = !t.contains("unmute");
+    if has(t, &["mute", "unmute", "silence", "sound off", "audio off", "no sound", "volume off", "shut off", "turn off the sound", "turn off the audio", "turn the sound off", "turn the audio off", "kill the sound", "kill the audio", "sound back", "audio back", "sound on", "audio on", "restore the sound", "restore the audio", "bring back the sound", "bring back the audio"]) && has(t, &["clip", "scene", "shot", "video"]) && (!has(t, &["music"]) || has(t,&["mute clip ", "mute the clip ", "mute video ", "mute the video "])) {
+        let on = !(t.contains("unmute") || has(t, &["sound back", "audio back", "sound on", "audio on", "restore the sound", "restore the audio", "bring back the sound", "bring back the audio", "turn on the sound", "turn on the audio", "turn the sound on", "turn the audio on"]));
         let target = if bulk(t) { None } else { clip_index(t, count) };
         steps.push(Step::Mute(target, on)); summary.push(if on { "mute clip audio".into() } else { "unmute clip audio".into() });
     }
@@ -409,28 +425,31 @@ pub fn plan(t: &str, project: &Project, playhead: f64) -> Option<(Vec<Step>, f64
         summary.push("fades".into());
     }
     // Format and look
-    if !promo && (vertical || square || landscape) && has(t, &["make", "set", "change", "switch", "turn", "convert", "reframe", "format", "export", "it "]) {
+    if !promo && (vertical || square || landscape) && (has(t, &["make", "set", "change", "switch", "turn", "convert", "reframe", "format", "export", "it ", "video", "please", "plz", "version", "need", "want", "give me", "like a", "i would like"]) || t.split_whitespace().count() <= 3) {
         let (w, h) = if vertical { (1080, 1920) } else if square { (1080, 1080) } else { (1920, 1080) };
         steps.push(Step::Reframe { w, h }); summary.push(format!("{w}×{h}"));
     }
     if has(t, &["black and white", "black & white", "grayscale", "greyscale", "monochrome", "b&w"]) {
-        steps.push(Step::Grade { saturation: Some(0.0), contrast: None, brightness: None }); summary.push("black and white".into());
-    } else if has(t, &["contrast", "saturation", "brighter", "darker", "brightness", "more color", "more colour", "punchier"]) {
+        let clip = if bulk(t) { None } else { clip_index(t, count) };
+        let restore = has(t, &["undo", "revert", "reset", "cancel", "remove the", "get rid of the", "turn off the", "back to colo", "no more", "stop the"]);
+        steps.push(Step::Grade { saturation: Some(if restore { 100.0 } else { 0.0 }), contrast: None, brightness: None, clip }); summary.push(if restore { "restore colour".into() } else if clip.is_some() { "black and white clip".into() } else { "black and white".into() });
+    } else if has(t, &["contrast", "saturation", "brighter", "darker", "brightness", "more color", "more colour", "punchier", "desaturate", "washed out", "too dark", "too bright", "vibrant", "tone down", "less colorful", "less colourful", "muted colors", "muted colours", "colors pop", "colours pop", "pop more", "dull", "faded", "looks flat", "too flat", "flat"]) {
         let p = percent(t);
-        let up = !has(t, &["less", "lower", "reduce", "decrease", "darker"]);
-        let contrast = has(t, &["contrast", "punchier"]).then(|| p.unwrap_or(if up { 120.0 } else { 85.0 }));
-        let saturation = has(t, &["saturation", "more color", "more colour", "punchier"]).then(|| p.unwrap_or(if up { 125.0 } else { 75.0 }));
-        let brightness = has(t, &["brighter", "darker", "brightness"]).then(|| if up { 12.0 } else { -12.0 });
-        steps.push(Step::Grade { saturation, contrast, brightness }); summary.push("color grade".into());
+        let up = !has(t, &["less", "lower", "reduce", "decrease", "darker", "desaturate", "too bright", "tone down", "less colorful", "less colourful", "muted"]);
+        let contrast = has(t, &["contrast", "punchier", "washed out", "faded", "looks flat", "too flat", "flat"]).then(|| p.unwrap_or(if up { 120.0 } else { 85.0 }));
+        let saturation = has(t, &["saturation", "more color", "more colour", "punchier", "desaturate", "tone down", "less colorful", "less colourful", "muted colors", "muted colours", "vibrant", "colors pop", "colours pop", "pop more", "dull", "washed out"]).then(|| p.unwrap_or(if up { 125.0 } else { 75.0 }));
+        let brightness = has(t, &["brighter", "darker", "brightness", "too dark", "too bright"]).then(|| if up { 12.0 } else { -12.0 });
+        let clip = if bulk(t) { None } else { clip_index(t, count) };
+        steps.push(Step::Grade { saturation, contrast, brightness, clip }); summary.push(if clip.is_some() { "color grade clip".into() } else { "color grade".into() });
     }
     // Captions
     let caption_target = has(t, &["caption", "subtitle", "lyric", "text"]);
     let mut style = StyleChange::default();
     if caption_target {
-        if has(t, &["bigger", "larger", "increase"]) { style.scale = Some(1.25); }
-        if has(t, &["smaller", "decrease"]) { style.scale = Some(0.8); }
+        if has(t, &["bigger", "larger", "increase", "enlarge", "huge", "grow", "make them big"]) { style.scale = Some(1.25); }
+        if has(t, &["smaller", "decrease", "shrink", "tiny", "reduce the size", "less big"]) { style.scale = Some(0.8); }
         if has(t, &["not bold", "unbold", "no bold"]) { style.bold = Some(false); } else if has(t, &["bold"]) { style.bold = Some(true); }
-        if has(t, &["not italic", "no italic"]) { style.italic = Some(false); } else if has(t, &["italic"]) { style.italic = Some(true); }
+        if has(t, &["not italic", "no italic"]) { style.italic = Some(false); } else if has(t, &["italic", "slanted", "slant", "tilted", "oblique"]) { style.italic = Some(true); }
         if has(t, &["uppercase", "all caps", "capital"]) { style.uppercase = Some(true); }
         if has(t, &["lowercase", "sentence case"]) { style.uppercase = Some(false); }
         for (name, hex) in [("yellow", "#FFD60A"), ("white", "#FFFFFF"), ("red", "#FF3B30"), ("blue", "#3A86FF"), ("green", "#34C759"),
@@ -451,10 +470,10 @@ pub fn plan(t: &str, project: &Project, playhead: f64) -> Option<(Vec<Step>, f64
         steps.push(Step::Transcript { why: "to find the dialogue" });
         steps.push(Step::DuckUnderDialogue);
         summary.push("lower music under dialogue".into());
-    } else if has(t, &["music", "song", "background track","selected audio","selected track","this track"]) && has(t, &["volume", "lower", "quieter", "louder", "raise", "turn down", "turn up", "%"]) {
+    } else if has(t, &["music", "song", "background track","selected audio","selected track","this track"]) && has(t, &["volume", "lower", "quieter", "louder", "raise", "turn down", "turn up", "%", "music up", "music down", "up the music", "down the music", "turn it up", "turn it down"]) {
         let current = project.audio_tracks.first().map(|a| a.volume).unwrap_or(project.song_volume);
         let v = percent(t).map(|p| (p / 100.0) as f32)
-            .unwrap_or(if has(t, &["louder", "raise", "turn up"]) { (current * 1.3).min(2.0) } else { current * 0.6 });
+            .unwrap_or(if has(t, &["louder", "raise", "turn up", "music up", "up the music", "turn it up"]) { (current * 1.3).min(2.0) } else { current * 0.6 });
         steps.push(Step::MusicVolume(v.clamp(0.0, 2.0))); summary.push(format!("music volume {:.0}%", v * 100.0));
     }
     // Research effects: looks, neon edges, impacts, velocity ramps, beat cuts, text effects.
@@ -691,7 +710,12 @@ pub fn asks_for_speech(text: &str) -> bool {
 
 /// Turns one request into an intent. Pure, so it is unit tested.
 pub fn understand(text: &str, project: &Project, playhead: f64) -> Intent {
-    let t = text.trim().to_lowercase();
+    // Common typos of the words the workers listen for.
+    let t = text.trim().to_lowercase().split_whitespace().map(|word| match word {
+        "clp" | "clpi" | "clipp" | "cilp" => "clip", "clps" => "clips", "vedio" | "vidoe" | "viedo" => "video",
+        "captons" | "captoins" | "capions" | "cpations" => "captions", "speeed" | "sped" => "speed", "mutee" | "mut" => "mute",
+        "contrst" | "contrats" => "contrast", "saturaton" | "satuation" => "saturation", "brigther" | "brighter" => "brighter", _ => word,
+    }).collect::<Vec<_>>().join(" ");
     let w = words(&t);
     if w.is_empty() { return Intent::OffTopic; }
     if let Some(concern) = crate::safety::screen_request(text) { return Intent::Refused(concern); }
@@ -1022,12 +1046,31 @@ pub fn execute(step: &Step, run: &mut Run, playhead: f64, tools: &mut dyn Tools)
             let s = clips_do(run, *target, |c| { let len = c.duration() / 2.0; if fin >= 0.0 { c.fade_in = fin.min(len); } if fout >= 0.0 { c.fade_out = fout.min(len); } })?;
             Ok(format!("added fades on {s}"))
         }
+        Step::MotionBlur(on) => {
+            run.draft.motion_blur = *on;
+            Ok(format!("motion blur {}", if *on { "on" } else { "off" }))
+        }
         Step::DeleteClip(i) => {
             if *i >= run.draft.clips.len() { return Err(format!("there is no clip {} (the timeline has {})", i + 1, run.draft.clips.len())); }
             let name = run.draft.clips.remove(*i).name;
             Ok(format!("deleted clip {} ({name})", i + 1))
         }
-        Step::Grade { saturation, contrast, brightness } => {
+        Step::Grade { saturation, contrast, brightness, clip: Some(i) } => {
+            // One clip only: a time-ranged adjustment over that clip, so the rest of the timeline keeps its look.
+            let starts: Vec<f64> = run.draft.clip_starts().collect();
+            let (Some(&start), Some(c)) = (starts.get(*i), run.draft.clips.get(*i)) else { return Err("That clip does not exist.".into()); };
+            let end = start + c.duration();
+            let existing = run.draft.adjustments.iter().position(|a| (a.start - start).abs() < 1e-6 && (a.end - end).abs() < 1e-6 && a.shake == 0.0 && a.flash == 0.0 && a.punch == 0.0);
+            let mut adj = existing.map(|n| run.draft.adjustments[n].clone()).unwrap_or(crate::effects::Adjustment { start, end, ..Default::default() });
+            if let Some(v) = saturation { adj.saturation = v.clamp(0.0, 300.0); }
+            if let Some(v) = contrast { adj.contrast = v.clamp(50.0, 200.0); }
+            if let Some(v) = brightness { adj.brightness = (adj.brightness + v).clamp(-50.0, 50.0); }
+            let (adj_saturation, adj_contrast) = (adj.saturation, adj.contrast);
+            match existing { Some(n) => run.draft.adjustments[n] = adj, None => run.draft.adjustments.push(adj) }
+            run.draft.show_adjustments = true;
+            Ok(format!("graded clip {} only: saturation {:.0}%, contrast {:.0}%", i + 1, adj_saturation, adj_contrast))
+        }
+        Step::Grade { saturation, contrast, brightness, clip: None } => {
             let fx = &mut run.draft.video_effects;
             if let Some(v) = saturation { fx.saturation = v.clamp(0.0, 300.0); }
             if let Some(v) = contrast { fx.contrast = v.clamp(50.0, 200.0); }
@@ -1440,6 +1483,27 @@ mod request_tests {
         assert!(draft.video_effects.temperature != 0.0 || draft.video_effects.split_tone > 0.0 || draft.video_effects.saturation != 100.0);
         let (_, draft, _) = run("make it black and white");
         assert_eq!(draft.video_effects.saturation, 0.0);
+    }
+    #[test]
+    fn grading_one_clip_leaves_the_rest_of_the_timeline_alone() {
+        let mut p = project();
+        let mut second = p.clips[0].clone();
+        second.uid = 2;
+        p.clips.push(second);
+        let Intent::Plan(steps, seconds, _) = understand("make the first cut black and white", &p, 5.0) else { panic!("not planned") };
+        let mut run = Run::new(&p, seconds);
+        for step in &steps { execute(step, &mut run, 5.0, &mut Quiet).unwrap(); }
+        let draft = run.draft;
+        assert_eq!(draft.video_effects.saturation, p.video_effects.saturation, "the whole-project grade must not change");
+        let starts: Vec<f64> = draft.clip_starts().collect();
+        let adj = draft.adjustments.iter().find(|a| a.saturation == 0.0).expect("a range grade for the first clip");
+        assert!((adj.start - starts[0]).abs() < 1e-6);
+        assert!((adj.end - starts[1]).abs() < 1e-6, "must stop exactly at the cut");
+        // The whole-video wording still grades everything.
+        let Intent::Plan(steps, seconds, _) = understand("make it black and white", &p, 5.0) else { panic!() };
+        let mut run = Run::new(&p, seconds);
+        for step in &steps { execute(step, &mut run, 5.0, &mut Quiet).unwrap(); }
+        assert_eq!(run.draft.video_effects.saturation, 0.0);
     }
     #[test]
     fn restyle_captions_and_volume() {

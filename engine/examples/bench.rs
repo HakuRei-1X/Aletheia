@@ -20,6 +20,7 @@ fn main() {
             if std::env::var_os("BENCH_COLD").is_none() { preview::warm_up(&project); }
             let began = Instant::now();
             let jpeg = preview::still_jpeg(&project, w, h, at).expect("still");
+            if let Some(out) = std::env::var_os("BENCH_OUT") { std::fs::write(out, &jpeg).unwrap(); }
             println!("{{\"still_ms\":{},\"bytes\":{}}}", began.elapsed().as_millis(), jpeg.len());
         }
         Some("export") => {

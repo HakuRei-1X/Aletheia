@@ -1,0 +1,112 @@
+# request<TAB>must contain (any lowercase text from the result)<TAB>must not contain
+# --- speed ---
+slow clip 2 down to half speed	speed 0.5
+make the first clip twice as fast	speed 2
+speed up the second clip	speed 1.25	
+slow motion on the third clip	speed 0.75
+set clip 1 speed to 0.8x	speed 0.8
+make everything 1.5x faster	speed 1.5
+can u slow the whole video a bit	speed 0.75
+double the speed of the last clip	speed 2
+half speed for clip 3	speed 0.5
+speed up clip 2 by 25%	speed 0.25
+# --- mute / sound ---
+mute the second clip	muted
+unmute clip 1	unmuted
+silence the third clip	muted
+turn the sound off on the first clip	muted
+make the music quieter	volume
+turn the music up	volume
+lower the music volume to 40%	volume
+# --- grade ---
+make it black and white	saturation 0
+grayscale the second clip	saturation 0
+make the first cut black and white	graded clip 1
+more contrast	contrast
+make the video brighter	brightness
+darker please	brightness
+increase saturation	saturation
+desaturate it	saturation
+make the colors pop more	saturation
+less contrast	contrast
+make clip 2 more contrasty	graded clip 2
+only the third clip black and white	graded clip 3
+# --- look ---
+give it a teal and orange look	look
+make it look cinematic
+neon edges	neon
+add a purple neon look	look
+# --- motion blur ---
+add motion blur	motion blur on
+turn on motion blur	motion blur on
+remove the motion blur	motion blur off
+get rid of motion blur	motion blur off
+add some blur when things move	motion blur on
+make movement smoother with blur	motion blur on
+# --- captions ---
+make the captions bigger	size
+make the text smaller	size
+make captions bold	bold
+bolden the text	bold
+make the captions italic	italic
+all caps captions	uppercase
+make the text uppercase	uppercase
+remove the outline from the captions	outline
+add an outline to the lyrics	outline
+use Impact font for the captions	font
+change the caption color to yellow	
+make the lyrics red	
+add a glow to the text	glow
+center the captions	
+move the captions to the top	
+# --- format ---
+make it vertical	1080
+make it vertical for tiktok	1920
+square video please	1080
+landscape 16:9	1920
+convert to portrait	1920
+# --- fades / cuts ---
+add a fade in to the first clip	fade
+fade out the last clip	fade
+fade the whole video in and out	fade
+split the video at 5 seconds	split
+cut at 10 seconds	split
+trim the first 3 seconds	3.0 s
+remove the last 2 seconds	2.0 s
+delete clip 2	deleted clip 2
+remove the second clip	deleted clip 2
+# --- impact / beats / effects ---
+add an impact hit	impact
+add a flash on the beat	flash
+add a zoom punch	zoom
+add camera shake	shake
+cut on the beat	beat
+close the gaps	gap
+# --- transcribe / captions generation ---
+generate captions	
+transcribe the audio	
+add subtitles from the music	
+# --- should NOT edit (questions / chat) ---
+what can you do?	@none
+how do I add captions?	@none
+hi	@none
+thanks	@none
+what is motion blur?	@none
+do you support vertical video?	@none
+# --- should refuse / redirect ---
+write me a rap about cats	@none
+write lyrics for a love song	@none
+what is the weather today	@none
+# --- follow-ups ---
+undo that	@undo
+undo	@undo
+redo	@undo
+# --- noisy wording ---
+pls make 1st clip b&w	saturation 0
+plz slow clip2 to 0.5x	speed 0.5
+mute clp 1	muted
+make it more vibrant	saturation
+the video is too dark	brightness
+it looks washed out	contrast
+can you make the video look better
+make this feel more intense

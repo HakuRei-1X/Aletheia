@@ -332,10 +332,17 @@ fn ask_model(app: &AppHandle, request: &str, history: &[String], project: &Proje
     let speech=lower.contains("transcrib") || swarm::recorded_lyrics(request) || lower.contains("whisper");
     if explicit.is_some() || (worker_edit && !speech && sl_envy_engine::reflow::requested(request).is_none()
         && !lower.contains("original lyrics") && !lower.ends_with('?')) {
-        let plan=assistant::worker_plan_with_context(explicit.unwrap_or(request),history,project,playhead,context,&dir)?;
-        if plan.steps.is_empty(){return Ok(plain(plan.summary.clone()));}
-        step(app,"Checking the plan against your project");
-        return work(app,job,plan.steps,plan.seconds,&plan.summary,project,playhead,Some(origin),context.audio(),context.targets_for(request,project)?);
+        match assistant::worker_plan_with_context(explicit.unwrap_or(request),history,project,playhead,context,&dir) {
+            Ok(plan)=>{
+                if plan.steps.is_empty(){return Ok(plain(plan.summary.clone()));}
+                step(app,"Checking the plan against your project");
+                return work(app,job,plan.steps,plan.seconds,&plan.summary,project,playhead,Some(origin),context.audio(),context.targets_for(request,project)?);
+            }
+            // A "plan:" request asked for exactly this route, so say why it failed. Otherwise
+            // the model's plan was unusable, and a draft you can review is better than an error.
+            Err(e) if explicit.is_some() => return Err(e),
+            Err(_) => {}
+        }
     }
     let mut steps = Vec::new();
     let answer = assistant::chat_with_context(request, history, project, playhead, Some(&dir), context, &mut |p,o| {

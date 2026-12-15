@@ -1,0 +1,52 @@
+# held-out phrases: never fix against these directly; they measure real generalisation
+bump the second clip to 1.5x	speed 1.5
+can you make clip 3 run at double speed	speed 2
+i want the first scene slower	speed 0.75
+quarter speed on clip 1	speed 0.25
+shut off the audio for clip 2	muted
+please mute the 3rd clip	muted
+bring the sound back on the first clip	unmuted
+can you turn the background music down	volume
+set the music to 70%	volume 70
+make the song louder	volume
+make the picture monochrome	saturation 0
+turn the second clip into black & white	graded clip 2
+give clip 1 more contrast	graded clip 1
+boost the saturation	saturation
+the footage looks flat	contrast
+reduce the brightness	brightness
+make it brighter	brightness
+undo the black and white	saturation 100
+smooth out the motion with some blur	motion blur on
+switch off motion blur	motion blur off
+enable motion blur	motion blur on
+captions larger please	size
+shrink the subtitles	size
+bold the lyrics	bold
+make the lyrics slanted	italic
+uppercase subtitles	uppercase
+make the caption text yellow	
+cut the video at 20s	split
+split at 15 seconds	split
+chop off the first 5 seconds	5.0 s
+drop the final 3 seconds	3.0 s
+get rid of clip 3	deleted clip 3
+delete the first clip	deleted clip 1
+make it 9:16	1920
+tiktok format please	1920
+i need a square version	1080
+switch to widescreen	1920
+fade the first clip in	fade
+add a fade out on the last clip	fade
+how do I change the speed?	@none
+what does motion blur do?	@none
+hello there	@none
+you are great	@none
+write a poem about the sea	@none
+tell me the weather	@none
+slow clip 2 down to 0.6x	speed 0.6
+make the first clip 3x faster	speed
+go slower on clip 1	speed 0.75
+reduce contrast on clip 2	graded clip 2
+clip 3 in grayscale	graded clip 3
+sound off on clip 1	muted

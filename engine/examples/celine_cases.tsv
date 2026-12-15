@@ -1,0 +1,16 @@
+# request<TAB>must contain<TAB>must not contain
+can u add motion blur	motion blur	saturation
+add some blur when things move	motion blur	saturation
+turn off the motion blur	motion blur off
+remove the outline bolden it use Impact font	outline	
+can u make this into black and white	saturation 0	
+make the video more contrasty	contrast	
+make it pop	saturation	
+mute the first clip	muted	
+slow the second clip to half speed	speed 0.5	
+make the captions bigger	size	
+make the captions italic	italic	
+make the text all caps	upper	
+make it vertical for tiktok	1080	
+speed up clip 1 to 1.5x	speed 1.5	
+make the first cut black and white	saturation 0	

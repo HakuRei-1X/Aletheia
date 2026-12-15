@@ -1,0 +1,46 @@
+# held-out set 2 (fresh wording, written before looking at results)
+make clip 1 run at 2x	speed 2
+slow the third clip to 0.5	speed 0.5
+speed clip 2 up a little	speed
+can u make the whole video faster	speed
+mute the first clip please	muted
+kill the audio on clip 3	muted
+put the sound back on clip 2	unmuted
+make the music a bit quieter	volume
+raise the music volume	volume
+the footage is too bright	brightness
+make clip 2 darker	graded clip 2
+add more color	saturation
+tone down the colors	saturation
+increase the contrast on the third clip	graded clip 3
+make it look grayscale	saturation 0
+turn off the black and white	saturation
+add motion blur please	motion blur on
+no more motion blur	motion blur off
+i want motion blur on	motion blur on
+make the text bigger	size
+make the subtitles tiny	size
+captions in bold	bold
+italicize the lyrics	italic
+capitalize the captions	uppercase
+split the clip at 8 seconds	split
+cut the video at 12s	split
+remove the first 2 seconds	2.0 s
+trim off the last 4 seconds	4.0 s
+delete the third clip	deleted clip 3
+remove clip 1	deleted clip 1
+make this a vertical video	1920
+portrait mode please	1920
+turn it into a square	1080
+horizontal 16:9 please	1920
+fade in the second clip	fade
+fade out the first clip	fade
+undo	@undo
+redo that	@undo
+who are you?	@none
+what is a fade?	@none
+good morning	@none
+write a song about love	@none
+is the video too long?	@none
+how long is my video?	@none
+what's the speed of clip 1?	@none
