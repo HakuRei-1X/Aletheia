@@ -46,7 +46,7 @@ pub fn native_draft_source(project: &Project, at: f64) -> Option<(&Clip, f64)> {
 /// and subtitles) but don't reopen or seek through the old video inputs.
 fn picture_at(project: &Project, at: f64, rate: f64) -> Cow<'_, Project> {
     if !project.show_video || project.clips.is_empty() || !project.slows.is_empty()
-        || project.motion_blur || (project.show_adjustments && !project.adjustments.is_empty())
+        || project.motion_blur || project.adjustments_active()
         || !project.video_effects.filters(project.export_width, project.export_height).is_empty()
         || project.clips.iter().any(|c| c.chroma_key.is_some())
     {
@@ -120,7 +120,7 @@ fn render_still(project: &Project, width: u32, height: u32, at: f64, cancel:impl
     // at zero and the cut allows it (the same rule as the egui viewer).
     let seeks = match skip {
         Skip::Never => Vec::new(),
-        _ => clip_seeks_for(project, at, project.fps, skip == Skip::Exact, &cancel),
+        _ => clip_seeks_for(project, at, project.fps, skip == Skip::Exact, false, &cancel),
     };
     let input_seek = if seeks.iter().any(Option::is_some) { None } else {
         render::paused_preview_input_seek(project, at).filter(|_| {
@@ -189,17 +189,75 @@ type SourceKey = (PathBuf, SystemTime, u64);
 /// first frame cannot be read keeps its normal input.
 /// `rate` is the frame rate of the preview graph (the project rate for stills).
 pub fn clip_seeks(project: &Project, at: f64, rate: f64) -> Vec<Option<render::ClipSeek>> {
-    clip_seeks_for(project, at, rate, true, &|| false)
+    clip_seeks_for(project, at, rate, true, true, &|| false)
 }
 
-fn clip_seeks_for(project: &Project, at: f64, rate: f64, exact: bool, cancelled: &dyn Fn() -> bool) -> Vec<Option<render::ClipSeek>> {
-    render::clip_seek_points_for(project, at, exact).into_iter().zip(&project.clips).map(|(point, clip)| match point? {
-        render::SeekPoint::From(seconds) =>
-            Some(render::ClipSeek::From { seconds, origin_pts: clip_origin(&clip.path, clip.source_start, cancelled)? }),
+fn clip_seeks_for(project: &Project, at: f64, rate: f64, exact: bool, ahead: bool, outer: &dyn Fn() -> bool) -> Vec<Option<render::ClipSeek>> {
+    // The caller's cancel check stays on this thread; the probe threads
+    // watch a flag it sets.
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let cancelled = &|| stop.load(std::sync::atomic::Ordering::Relaxed);
+    let key = |clip: &crate::model::Clip| (clip.path.clone(), format!("{:.6}", clip.source_start));
+    // This request's probe results, failures included, so a failed origin is
+    // never probed twice (failures are not kept beyond this request).
+    let mut origins: HashMap<(PathBuf, String), Option<i64>> = HashMap::new();
+    if outer() { return vec![None; project.clips.len()]; }
+    let points = render::clip_seek_points_for(project, at, exact, ahead);
+    let todo: Vec<usize> = (0..points.len()).filter(|&i| points[i].is_some()).collect();
+    // Uncached origins each need a short FFmpeg probe: a few at a time, and
+    // once per file and cut start (repeated cuts share one probe).
+    let mut seen = std::collections::HashSet::new();
+    let unique: Vec<usize> = todo.iter().copied()
+        .filter(|&i| points[i] != Some(render::SeekPoint::Later))
+        .filter(|&i| seen.insert(key(&project.clips[i]))).collect();
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 6);
+    for (i, origin) in bounded(&unique, workers, &stop, outer, &|i| clip_origin(&project.clips[i].path, project.clips[i].source_start, cancelled)) {
+        origins.insert(key(&project.clips[i]), origin);
+    }
+    if outer() { return vec![None; project.clips.len()]; }
+    let from = |seconds: f64, clip: &crate::model::Clip| Some(render::ClipSeek::From { seconds, origin_pts: (*origins.get(&key(clip))?)? });
+    let plan = |point: Option<render::SeekPoint>, clip: &crate::model::Clip| match point? {
+        render::SeekPoint::From(seconds) => from(seconds, clip),
+        render::SeekPoint::Later => Some(render::ClipSeek::StandIn { frames: 1 }),
         // Never count frames while someone waits: use a count the warm-up
-        // already made, else decode that clip from its start as before.
-        render::SeekPoint::StandIn => Some(render::ClipSeek::StandIn { frames: clip_frames(clip, rate, false, cancelled)? }),
-    }).collect()
+        // already made, else decode the whole clip, starting just before it
+        // (never from the top of a long file).
+        render::SeekPoint::StandIn => clip_frames(clip, rate, false, cancelled)
+            .map(|frames| render::ClipSeek::StandIn { frames })
+            .or_else(|| (clip.source_start > 1.25).then(|| from(clip.source_start - 0.25, clip)).flatten()),
+    };
+    // Origins are known now, so planning only reads caches.
+    let mut seeks = vec![None; project.clips.len()];
+    for &i in &todo {
+        if outer() { return vec![None; project.clips.len()]; }
+        seeks[i] = plan(points[i], &project.clips[i]);
+    }
+    seeks
+}
+
+/// Runs `work` for each job on at most `workers` threads, in order. No job
+/// starts once `stop` is set; `outer` (the caller's cancel check) sets it.
+fn bounded<T: Send>(jobs: &[usize], workers: usize, stop: &std::sync::atomic::AtomicBool, outer: &dyn Fn() -> bool,
+    work: &(dyn Fn(usize) -> T + Sync)) -> Vec<(usize, T)> {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    let next = AtomicUsize::new(0);
+    let results = Mutex::new(Vec::with_capacity(jobs.len()));
+    std::thread::scope(|scope| {
+        let (next, results) = (&next, &results);
+        let pool: Vec<_> = (0..workers.min(jobs.len())).map(|_| scope.spawn(move || loop {
+            if stop.load(Relaxed) { break; }
+            let Some(&job) = jobs.get(next.fetch_add(1, Relaxed)) else { break };
+            let value = work(job);
+            results.lock().unwrap().push((job, value));
+        })).collect();
+        while !pool.iter().all(|worker| worker.is_finished()) {
+            if outer() { stop.store(true, Relaxed); }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    let mut results = results.into_inner().unwrap();
+    results.sort_by_key(|(job, _)| *job);
+    results
 }
 
 /// Metadata probes and frame counts can also be mid-decode when an edit
@@ -279,9 +337,11 @@ pub fn warm_up(project: &Project) {
 }
 
 pub fn warm_up_until(project: &Project, cancelled: impl Fn() -> bool) {
-    // Every edit starts a warm-up; one at a time, so a slow count never runs twice.
+    // Every edit starts a warm-up; one at a time, so a slow count never runs
+    // twice. The newest waits for an older one to notice it was superseded
+    // and stop, instead of giving up; superseded waiters leave at once.
     static ONE: Mutex<()> = Mutex::new(());
-    let Ok(_one) = ONE.try_lock() else { return; };
+    let _one = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if cancelled() { return; }
     let _ = media::graph_file_option();
     if !project.show_video { return; }
@@ -408,7 +468,7 @@ impl Stream {
         let graph_rate = if project.slows.is_empty() { project.fps.min(rate) } else { project.fps };
         let picture = picture_at(project, at, graph_rate);
         let project = picture.as_ref();
-        let seeks = clip_seeks_for(project, at, graph_rate, true, &cancelled);
+        let seeks = clip_seeks_for(project, at, graph_rate, true, true, &cancelled);
         if cancelled() { return Err("Preview superseded".into()); }
         let job = render::prepare_live_preview_seeking(project, width, height, at, rate, &seeks)?;
         let mut cmd = media::background_ffmpeg();
@@ -532,6 +592,27 @@ fn jpeg_boundaries_survive_all_buffer_splits() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn origin_probes_are_bounded_ordered_and_stop_when_cancelled() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+        let jobs: Vec<usize> = (0..48).collect();
+        let (live, peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let stop = AtomicBool::new(false);
+        let out = super::bounded(&jobs, 4, &stop, &|| false, &|job| {
+            let now = live.fetch_add(1, SeqCst) + 1;
+            peak.fetch_max(now, SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            live.fetch_sub(1, SeqCst);
+            job * 2
+        });
+        assert!(peak.load(SeqCst) <= 4);
+        assert_eq!(out, jobs.iter().map(|&j| (j, j * 2)).collect::<Vec<_>>());
+        let started = AtomicUsize::new(0);
+        let stop = AtomicBool::new(true);
+        let out = super::bounded(&jobs, 4, &stop, &|| true, &|_| { started.fetch_add(1, SeqCst); });
+        assert!(out.is_empty() && started.load(SeqCst) == 0);
+    }
+
     use super::*;
 
     #[cfg(windows)]

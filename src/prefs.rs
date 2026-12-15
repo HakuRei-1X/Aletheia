@@ -73,16 +73,30 @@ impl Default for Prefs {
 impl Prefs {
     fn path() -> PathBuf { crate::storage::data_dir().join("preferences.json") }
 
+    /// The API key comes from Windows Credential Manager, shared with Studio;
+    /// a plain-text key left in the file is moved there.
     pub fn load() -> Self {
-        std::fs::read(Self::path()).ok()
+        let mut prefs: Self = std::fs::read(Self::path()).ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let (key, moved) = sl_envy_engine::secret::resolve_key(&sl_envy_engine::secret::AI_KEY, &prefs.ai_key);
+        prefs.ai_key = key;
+        if moved { let _ = prefs.write_file(); }
+        prefs
     }
 
     pub fn save(&self) -> Result<(), String> {
+        sl_envy_engine::secret::save_key(&sl_envy_engine::secret::AI_KEY, &self.ai_key)?;
+        self.write_file()
+    }
+
+    /// Writes the settings file with the API key left blank.
+    fn write_file(&self) -> Result<(), String> {
         let path = Self::path();
         if let Some(dir) = path.parent() { std::fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
-        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        let mut stored = serde_json::to_value(self).map_err(|e| e.to_string())?;
+        stored["ai_key"] = serde_json::Value::String(String::new());
+        let bytes = serde_json::to_vec_pretty(&stored).map_err(|e| e.to_string())?;
         crate::storage::write_atomic(&path, &bytes)
     }
 

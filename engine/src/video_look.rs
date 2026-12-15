@@ -266,8 +266,10 @@ pub fn apply(project: &mut Project, edit: Edit) -> Result<bool, String> {
         Edit::AddAdjustment { at } => {
             let at = valid_time(at)?;
             let duration = project.duration();
+            if duration < 0.05 { return Err("The timeline is too short for an adjustment.".into()); }
+            // At least half a second where it fits, always inside the timeline.
             let start = at.min((duration - 0.5).max(0.0));
-            let end = (start + 5.0).min(duration.max(start + 0.5));
+            let end = (start + 5.0).min(duration);
             project.adjustments.push(Adjustment { start, end, ..Adjustment::default() });
             project.show_adjustments = true;
             Ok(true)

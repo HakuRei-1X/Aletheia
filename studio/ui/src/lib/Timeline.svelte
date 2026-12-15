@@ -156,13 +156,19 @@
   let override = $state<{ id: ItemId; start: number; end: number; snapped: [number, string] | null } | null>(null);
   // After a release, the dragged position (and fade) stays drawn until the
   // edited project arrives; dropping it at once flashed the old place.
-  let heldFor: ProjectView | null = null;
+  // Reactive, so an Undo right after a drag repaints as soon as the project arrives.
+  let heldFor = $state<ProjectView | null>(null);
   let heldTimer: ReturnType<typeof setTimeout> | undefined;
   function hold() {
     heldFor = project;
     clearTimeout(heldTimer);
     // An edit that changed nothing sends no new project: let go after a moment.
     heldTimer = setTimeout(release, 1500);
+  }
+  // A new gesture owns the drawing: the previous edit's timer must not clear it.
+  function dropHold() {
+    clearTimeout(heldTimer);
+    heldFor = null;
   }
   function release() {
     clearTimeout(heldTimer);
@@ -453,6 +459,7 @@
   }
 
   function down(event: PointerEvent) {
+    if (heldFor) { dropHold(); override = null; fadePreview = null; }
     if (event.button !== 0 || !project) return;
     const { px, py } = local(event);
     canvas!.setPointerCapture(event.pointerId);

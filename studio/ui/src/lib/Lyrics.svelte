@@ -44,19 +44,41 @@
 
   function spreadEvenly() {
     tapping = false;
-    const from = playhead < project.duration - 1 ? playhead : 0;
-    const span = Math.max(0.5, project.duration - from);
-    const step = span / writtenLines.length;
-    const beats = project.beats.filter((beat) => beat >= from);
-    const snap = (time: number) => beats.length ? beats.reduce((a, b) => Math.abs(b - time) < Math.abs(a - time) ? b : a) : time;
-    // Snap to beats, but never onto the same beat as the line before.
+    const n = writtenLines.length;
+    const end = project.duration;
+    const shortest = 0.05;
+    if (!n) return;
+    if (end < n * shortest) { message = `The clip is too short for ${n} lines.`; return; }
+    // From the playhead, unless the lines can't fit after it.
+    let from = playhead < end - 1 ? playhead : 0;
+    if (end - from < n * shortest) from = 0;
+    const step = (end - from) / n;
+    // Prefer 0.2 s between starts, but never more than an even share.
+    const gap = Math.min(0.2, step);
+    const beats = project.beats.filter((beat) => beat >= from && beat <= end).sort((a, b) => a - b);
+    // The beat nearest `even` among those inside lo..hi, by binary search.
+    const snap = (even: number, lo: number, hi: number) => {
+      const target = Math.min(hi, Math.max(lo, even));
+      let a = 0, b = beats.length;
+      while (a < b) { const m = (a + b) >> 1; if (beats[m] < target) a = m + 1; else b = m; }
+      const after = a < beats.length && beats[a] <= hi ? beats[a] : null;
+      const before = a > 0 && beats[a - 1] >= lo ? beats[a - 1] : null;
+      if (after === null) return before;
+      if (before === null) return after;
+      return Math.abs(after - even) < Math.abs(before - even) ? after : before;
+    };
+    // Snap to beats, but leave room for every line still to come.
     const starts: number[] = [];
-    writtenLines.forEach((_, i) => {
+    for (let i = 0; i < n; i++) {
       const even = from + i * step;
-      const beat = i === 0 ? from : snap(even);
-      starts.push(i === 0 || beat > starts[i - 1] + 0.2 ? beat : Math.max(even, starts[i - 1] + 0.2));
+      const lo = i === 0 ? from : starts[i - 1] + gap;
+      const hi = end - (n - i) * gap;
+      starts.push(i === 0 ? from : snap(even, lo, hi) ?? Math.min(hi, Math.max(lo, even)));
+    }
+    timed = writtenLines.map((text, i) => {
+      const next = i + 1 < n ? starts[i + 1] : end;
+      return { text, start: starts[i], end: Math.min(end, Math.max(next, starts[i] + shortest)) };
     });
-    timed = writtenLines.map((text, i) => ({ text, start: starts[i], end: Math.max(i + 1 < starts.length ? starts[i + 1] : from + span, starts[i] + 0.05) }));
   }
 
   async function applyWritten() {
@@ -325,7 +347,7 @@
     {#if transcribing}<p class="busy" role="status">Transcribing audio…</p>{/if}
     {#if whisperMessage}<p class="note" role="status">{whisperMessage}</p>{/if}
     {#if transcript}
-      <p class="note">{transcript.count} {synced ? 'synced' : 'generated'} {transcript.count === 1 ? 'line' : 'lines'}. Applying replaces the current lyrics.{synced ? ' Lines Whisper could not hear were placed from the published timing; the Low confidence filter shows them.' : ''}</p>
+      <p class="note">{transcript.count} {synced ? 'synced' : 'generated'} {transcript.count === 1 ? 'line' : 'lines'}. Applying replaces the current lyrics.{synced ? ' Lines Whisper could not hear were placed from the published timing; the Low confidence filter shows them.' : ''}{transcript.skipped ? ` ${transcript.skipped} published ${transcript.skipped === 1 ? 'line falls' : 'lines fall'} outside this audio and ${transcript.skipped === 1 ? 'was' : 'were'} left out.` : ''}</p>
       <ol class="draft">
         {#each transcript.lines as line}
           <li><span class="at">{shortTime(line.start)}</span> {line.text}</li>

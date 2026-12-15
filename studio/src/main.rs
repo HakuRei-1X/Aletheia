@@ -815,19 +815,23 @@ async fn transcribe_into<T>(
                 use sl_envy_engine::{lyric_sync, transcribe::Mode};
                 let lines = lyric_sync::parse(published.plain.as_deref(), published.synced.as_deref());
                 let mode = match mode.as_str() { "word" => Mode::Word, "line" => Mode::Line, _ => Mode::Impact };
-                let end = heard.iter().map(|w| w.end).fold(range.0, f64::max).max(range.0 + 1.0);
-                lyric_sync::sync(&heard, &lines, (range.0, range.1.min(end + 30.0)), mode, lead).map(|(cues, _)| cues)
+                // Use the real audio bounds when they are known; only a file of
+                // unknown length is capped near the last heard word.
+                let end = if range.1.is_finite() && range.1 < f64::MAX { range.1 } else {
+                    heard.iter().map(|w| w.end).fold(range.0, f64::max).max(range.0 + 1.0) + 30.0
+                };
+                lyric_sync::sync(&heard, &lines, (range.0, end), mode, lead).map(|(cues, report)| (cues, report.skipped))
             }),
-            _ => lines,
+            _ => lines.map(|cues| (cues, 0)),
         };
         (run, lines)
     }).await.map_err(|error| error.to_string())?;
     with_session(app, |session| {
         let id = run.complete()?;
-        let lines = lines?;
+        let (lines, skipped) = lines?;
         if lines.is_empty() { return Err("Whisper didn't hear any words.".into()); }
         base.validate(session.id(), &session.project)?;
-        use_draft(session, speech::Draft { id, base, lines })
+        use_draft(session, speech::Draft { id, base, lines, skipped })
     })
 }
 

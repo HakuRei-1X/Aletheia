@@ -31,7 +31,7 @@
     oncaptionmove: (item: ItemId, point: Point) => void;
     selected?: ItemId | null;
     onimageselect?: (item: ItemId) => void;
-    onimageplace?: (item: ItemId, dx: number, dy: number, scale: number) => void;
+    onimageplace?: (item: ItemId, dx: number, dy: number, scale: number) => unknown;
   } = $props();
 
   function mountMovie(node: HTMLElement, video: HTMLVideoElement) {

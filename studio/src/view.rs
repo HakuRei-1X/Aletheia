@@ -93,10 +93,13 @@ pub struct ImageItem {
 pub struct ImagePlace {
     x: f32, y: f32, width: f32, rotation: f64, aspect: Option<f64>, path: String,
     keys: Vec<ImageKey>,
+    /// Base opacity (0–100) and fade length in seconds, so the preview can
+    /// tell when the layer is invisible and let drags reach the one below.
+    opacity: f32, fade: f64,
 }
 
 #[derive(Serialize)]
-pub struct ImageKey { time: f64, x: f32, y: f32, width: f32, rotation: f64, easing: String }
+pub struct ImageKey { time: f64, x: f32, y: f32, width: f32, rotation: f64, opacity: f32, easing: String }
 
 /// Picture sizes by path and modified time, so a view doesn't reread headers.
 fn picture_aspect(path: &std::path::Path) -> Option<f64> {
@@ -218,7 +221,8 @@ impl ProjectView {
                     x: image.x_pct, y: image.y_pct, width: image.width_pct, rotation: image.rotation,
                     aspect: picture_aspect(&image.path), path: image.path.to_string_lossy().into_owned(),
                     keys: image.keyframes.iter().map(|k| ImageKey { time: k.time, x: k.x_pct, y: k.y_pct, width: k.width_pct,
-                        rotation: k.rotation_offset, easing: k.easing.clone() }).collect(),
+                        rotation: k.rotation_offset, opacity: k.opacity_pct, easing: k.easing.clone() }).collect(),
+                    opacity: image.opacity, fade: (image.fade_ms / 1000.0).clamp(0.0, (end - start) / 2.0),
                 },
             })
         }).collect();

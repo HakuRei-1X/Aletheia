@@ -9,6 +9,11 @@
   let report = $state<Report | null>(null);
   let previous = $state(false);
   let copied = $state(false);
+  // Set when Force close could not save a recovery copy; the reason is shown.
+  let failure = $state('');
+  let closing = $state(false);
+  let dialog = $state<HTMLDialogElement | null>(null);
+  let returnFocus: HTMLElement | null = null;
   const shown = new Set<string>();
 
   async function call<T>(command: string, args?: Record<string, unknown>): Promise<T | null> {
@@ -29,6 +34,8 @@
     shown.add(next.code);
     previous = fromLastTime;
     copied = false;
+    failure = '';
+    if (!report && document.activeElement instanceof HTMLElement) returnFocus = document.activeElement;
     report = next;
     void call('crash_shown').catch(() => {});
     if (!fromLastTime) void call('dismiss_crash', { file: next.file });
@@ -85,10 +92,47 @@
   function close() {
     if (report && previous) void call('dismiss_crash', { file: report.file });
     report = null;
+    failure = '';
+    dialog?.close();
+    returnFocus?.focus();
+    returnFocus = null;
   }
+
+  // Closes only after a recovery copy is confirmed, unless discard is chosen.
+  async function forceClose(discard = false) {
+    if (closing) return;
+    closing = true;
+    try { await call('force_close', { discard }); }
+    catch (error) { failure = typeof error === 'string' ? error : error instanceof Error ? error.message : String(error); }
+    finally { closing = false; }
+  }
+
+  // A real modal: the page behind is inert and keeps its focus for later.
+  $effect(() => {
+    if (report && dialog && !dialog.open) {
+      dialog.showModal();
+      dialog.querySelector<HTMLElement>('button')?.focus();
+    }
+  });
+
+  // While open, no app shortcut sees a key: S, Ctrl+K and the rest stay off.
+  // Keys still work on the dialog's own buttons.
+  $effect(() => {
+    if (!report) return;
+    const guard = (event: KeyboardEvent) => {
+      event.stopImmediatePropagation();
+      const inside = event.target instanceof Node && !!dialog?.contains(event.target);
+      if (!inside) event.preventDefault();
+    };
+    window.addEventListener('keydown', guard, true);
+    window.addEventListener('keyup', guard, true);
+    return () => { window.removeEventListener('keydown', guard, true); window.removeEventListener('keyup', guard, true); };
+  });
 </script>
 
 {#if report}
+  <dialog bind:this={dialog} class="modal" aria-labelledby="crash-title" aria-describedby="crash-summary"
+    oncancel={(event) => { event.preventDefault(); if (!previous) close(); }}>
   <div class="scrim" role="presentation">
     <div class="crash glass" role="alertdialog" aria-modal="true" aria-labelledby="crash-title" aria-describedby="crash-summary">
       <strong id="crash-title">{previous ? 'Aletheia closed unexpectedly last time' : 'Aletheia hit a problem'}</strong>
@@ -96,23 +140,34 @@
       <p class="code">Error code <code>{report.code}</code></p>
       <p class="note">{previous
         ? 'Your latest autosave can be reopened from Recovery.'
-        : 'You can keep working, but save soon. If things look wrong, Force close saves a recovery copy first.'}
+        : 'You can keep working, but save soon. If things look wrong, Force close saves a recovery copy first and only closes once it is saved.'}
         The details stay on this PC unless you copy them.</p>
+      {#if !report.file}<p class="note">This report could not be saved on this PC. Copy error details still has it.</p>{/if}
+      {#if failure}<p class="note failed" role="alert">{failure}</p>{/if}
       <div class="actions">
         <button class="primary" onclick={copy}>{copied ? 'Copied' : 'Copy error details'}</button>
         {#if previous}
           <button class="ib" onclick={() => { close(); onrecovery(); }}>Open Recovery</button>
           <button class="ib" onclick={close}>Dismiss</button>
+        {:else if failure}
+          <button class="ib" disabled={closing} onclick={() => forceClose()}>Retry</button>
+          <button class="ib danger" disabled={closing} onclick={() => forceClose(true)}>Close without saving</button>
+          <button class="ib" onclick={close}>Keep working</button>
         {:else}
-          <button class="ib danger" onclick={() => call('force_close')}>Force close</button>
+          <button class="ib danger" disabled={closing} onclick={() => forceClose()}>{closing ? 'Saving…' : 'Force close'}</button>
           <button class="ib" onclick={close}>Keep working</button>
         {/if}
       </div>
     </div>
   </div>
+  </dialog>
 {/if}
 
 <style>
+  .modal { position: fixed; inset: 0; width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; padding: 0;
+    border: 0; background: transparent; color: inherit; overflow: visible; }
+  .modal::backdrop { background: transparent; }
+  .failed { color: var(--rose); opacity: 1; }
   .scrim { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; background: rgba(0, 0, 0, .45); }
   .crash { width: min(440px, calc(100vw - 40px)); padding: 18px; border-radius: 12px; display: grid; gap: 10px;
     box-shadow: 0 14px 40px rgba(0, 0, 0, .5); animation: enter .16s var(--ease-out); }

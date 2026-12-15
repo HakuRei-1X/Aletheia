@@ -131,7 +131,10 @@ pub fn drag(project: &Project, item: Item, mode: Handle, raw_delta: f64, scale: 
         (Item::Clip(i), Handle::Right) => Some((Edge::Right, project.trim_limits(i, a, Edge::Right, media_end))),
         _ => None,
     };
-    let minimum = if slow { 0.3 } else if lyric { 0.05 } else { 0.1 };
+    let minimum: f64 = if slow { 0.3 } else if lyric { 0.05 } else { 0.1 };
+    // A short effect (a 60 ms Flash) may already be under the usual minimum:
+    // shortening it must never make it longer.
+    let minimum = if matches!(item, Item::Adjustment(_)) { 0.02_f64.min(b - a) } else { minimum };
     if !bypass_snap && (snap || !beats.is_empty()) {
         let (min_delta, max_delta) = match (mode, trim) {
             (Handle::Left, Some((_, (min, max)))) => (min - a, max - a),
@@ -146,9 +149,13 @@ pub fn drag(project: &Project, item: Item, mode: Handle, raw_delta: f64, scale: 
             if project.song.is_some() {
                 targets.push((project.song_duration.unwrap_or(duration), "Music end"));
             }
+            for (i, (start, clip)) in project.clip_starts().zip(&project.clips).enumerate() {
+                if item == Item::Clip(i) { continue; }
+                let end = start + clip.duration();
+                if end > start { targets.extend([(start, "Video edge"), (end, "Video edge")]); }
+            }
             for (count, make_item, label) in [
-            (project.clips.len(), Item::Clip as fn(usize) -> Item, "Video edge"),
-            (project.lyrics.len(), Item::Lyric, "Lyric edge"),
+            (project.lyrics.len(), Item::Lyric as fn(usize) -> Item, "Lyric edge"),
             (project.audio_tracks.len(), Item::Audio, "Audio edge"),
             (project.images.len(), Item::Image, "Image edge"),
             (project.slows.len(), Item::Slow, "Slow motion edge"),

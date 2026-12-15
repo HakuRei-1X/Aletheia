@@ -12,9 +12,9 @@
 use serde::Serialize;
 use sl_envy_engine::storage::data_dir;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Serialize, Clone)]
@@ -61,20 +61,46 @@ pub fn code(place: &str, message: &str) -> String {
     format!("ALE-{:06X}", hash & 0xFF_FFFF)
 }
 
-fn write(report_text: &str, stamp: u64) -> PathBuf {
-    let dir = folder();
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join(format!("crash-{stamp}.txt"));
-    let _ = std::fs::write(&path, report_text);
+fn millis() -> u128 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis()) }
+
+/// A new report file. Names are milliseconds plus a counter, created
+/// exclusively, so two reports in the same second never overwrite each
+/// other, and they sort after the older seconds-only names.
+fn write(report_text: &str) -> Result<PathBuf, String> { write_in(&folder(), report_text) }
+
+/// The report's path, only once its text is on disk.
+fn write_in(dir: &std::path::Path, report_text: &str) -> Result<PathBuf, String> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create the crash folder: {e}"))?;
+    let stamp = millis();
+    let mut written = None;
+    for _ in 0..1000 {
+        let path = dir.join(format!("crash-{stamp:013}-{:03}.txt", NEXT.fetch_add(1, Ordering::SeqCst) % 1000));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                use std::io::Write;
+                if let Err(e) = file.write_all(report_text.as_bytes()) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(format!("Could not write the crash report: {e}"));
+                }
+                written = Some(path);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Could not write the crash report: {e}")),
+        }
+    }
+    let path = written.ok_or("Could not find a free crash report name.")?;
     // Keep the newest 20 reports.
-    if let Ok(entries) = std::fs::read_dir(&dir) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
         let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path())
             .filter(|p| p.extension().is_some_and(|x| x == "txt")).collect();
         files.sort();
         let extra = files.len().saturating_sub(20);
         for old in files.into_iter().take(extra) { let _ = std::fs::remove_file(old); }
     }
-    path
+    Ok(path)
 }
 
 fn details(code: &str, summary: &str, body: &str) -> String {
@@ -96,10 +122,10 @@ pub fn install(app: &AppHandle) {
         let summary = format!("The {thread} thread stopped: {message}");
         let body = format!("Place: {place}\n\nBacktrace:\n{}", std::backtrace::Backtrace::force_capture());
         let text = details(&code, &summary, &body);
-        let file = write(&text, now());
+        let file = write(&text).map(|p| p.display().to_string()).unwrap_or_default();
         SHOWN.store(false, Ordering::SeqCst);
         if let Some(app) = APP.get() {
-            let _ = app.emit("crash", Report { code: code.clone(), summary: summary.clone(), details: text.clone(), file: file.display().to_string() });
+            let _ = app.emit("crash", Report { code: code.clone(), summary: summary.clone(), details: text.clone(), file });
         }
         if thread == "main" {
             // The editor cannot continue: say so in a Windows box before it closes.
@@ -209,25 +235,88 @@ fn ask() {
     });
 }
 
-/// Records why, saves a recovery copy if the project is free, and exits.
+/// Tries to save a recovery copy, records exactly what happened, and exits.
+/// Unattended, so it never waits long: the report names the newest autosave
+/// when no new copy could be written.
 fn close(summary: &str, exit_code: i32) -> ! {
+    let outcome = APP.get().map_or(Recovery::Failed("the app was not ready".into()), |app| save_recovery(app, Duration::from_secs(2)));
     let code = code("freeze", summary);
-    let _ = write(&details(&code, summary, ""), now());
-    if let Some(app) = APP.get() { save_recovery(app); }
+    let _ = write(&details(&code, summary, &outcome.describe()));
     std::process::exit(exit_code);
 }
 
-/// Saves a recovery copy if the project is free, then ends the process.
-#[tauri::command]
-pub fn force_close(app: AppHandle) {
-    save_recovery(&app);
-    std::process::exit(1);
+/// What a save attempt achieved, so no message claims a copy that isn't there.
+enum Recovery { NothingUnsaved, Saved(PathBuf), Busy, Failed(String) }
+
+impl Recovery {
+    fn ok(&self) -> bool { matches!(self, Recovery::NothingUnsaved | Recovery::Saved(_)) }
+    fn why(&self) -> String {
+        match self {
+            Recovery::Busy => "the project was still busy".into(),
+            Recovery::Failed(e) => e.clone(),
+            _ => String::new(),
+        }
+    }
+    fn describe(&self) -> String {
+        match self {
+            Recovery::NothingUnsaved => "The project had no unsaved changes.".into(),
+            Recovery::Saved(path) => format!("Recovery copy saved: {}", path.display()),
+            _ => format!("No new recovery copy could be saved ({}). {}", self.why(), last_autosave_note()),
+        }
+    }
 }
 
-fn save_recovery(app: &AppHandle) {
-    if let Ok(mut session) = app.state::<crate::App>().session.try_lock() {
-        if let Some(session) = session.as_mut() { let _ = session.history.sync(true); }
+/// The newest file in Recovery, for messages after a failed save.
+fn last_autosave_note() -> String {
+    let newest = std::fs::read_dir(data_dir().join("Recovery")).ok().and_then(|entries| entries.flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).max());
+    match newest {
+        Some((_, path)) => format!("Last successful autosave: {}", path.display()),
+        None => "There is no earlier autosave.".into(),
     }
+}
+
+/// Saves a recovery copy, waiting up to `wait` for the project lock.
+fn save_recovery(app: &AppHandle, wait: Duration) -> Recovery {
+    let deadline = Instant::now() + wait;
+    let state = app.state::<crate::App>();
+    loop {
+        let guard = match state.session.try_lock() {
+            Ok(guard) => Some(guard),
+            // A panic while editing poisons the lock; the project is still there.
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
+        if let Some(mut guard) = guard {
+            let Some(session) = guard.as_mut() else { return Recovery::NothingUnsaved };
+            return match session.history.sync(true) {
+                Err(e) => Recovery::Failed(e),
+                Ok(()) if session.history.is_saved() => Recovery::NothingUnsaved,
+                Ok(()) => match session.history.draft.clone() {
+                    Some(path) if path.is_file() => Recovery::Saved(path),
+                    _ => Recovery::Failed("the recovery file is missing".into()),
+                },
+            };
+        }
+        if Instant::now() >= deadline { return Recovery::Busy; }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Force close from the crash dialog. Exits only after a recovery copy is
+/// verified, or when `discard` is set; otherwise returns why it could not
+/// save, so the dialog can offer Retry or Close without saving.
+#[tauri::command]
+pub async fn force_close(app: AppHandle, discard: Option<bool>) -> Result<(), String> {
+    if !discard.unwrap_or(false) {
+        let outcome = tauri::async_runtime::spawn_blocking(move || save_recovery(&app, Duration::from_secs(3)))
+            .await.map_err(|e| e.to_string())?;
+        if !outcome.ok() {
+            return Err(format!("No recovery copy was saved: {}. {}", outcome.why(), last_autosave_note()));
+        }
+    }
+    std::process::exit(1);
 }
 
 /// Puts text on the clipboard with Windows' own clip.exe (UTF-16 with a BOM).
@@ -259,17 +348,25 @@ fn native_box(code: &str, summary: &str, details: &str, fatal: bool) {
     };
     if choice == rfd::MessageDialogResult::Yes { copy_text(details); }
     if fatal || matches!(choice, rfd::MessageDialogResult::Yes | rfd::MessageDialogResult::No) {
-        if let Some(app) = APP.get() { save_recovery(app); }
+        let outcome = APP.get().map_or(Recovery::Failed("the app was not ready".into()), |app| save_recovery(app, Duration::from_secs(2)));
+        if !outcome.ok() && !fatal {
+            // Say so before closing, and let the user keep working instead.
+            let answer = rfd::MessageDialog::new().set_level(rfd::MessageLevel::Warning).set_title("No recovery copy saved")
+                .set_description(format!("{}\n\nYes: close without saving.\nNo: keep working and save from File.", outcome.describe()))
+                .set_buttons(rfd::MessageButtons::YesNo).show();
+            if answer != rfd::MessageDialogResult::Yes { return; }
+        }
+        let _ = write(&self::details(code, "Closed after an error.", &outcome.describe()));
         std::process::exit(1);
     }
 }
 
 /// Records an error the window caught, so it is in the crash folder too.
 #[tauri::command]
-pub fn record_crash(code: String, summary: String, details: String) -> String {
+pub fn record_crash(code: String, summary: String, details: String) -> Result<String, String> {
     let code: String = code.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(16).collect();
-    write(&self::details(&code, &summary.chars().take(500).collect::<String>(), &details.chars().take(20_000).collect::<String>()), now())
-        .display().to_string()
+    write(&self::details(&code, &summary.chars().take(500).collect::<String>(), &details.chars().take(20_000).collect::<String>()))
+        .map(|path| path.display().to_string())
 }
 
 /// The newest report not yet shown, for "closed unexpectedly last time".
@@ -280,21 +377,27 @@ pub fn last_crash() -> Option<Report> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "txt")).collect();
     files.sort();
+    // Only the newest report: older ones were from earlier sessions.
     let newest = files.pop()?;
     let name = newest.file_name()?.to_string_lossy().to_string();
-    if seen.trim() == name { return None; }
+    if seen.lines().any(|line| line.trim() == name) { return None; }
     let text = std::fs::read_to_string(&newest).ok()?;
     let code = text.lines().find_map(|l| l.strip_prefix("Code: ")).unwrap_or("ALE-000000").to_string();
     let summary = text.lines().skip(4).find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
     Some(Report { code, summary, details: text, file: newest.display().to_string() })
 }
 
-/// Marks the newest report as shown.
+/// Marks a report as shown. Each report is recorded on its own line, so
+/// dismissing one never hides another.
 #[tauri::command]
 pub fn dismiss_crash(file: String) {
-    if let Some(name) = std::path::Path::new(&file).file_name() {
-        let _ = std::fs::write(folder().join("seen"), name.to_string_lossy().as_bytes());
-    }
+    let Some(name) = std::path::Path::new(&file).file_name().map(|n| n.to_string_lossy().to_string()) else { return };
+    let path = folder().join("seen");
+    let old = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut names: Vec<&str> = old.lines().map(str::trim).filter(|l| !l.is_empty() && *l != name).collect();
+    names.push(&name);
+    let keep = names.len().saturating_sub(50);
+    let _ = std::fs::write(&path, names[keep..].join("\n"));
 }
 
 #[cfg(test)]
@@ -305,6 +408,25 @@ mod tests {
         assert_eq!(a, super::code("src/a.rs:10", "index 7 out of range for length 2"));
         assert_ne!(a, super::code("src/b.rs:10", "index 5 out of range for length 3"));
         assert!(a.starts_with("ALE-") && a.len() == 10);
+    }
+
+    #[test]
+    fn reports_in_the_same_second_both_survive_and_sort_after_old_names() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("crash-1765780000.txt"), "old").unwrap();
+        let first = super::write_in(dir.path(), "first").unwrap();
+        let second = super::write_in(dir.path(), "second").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "first");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "second");
+        let mut names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name()).collect();
+        names.sort();
+        assert_eq!(names[0], "crash-1765780000.txt");
+        assert_eq!(names.last().unwrap(), second.file_name().unwrap());
+        // A file where the folder should be: an error, never a missing path.
+        let blocked = dir.path().join("blocked");
+        std::fs::write(&blocked, "").unwrap();
+        assert!(super::write_in(&blocked, "lost").is_err());
     }
 }
 

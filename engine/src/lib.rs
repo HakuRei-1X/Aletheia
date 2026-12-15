@@ -32,6 +32,7 @@ pub mod preview;
 pub mod process_job;
 pub mod render;
 pub mod safety;
+pub mod secret;
 pub mod session;
 pub mod motion_look;
 pub mod text_look;

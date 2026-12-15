@@ -410,9 +410,10 @@ fn detect_language(cli: &Path, model: &Path, audio: &Path, dir: &Path, cancel: &
         let mut cut = media::background_ffmpeg();
         cut.args(["-v", "error", "-nostdin", "-y", "-ss", &format!("{at:.3}"), "-t", "30", "-i"]).arg(audio).arg(&slice);
         checked(&mut cut, "FFmpeg", cancel)?;
-        let Ok(out) = media::background_command(cli).arg("-m").arg(model).arg("-f").arg(&slice)
-            .args(["-l", "auto", "-dl"]).output() else { continue };
-        let text = String::from_utf8_lossy(&out.stderr).into_owned() + &String::from_utf8_lossy(&out.stdout);
+        // Cancellable: Cancel stops the detector at once, not after the slice.
+        let mut detect = media::background_command(cli);
+        detect.arg("-m").arg(model).arg("-f").arg(&slice).args(["-l", "auto", "-dl"]);
+        let Some(text) = media::output_cancellable(&mut detect, cancel, "Transcription cancelled.")? else { continue };
         if let Some((code, p)) = parse_detected(&text) {
             match votes.iter_mut().find(|(c, _)| *c == code) { Some(v) => v.1 += p, None => votes.push((code, p)) }
         }

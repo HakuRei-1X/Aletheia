@@ -510,14 +510,18 @@ impl Default for Adjustment {
 impl Adjustment {
     pub fn filter_range(&self) -> Option<(f64, f64)> {
         let start = self.start.max(0.0);
-        if self.end <= start + 0.01 { return None; }
+        if self.end <= start { return None; }
         Some((start, self.end))
     }
 
     pub fn filters(&self, width: u32, height: u32) -> Vec<String> {
         let mut filters = Vec::new();
         let Some((start, end)) = self.filter_range() else { return filters; };
-        let when = format!("enable='between(t,{start:.3},{end:.3})'");
+        // An effect added on a frame includes that frame. Times print to the
+        // microsecond, less 0.1 ms, so a frame at 65/30 s (2.1666…) is never
+        // rounded out; frames are at least 4 ms apart, so no earlier frame gets in.
+        let start = (start - 0.0001).max(0.0);
+        let when = format!("enable='gte(t,{start:.9})*lt(t,{end:.9})'");
         if self.brightness != 0.0 || self.contrast != 100.0 || self.saturation != 100.0 {
             filters.push(format!("eq=brightness={:.3}:contrast={:.3}:saturation={:.3}:{when}",
                 (self.brightness/100.0).clamp(-1.0,1.0), (self.contrast/100.0).clamp(0.0,2.0), (self.saturation/100.0).clamp(0.0,3.0)));
@@ -526,8 +530,8 @@ impl Adjustment {
         let blur = self.blur.clamp(0.0,60.0)*height as f64/1080.0;
         if blur > 0.01 { filters.push(format!("gblur=sigma={blur:.2}:{when}")); }
         let length = (end - start).max(0.05);
-        let inside = format!("between(t,{start:.3},{end:.3})");
-        let decay = format!("pow(max(0,1-(t-{start:.3})/{length:.3}),2)");
+        let inside = format!("gte(t,{start:.9})*lt(t,{end:.9})");
+        let decay = format!("pow(max(0,1-max(0,t-{start:.6})/{length:.6}),2)");
         if self.flash > 0.5 {
             filters.push(format!("eq=brightness='{:.3}*{decay}':eval=frame:{when}", (self.flash / 100.0).clamp(0.0, 1.0) * 0.85));
         }
@@ -555,7 +559,11 @@ pub fn add_impacts(project: &mut crate::model::Project, name: &str, at: f64, on_
     for t in times {
         if t >= end { continue; }
         if let Some(mut hit) = Adjustment::impact(name, t) {
-            hit.end = hit.end.min(end.max(hit.start + 0.05));
+            // Never past the timeline. On the very last frame, start just early
+            hit.end = hit.end.min(end);
+            let fps = project.fps.max(1.0);
+            let last_tick = ((end * fps - 1e-7).ceil() - 1.0).max(0.0) / fps;
+            hit.start = hit.start.min(last_tick);
             project.adjustments.push(hit);
             added += 1;
         }
@@ -566,6 +574,58 @@ pub fn add_impacts(project: &mut crate::model::Project, name: &str, at: f64, on_
 
 #[cfg(test)]
 mod tests {
+    /// The window an effect's `enable` gives, read back from its filter.
+    fn window(adjustment: &super::Adjustment) -> (f64, f64) {
+        let filters = adjustment.filters(1920, 1080);
+        let predicate = filters.iter().find_map(|f| f.split("gte(t,").nth(1)).unwrap();
+        let (start, end) = predicate.split_once(")*lt(t,").unwrap();
+        (start.parse().unwrap(), end.split(')').next().unwrap().parse().unwrap())
+    }
+    #[test]
+    fn high_rate_last_frame_and_cut_frames_belong_to_one_effect() {
+        let mut p = crate::model::Project::default();
+        p.fps = 120.0;
+        p.clips.push(serde_json::from_value(serde_json::json!({"path":"a.mp4","name":"a","fps":120.0,"width":1920,"height":1080,"has_audio":false,"source_start":0.0,"source_end":1.0})).unwrap());
+        super::add_impacts(&mut p, "Flash", 119.0 / 120.0, false, &[]);
+        let (start, end) = window(&p.adjustments[0]);
+        let t = 119.0 / 120.0;
+        assert!(start <= t && t < end && start > 118.0 / 120.0, "{start}..{end}");
+        // Back to back: the cut frame belongs only to the incoming layer.
+        let out = super::Adjustment { start: 0.0, end: 1.0, brightness: 20.0, ..Default::default() };
+        let inc = super::Adjustment { start: 1.0, end: 2.0, brightness: -20.0, ..Default::default() };
+        let (o, i) = (window(&out), window(&inc));
+        assert!(!(1.0 < o.1) && i.0 <= 1.0 && 1.0 < i.1);
+    }
+
+    #[test]
+    fn an_effect_added_on_a_frame_includes_that_frame() {
+        for frame in [64u32, 65, 5] {
+            let t = frame as f64 / 30.0;
+            let flash = super::Adjustment::impact("Flash", t).unwrap();
+            let (start, end) = window(&flash);
+            assert!(start <= t && t <= end, "frame {frame} at {t} outside {start}..{end}");
+            assert!(start > (frame as f64 - 1.0) / 30.0, "frame {} must stay out", frame - 1);
+        }
+    }
+
+    #[test]
+    fn short_effects_stay_inside_the_timeline_and_never_grow_when_shortened() {
+        let mut p = crate::model::Project::default();
+        p.clips.push(serde_json::from_value::<crate::model::Clip>(serde_json::json!({"path":"a.mp4","name":"a","fps":30.0,"width":1920,"height":1080,"has_audio":false,"source_start":0.0,"source_end":1.0})).unwrap());
+        assert_eq!(super::add_impacts(&mut p, "Flash", 0.94, false, &[]), 1);
+        let (a, b) = (p.adjustments[0].start, p.adjustments[0].end);
+        assert!(b <= 1.0 + 1e-9);
+        let drag = crate::items::drag(&p, crate::items::Item::Adjustment(0), crate::items::Handle::Right, -0.02, 100.0,
+            false, 0.0, 1.0, Default::default(), true);
+        assert!(drag.end <= b && drag.end > a, "shortened to {}..{} from {a}..{b}", drag.start, drag.end);
+        // The very last frame still gets a visible flash.
+        let mut q = crate::model::Project::default();
+        q.clips.push(serde_json::from_value::<crate::model::Clip>(serde_json::json!({"path":"a.mp4","name":"a","fps":30.0,"width":1920,"height":1080,"has_audio":false,"source_start":0.0,"source_end":0.2})).unwrap());
+        super::add_impacts(&mut q, "Flash", 0.199, false, &[]);
+        let hit = &q.adjustments[0];
+        assert!(hit.end <= 0.2 + 1e-9 && hit.filter_range().is_some());
+    }
+
     use super::*;
 
     #[test]
@@ -586,7 +646,11 @@ mod tests {
         let grain = noise_plate(640, 360, style.grain_strength().unwrap(), ":allf=u", "grn");
         let grain_strength = style.grain_strength().unwrap();
         assert_eq!(ours.replace(&neon, old_edge).replace(&grain, &format!("noise=alls={grain_strength:.1}:allf=t+u")), reference);
-        assert_eq!(adj.filters(640,360).join(","),fixture["adjust_filters"].as_str().unwrap());
+        // Windows now print to the microsecond and open 0.1 ms early, so an
+        // effect added on a frame includes it (see an_effect_added_on_a_frame…).
+        let reference_adjust = fixture["adjust_filters"].as_str().unwrap()
+            .replace("between(t,1.000,3.500)", "gte(t,0.999900000)*lt(t,3.500000000)");
+        assert_eq!(adj.filters(640,360).join(","), reference_adjust);
     }
     #[test]
     fn default_effects_add_no_filters_and_new_looks_do() {

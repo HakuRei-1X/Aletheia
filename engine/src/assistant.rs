@@ -582,21 +582,61 @@ impl AiPrefs {
 
 fn preferences_path() -> std::path::PathBuf { crate::storage::data_dir().join("preferences.json") }
 
-pub fn ai_prefs() -> AiPrefs {
-    std::fs::read_to_string(preferences_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+/// The AI settings, with the API key from Windows Credential Manager. A key
+/// still in plain text in `preferences.json` is moved there first.
+pub fn ai_prefs() -> AiPrefs { ai_prefs_in(&preferences_path(), &crate::secret::AI_KEY) }
+
+fn ai_prefs_in(path: &std::path::Path, store: &dyn crate::secret::Store) -> AiPrefs {
+    let mut prefs: AiPrefs = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let (key, moved) = crate::secret::resolve_key(store, &prefs.ai_key);
+    if moved { let _ = write_ai_fields(path, &prefs); }
+    prefs.ai_key = key;
+    prefs
 }
 
-/// Writes the AI fields into `preferences.json`, keeping every other field.
-pub fn save_ai_prefs(prefs: &AiPrefs) -> Result<(), String> {
-    let path = preferences_path();
-    let mut all: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(&path).ok()
+/// Saves the API key in Windows Credential Manager and the other AI fields
+/// in `preferences.json`, keeping every other field. The file's key is blank.
+pub fn save_ai_prefs(prefs: &AiPrefs) -> Result<(), String> { save_ai_prefs_in(&preferences_path(), &crate::secret::AI_KEY, prefs) }
+
+fn save_ai_prefs_in(path: &std::path::Path, store: &dyn crate::secret::Store, prefs: &AiPrefs) -> Result<(), String> {
+    crate::secret::save_key(store, &prefs.ai_key)?;
+    write_ai_fields(path, prefs)
+}
+
+fn write_ai_fields(path: &std::path::Path, prefs: &AiPrefs) -> Result<(), String> {
+    let mut all: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(path).ok()
         .and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    if let serde_json::Value::Object(ai) = serde_json::to_value(prefs).map_err(|e| e.to_string())? {
+    let stored = AiPrefs { ai_key: String::new(), ..prefs.clone() };
+    if let serde_json::Value::Object(ai) = serde_json::to_value(&stored).map_err(|e| e.to_string())? {
         all.extend(ai);
     }
     if let Some(dir) = path.parent() { std::fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
     let text = serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?;
-    std::fs::write(&path, text).map_err(|e| e.to_string())
+    crate::storage::write_atomic(path, text.as_bytes())
+}
+
+#[test]
+fn api_keys_leave_preferences_json_for_the_credential_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("preferences.json");
+    std::fs::write(&path, r#"{"ai_provider":2,"ai_url":"https://api.example.com/v1","ai_key":"sk-plain","ui_scale":1.2}"#).unwrap();
+    let store = crate::secret::MemoryStore(Default::default(), false);
+    let loaded = ai_prefs_in(&path, &store);
+    assert_eq!((loaded.ai_key.as_str(), loaded.ai_provider), ("sk-plain", 2));
+    let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!((file["ai_key"].as_str(), file["ui_scale"].as_f64()), (Some(""), Some(1.2)));
+    assert_eq!(ai_prefs_in(&path, &store).ai_key, "sk-plain");
+
+    save_ai_prefs_in(&path, &store, &AiPrefs { ai_key: "sk-new".into(), ..loaded }).unwrap();
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("sk-"));
+    assert_eq!(store.get().unwrap().as_deref(), Some("sk-new"));
+    use crate::secret::Store;
+
+    // If Credential Manager refuses, the key keeps working from the file.
+    std::fs::write(&path, r#"{"ai_key":"sk-plain"}"#).unwrap();
+    let locked = crate::secret::MemoryStore(Default::default(), true);
+    assert_eq!(ai_prefs_in(&path, &locked).ai_key, "sk-plain");
+    assert!(std::fs::read_to_string(&path).unwrap().contains("sk-plain"));
 }
 
 /// The backend the user chose in Preferences.

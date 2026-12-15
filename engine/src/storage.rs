@@ -10,6 +10,13 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(),String> {
 }
 
 pub fn data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("ALETHEIA_DATA_DIR") { return PathBuf::from(dir); }
+    // Test builds (this crate's tests, and the Studio and Classic test
+    // builds through the dev-only `isolated-data` feature) never touch the
+    // user's preferences or Recovery list.
+    if cfg!(any(test, feature = "isolated-data")) {
+        return std::env::temp_dir().join("aletheia-test-data").join(std::process::id().to_string());
+    }
     let base = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("XDG_DATA_HOME")).map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/share")))
         .unwrap_or_else(std::env::temp_dir);
@@ -73,6 +80,8 @@ impl History {
         self.checkpoint==id || self.previous.iter().any(|(key,_)|*key==id)
     }
 
+    /// True when the project on disk matches the editor: nothing to recover.
+    pub fn is_saved(&self) -> bool { self.current == self.saved }
     pub fn can_undo(&self) -> bool { !self.previous.is_empty() }
     pub fn can_redo(&self) -> bool { !self.next.is_empty() }
     pub fn save_status(&self, named_file: bool) -> &'static str {
@@ -106,7 +115,9 @@ impl History {
             self.saved();
             return Ok(());
         }
-        if self.current == self.last_draft { return Ok(()); }
+        // A forced save (Force close, Retry) rewrites a draft that went missing.
+        if self.current == self.last_draft
+            && (!force || self.draft.as_ref().is_some_and(|path| path.is_file())) { return Ok(()); }
         if self.draft.is_none() {
             let dir = data_dir().join("Recovery");
             fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -129,6 +140,26 @@ impl Drop for History {
     fn drop(&mut self) { let _ = self.sync(true); }
 }
 
+
+#[test]
+fn forced_sync_recreates_a_missing_draft() {
+    let mut p = Project::default();
+    let mut h = History::new(&p);
+    p.fps = 24.0;
+    h.changed(&p, false);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Edit-test.json");
+    h.draft = Some(path.clone());
+    h.sync(true).unwrap();
+    assert!(path.is_file());
+    fs::remove_file(&path).unwrap();
+    h.sync(false).unwrap();
+    h.sync(true).unwrap();
+    assert!(path.is_file(), "Retry must write the draft again");
+    let saved: Project = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved.fps, 24.0);
+    h.draft = None;
+}
 
 #[test]
 fn checkpoint_follows_undo_redo_and_branch_replacement() {

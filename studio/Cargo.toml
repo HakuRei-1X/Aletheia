@@ -1,6 +1,6 @@
 [package]
 name = "aletheia"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Aletheia video editor"
 
@@ -33,3 +33,6 @@ codegen-units = 1
 # Unwind so a failed background task can be reported in the crash dialog
 # while the editor keeps running (abort would end the app at once).
 panic = "unwind"
+
+[dev-dependencies]
+sl-envy-engine = { path = "../engine", features = ["audio", "isolated-data"] }

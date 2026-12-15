@@ -954,7 +954,7 @@ fn audio_filter_lines(project: &Project) -> Result<Vec<String>, String> {
                 graph.push(format!("[ac{i}]asplit={}{inputs}", spans.len()));
                 for (n, &(a, b)) in spans.iter().enumerate() {
                     let at = delay + (a * 48000.0).round() as u64;
-                    graph.push(format!("[part{i}_{n}]atrim=start={a:.9}:end={b:.9},asetpts=PTS-STARTPTS,adelay={at}S:all=1[placed{i}_{n}]"));
+                    graph.push(format!("[part{i}_{n}]atrim=start={a:.9}:end={b:.9},asetpts=PTS-STARTPTS,adelay={at}S:all=1,asetpts=N/SR/TB[placed{i}_{n}]"));
                     labels.push(format!("[placed{i}_{n}]"));
                 }
             }
@@ -997,7 +997,9 @@ fn audio_filter_lines(project: &Project) -> Result<Vec<String>, String> {
             line.push_str(&format!(",afade=t=out:st={:.5}:d={fade:.5}",length-fade));
         }
         if start > 0.001 {
-            line.push_str(&format!(",adelay={}:all=1",(start*1000.0).round() as u64));
+            // FFmpeg 9 keeps the pre-delay timestamps through apad/atrim,
+            // so amix would play this track from 0:00. Renumber after the delay.
+            line.push_str(&format!(",adelay={}:all=1,asetpts=N/SR/TB",(start*1000.0).round() as u64));
         }
         line.push_str(&format!(",apad=whole_dur={duration:.6},atrim=duration={duration:.6}[sound{i}]"));
         graph.push(line);
@@ -1008,11 +1010,11 @@ fn audio_filter_lines(project: &Project) -> Result<Vec<String>, String> {
     } else if stems.len()==1 {
         // A single song can already peak above full scale (mastered loud MP3s
         // do); the limiter keeps every export below -1.5 dB so it never clips.
-        graph.push(format!("[{}]apad=whole_dur={duration:.6},alimiter=limit=0.84:level=false,atrim=duration={duration:.6}[aout]",stems[0]));
+        graph.push(format!("[{}]apad=whole_dur={duration:.6},alimiter=limit=0.84:level=false:latency=true,atrim=duration={duration:.6}[aout]",stems[0]));
     } else {
         let paths = stems.iter().map(|stem|format!("[{stem}]")).collect::<String>();
         graph.push(format!(
-            "{paths}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0,volume=0.85,alimiter=limit=0.84:level=false,atrim=duration={duration:.6}[aout]",
+            "{paths}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0,volume=0.85,alimiter=limit=0.84:level=false:latency=true,atrim=duration={duration:.6}[aout]",
             stems.len()
         ));
     }
@@ -1229,7 +1231,14 @@ pub enum ClipSeek {
 
 /// What `clip_seek_points` allows for one clip.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum SeekPoint { From(f64), StandIn }
+pub enum SeekPoint {
+    From(f64),
+    StandIn,
+    /// A positioned clip that starts safely after a paused frame: its layer is
+    /// switched off then, so one black frame keeps its input number without
+    /// opening or probing the file.
+    Later,
+}
 
 /// Clips whose history before a preview time cannot change the picture: no
 /// temporal noise, no echo trails, no speed ranges and no AI mattes (their
@@ -1263,11 +1272,14 @@ fn preview_history(project: &Project) -> f64 {
 /// before `at`, and a clip that ends earlier keeps its last second so its
 /// segment still ends at the same time. Small skips are not worth a seek.
 pub fn clip_seek_points(project: &Project, at: f64) -> Vec<Option<SeekPoint>> {
-    clip_seek_points_for(project, at, true)
+    clip_seek_points_for(project, at, true, true)
 }
 
 /// `exact: false` is for draft pictures (see `clip_seeks_allowed`).
-pub fn clip_seek_points_for(project: &Project, at: f64, exact: bool) -> Vec<Option<SeekPoint>> {
+/// `ahead` also seeks clips that come later, for playback that will reach
+/// them. A paused still leaves them alone: their seek needs a probe each, and
+/// the still never decodes them.
+pub fn clip_seek_points_for(project: &Project, at: f64, exact: bool, ahead: bool) -> Vec<Option<SeekPoint>> {
     if !at.is_finite() || !clip_seeks_allowed(project, exact) { return vec![None; project.clips.len()]; }
     let history = preview_history(project);
     // `concat` places each clip after the previous one using that clip's frame
@@ -1285,9 +1297,18 @@ pub fn clip_seek_points_for(project: &Project, at: f64, exact: bool) -> Vec<Opti
                 return (before_history && !project.motion_blur && length > 0.5).then_some(SeekPoint::StandIn);
             }
             length - history
-        } else if at >= start { at - start - history } else { return None };
+        // A clip still to come starts from its own first frame: seeking to just
+        // before it skips nothing the trim keeps, but stops FFmpeg decoding the
+        // whole file up to that point (minutes for a clip deep in a long VOD).
+        } else if at >= start { at - start - history }
+        // Within a couple of frames of a cut, concat rounding may show the next clip.
+        else if ahead || start - at <= margin.max(2.0 / project.fps.max(1.0)) { 0.0 }
+        // Positioned clips are decoded alongside each other, so a paused frame
+        // would pay for later ones. Chroma clips feed depth mattes: keep them.
+        else if !concatenated && clip.chroma_key.is_none() { return Some(SeekPoint::Later) }
+        else { return None };
         let source = clip.source_start + local.max(0.0) * clip.effective_speed() - 0.25;
-        (source > clip.source_start + 1.0).then_some(SeekPoint::From(source))
+        (source > 1.0).then_some(SeekPoint::From(source))
     }).collect()
 }
 
@@ -1513,8 +1534,12 @@ fn build_graph_at(
         // (variable frame rate clips, or sound that runs longer). Hold the
         // last picture briefly so that gap is never a black frame, then pad
         // with black (music after the video) and cut at the timeline end.
-        let tail = (project.duration() - project.video_duration()).max(0.0) + project.video_duration();
-        let pad = format!(",tpad=stop_mode=clone:stop_duration=0.25,tpad=stop_mode=add:stop_duration={tail:.9},trim=end={:.9}", project.duration());
+        // The hold only covers a decoder shortfall: it stops at the authored
+        // video end, so playing through a cut to music shows the background
+        // there exactly like a seek does.
+        let video_end = project.video_duration();
+        let tail = (project.duration() - video_end).max(0.0) + video_end;
+        let pad = format!(",tpad=stop_mode=clone:stop_duration=0.25,trim=end={video_end:.9},tpad=stop_mode=add:stop_duration={tail:.9},trim=end={:.9}", project.duration());
         // Stand-in frames end before the preview's history; drop them here.
         let stand_ins = clip_seeks.iter().any(|seek| matches!(seek, Some(ClipSeek::StandIn { .. })));
         let skip = preview_at.filter(|_| stand_ins).map(|at| format!(",trim=start={:.6}", (at - preview_history(project)).max(0.0))).unwrap_or_default();
@@ -2315,7 +2340,8 @@ mod tests {
         });
         let graph=build_audio_graph(&p).unwrap();
         assert!(graph.contains("[1:a]atrim=start=0.000000:duration=1.500000"));
-        assert!(graph.contains("adelay=500:all=1"));
+        // A late track must be renumbered after the delay or FFmpeg 9 plays it from 0:00.
+        assert!(graph.contains("adelay=500:all=1,asetpts=N/SR/TB"));
         assert!(graph.contains("afade=t=in"));
         let export=build_graph(&p,None,RenderTarget::Export,true).unwrap();
         assert!(export.contains(&graph));

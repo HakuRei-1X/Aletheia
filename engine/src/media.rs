@@ -74,6 +74,36 @@ pub fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd
 }
 
+/// Runs a short helper and returns its stderr and stdout whatever its exit
+/// code (like `Command::output`), or None if it could not run. Cancel kills it at once (checked every 25 ms) and returns Err.
+pub(crate) fn output_cancellable(cmd: &mut Command, cancel: &std::sync::mpsc::Receiver<()>, cancelled: &str) -> Result<Option<String>, String> {
+    use std::{io::{Read, Seek, SeekFrom}, sync::mpsc, time::Duration};
+    if !matches!(cancel.try_recv(), Err(mpsc::TryRecvError::Empty)) { return Err(cancelled.to_owned()); }
+    let mut out = tempfile::tempfile().map_err(|e| e.to_string())?;
+    let mut err = tempfile::tempfile().map_err(|e| e.to_string())?;
+    let mut child = match cmd.stdout(out.try_clone().map_err(|e| e.to_string())?)
+        .stderr(err.try_clone().map_err(|e| e.to_string())?).spawn() { Ok(child) => child, Err(_) => return Ok(None) };
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {}
+            Err(_) => { let _ = child.kill(); let _ = child.wait(); return Ok(None); }
+        }
+        if !matches!(cancel.recv_timeout(Duration::from_millis(25)), Err(mpsc::RecvTimeoutError::Timeout)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(cancelled.to_owned());
+        }
+    }
+    let mut text = String::new();
+    for file in [&mut err, &mut out] {
+        let mut bytes = Vec::new();
+        let _ = file.seek(SeekFrom::Start(0)).and_then(|_| file.read_to_end(&mut bytes));
+        text.push_str(&String::from_utf8_lossy(&bytes));
+    }
+    Ok(Some(text))
+}
+
 /// Run a cancellable worker with bounded error reporting. Dropping the
 /// sender also stops the worker, including on Undo or project replacement.
 pub(crate) fn run_cancellable(
@@ -194,6 +224,23 @@ pub fn probe(path:&Path) -> Result<Clip,String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn output_cancellable_stops_a_running_helper_promptly() {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let mut cmd = super::background_command("ping");
+        cmd.args(["-n", "6", "127.0.0.1"]);
+        let started = std::time::Instant::now();
+        let stopper = std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(150)); drop(tx); });
+        assert_eq!(super::output_cancellable(&mut cmd, &rx, "stopped"), Err("stopped".into()));
+        stopper.join().unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_millis(1500), "took {:?}", started.elapsed());
+        let (_keep, rx) = std::sync::mpsc::channel::<()>();
+        let mut echo = super::background_command("cmd");
+        echo.args(["/C", "echo auto-detected language: en (p = 0.90)"]);
+        assert!(super::output_cancellable(&mut echo, &rx, "stopped").unwrap().unwrap().contains("auto-detected language: en"));
+    }
+
     use super::*;
     #[test]
     fn missing_ffmpeg_help_applies_to_both_editors() {

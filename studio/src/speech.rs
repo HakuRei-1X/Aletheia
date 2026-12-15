@@ -434,6 +434,7 @@ impl ReviewBase {
 pub struct Review {
     pub id: u64,
     pub count: usize,
+    pub skipped: usize,
     pub lines: Vec<ReviewLine>,
 }
 
@@ -449,6 +450,8 @@ pub struct Draft {
     pub id: u64,
     pub base: ReviewBase,
     pub lines: Vec<Lyric>,
+    /// Published lines that could not be placed inside the audio.
+    pub skipped: usize,
 }
 
 impl Draft {
@@ -456,6 +459,7 @@ impl Draft {
         Review {
             id: self.id,
             count: self.lines.len(),
+            skipped: self.skipped,
             lines: self.lines.iter().map(|line| ReviewLine {
                 start: line.start,
                 end: line.end,

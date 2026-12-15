@@ -816,6 +816,12 @@ impl Project {
         changed
     }
 
+    /// True when a shown adjustment layer changes the picture. An untouched
+    /// layer adds no filters, so it must not turn off playback shortcuts.
+    pub fn adjustments_active(&self) -> bool {
+        self.show_adjustments && self.adjustments.iter()
+            .any(|layer| !layer.filters(self.export_width, self.export_height).is_empty())
+    }
     pub fn music_enabled(&self) -> bool { self.show_audio && !self.mute_audio }
     pub fn source_audio_enabled(&self) -> bool {
         self.show_video && !self.mute_video && (self.mix_game_audio ||

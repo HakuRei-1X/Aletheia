@@ -157,7 +157,7 @@ fn start_at(project: &Project, at: f64) -> f64 {
 /// is black. A gap before a later clip or caption still needs the renderer.
 pub(crate) fn black_from(project: &Project) -> f64 {
     if project.motion_blur || !project.slows.is_empty()
-        || (project.show_adjustments && !project.adjustments.is_empty())
+        || project.adjustments_active()
         || !project.video_effects.filters(project.export_width, project.export_height).is_empty()
         || project.cinema_layers().any(|b| b.range(project.duration()).is_some())
     {

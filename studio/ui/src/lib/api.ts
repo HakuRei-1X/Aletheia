@@ -15,8 +15,9 @@ export interface CaptionLayout {
   font_size: number; text: string; font: string; bold: boolean; italic: boolean;
   animation: string; animation_seconds: number; keys: CaptionPoseKey[]; movable: boolean;
 }
-export interface ImageKey { time: number; x: number; y: number; width: number; rotation: number; easing: string }
-export interface ImagePlace { x: number; y: number; width: number; rotation: number; aspect: number | null; path: string; keys: ImageKey[] }
+export interface ImageKey { time: number; x: number; y: number; width: number; rotation: number; opacity?: number; easing: string }
+/** `opacity` is 0–100 and `fade` the fade in/out length in seconds. */
+export interface ImagePlace { x: number; y: number; width: number; rotation: number; aspect: number | null; path: string; keys: ImageKey[]; opacity?: number; fade?: number }
 export interface ImageItem extends Item { place?: ImagePlace }
 export interface LyricItem extends Item { confidence?: number | null; reviewed?: boolean; look?: number | null; caption?: CaptionLayout }
 export type LyricAction =
@@ -990,6 +991,8 @@ export type WhisperSource = { kind: 'timeline' | 'music' } | { kind: 'track'; in
 export interface WhisperDraft {
   id: number;
   count: number;
+  /** Published lines that could not be placed inside the audio. */
+  skipped?: number;
   lines: { start: number; end: number; text: string; confidence: number | null }[];
 }
 /** With published lyrics, their words are timed to the audio instead of using Whisper's words. */

@@ -73,7 +73,7 @@ pub(crate) fn direct(p: &Project) -> Option<Source> {
         || p.show_lyrics && !p.lyrics.is_empty()
         || !p.frame.is_default()
         || p.show_images && !p.images.is_empty()
-        || p.show_adjustments && !p.adjustments.is_empty()
+        || p.adjustments_active()
 
         || p.cinema_layers().any(|b| b.range(p.duration()).is_some())
         || !p

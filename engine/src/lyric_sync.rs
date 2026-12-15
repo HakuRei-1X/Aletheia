@@ -256,9 +256,45 @@ pub fn sync(heard: &[Lyric], published: &[Line], range: (f64, f64), mode: Mode, 
             i = j;
         }
     }
+    bound_cues(&mut out, range);
     report.skipped = published.iter().filter(|l| !l.text.trim().is_empty()).count() - placed.len();
     if out.is_empty() { return Err("None of the published lines fall inside this audio.".into()); }
     Ok((out, report))
+}
+
+/// Every cue ends by the next cue's start (after its lead) and by the end of
+/// the audio, also after rounding to milliseconds. A cue with no room left
+/// joins the next one instead of overlapping it.
+fn bound_cues(out: &mut Vec<Lyric>, range: (f64, f64)) {
+    let ms = |x: f64| (x * 1000.0).round() / 1000.0;
+    let floor_ms = |x: f64| (x * 1000.0 + 1e-6).floor() / 1000.0;
+    // Round the track start up, so no cue starts before a trimmed track does.
+    let first = (range.0 * 1000.0 - 1e-6).ceil() / 1000.0;
+    for cue in out.iter_mut() { cue.start = ms(cue.start).max(first); }
+    out.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let audio_end = floor_ms(range.1);
+    let mut i = 0;
+    while i < out.len() {
+        let limit = out.get(i + 1).map_or(audio_end, |next| next.start.min(audio_end));
+        let end = floor_ms(out[i].end.max(out[i].start + 0.1).min(limit));
+        if end - out[i].start >= 0.05 - 1e-9 { out[i].end = end; i += 1; continue; }
+        if i + 1 < out.len() {
+            let cue = out.remove(i);
+            out[i].text = format!("{} {}", cue.text, out[i].text);
+            out[i].start = cue.start;
+            // The joined cue starts on the first one's time: keep the lower
+            // confidence so an estimated start still shows as low confidence.
+            out[i].confidence = match (cue.confidence, out[i].confidence) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        } else if end > out[i].start {
+            out[i].end = end;
+            i += 1;
+        } else {
+            out.remove(i);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -267,6 +303,36 @@ mod tests {
 
     fn heard(words: &[(&str, f64)]) -> Vec<Lyric> {
         words.iter().map(|(w, t)| Lyric { start: *t, end: t + 0.3, text: (*w).into(), confidence: None, reviewed: false, color: None, keyframes: Vec::new(), look: None, look_overrides: Default::default() }).collect()
+    }
+
+    #[test]
+    fn merged_cues_keep_the_lower_confidence() {
+        let cue = |start: f64, end: f64, text: &str, confidence: u8| Lyric { start, end, text: text.into(), confidence: Some(confidence), reviewed: false, color: None, keyframes: Vec::new(), look: None, look_overrides: Default::default() };
+        let mut out = vec![cue(1.0, 1.4, "guessed", 50), cue(1.03, 1.5, "heard", 95)];
+        bound_cues(&mut out, (0.0, 10.0));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].text, "guessed heard");
+        assert_eq!(out[0].confidence, Some(50));
+    }
+
+    #[test]
+    fn cues_never_overlap_or_leave_the_audio_at_any_lead() {
+        let names = ["one","two","three","four","five","six","seven","eight","nine","ten","eleven","twelve"];
+        let words: Vec<(&str, f64)> = names.iter().enumerate().map(|(i, w)| (*w, 1.0 + 0.4 * i as f64)).collect();
+        let lines = vec![Line { at: None, text: names[..6].join(" ") }, Line { at: None, text: names[6..].join(" ") }];
+        for (label, mode) in [("line", Mode::Line), ("word", Mode::Word), ("impact", Mode::Impact)] {
+            for lead in [0.0, 0.1, 0.3] {
+                for range in [(0.0, 60.0), (0.0, 5.505), (1.0004, 60.0)] {
+                    let (cues, _) = sync(&heard(&words), &lines, range, mode, lead).expect("this fixture should sync");
+                    for pair in cues.windows(2) {
+                        assert!(pair[0].end <= pair[1].start + 1e-9, "{} lead {lead}: {:?} overlaps {:?}", label, (pair[0].start, pair[0].end), (pair[1].start, pair[1].end));
+                    }
+                    for cue in &cues {
+                        assert!(cue.end > cue.start && cue.start >= range.0 && cue.end <= range.1 + 1e-9, "{} lead {lead}: {:?}", label, (cue.start, cue.end));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
