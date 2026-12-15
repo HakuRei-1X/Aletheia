@@ -314,10 +314,17 @@ fn last_autosave_note() -> String {
 
 /// Saves a recovery copy, waiting up to `wait` for the project lock.
 fn save_recovery(app: &AppHandle, wait: Duration) -> Recovery {
-    let deadline = Instant::now() + wait;
     let state = app.state::<crate::App>();
+    save_locked(&state.session, wait, |session| &mut session.history)
+}
+
+/// The save itself, for any lock holding an optional project: Saved only
+/// once the copy is on disk, Busy when the lock stayed taken for `wait`.
+fn save_locked<S>(lock: &std::sync::Mutex<Option<S>>, wait: Duration,
+                  history: impl Fn(&mut S) -> &mut sl_envy_engine::storage::History) -> Recovery {
+    let deadline = Instant::now() + wait;
     loop {
-        let guard = match state.session.try_lock() {
+        let guard = match lock.try_lock() {
             Ok(guard) => Some(guard),
             // A panic while editing poisons the lock; the project is still there.
             Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
@@ -325,10 +332,11 @@ fn save_recovery(app: &AppHandle, wait: Duration) -> Recovery {
         };
         if let Some(mut guard) = guard {
             let Some(session) = guard.as_mut() else { return Recovery::NothingUnsaved };
-            return match session.history.sync(true) {
+            let history = history(session);
+            return match history.sync(true) {
                 Err(e) => Recovery::Failed(e),
-                Ok(()) if session.history.is_saved() => Recovery::NothingUnsaved,
-                Ok(()) => match session.history.draft.clone() {
+                Ok(()) if history.is_saved() => Recovery::NothingUnsaved,
+                Ok(()) => match history.draft.clone() {
                     Some(path) if path.is_file() => Recovery::Saved(path),
                     _ => Recovery::Failed("the recovery file is missing".into()),
                 },
@@ -462,6 +470,92 @@ mod tests {
         let blocked = dir.path().join("blocked");
         std::fs::write(&blocked, "").unwrap();
         assert!(super::write_in(&blocked, "lost").is_err());
+    }
+
+    fn edited() -> sl_envy_engine::storage::History {
+        let mut project = sl_envy_engine::model::Project::default();
+        let mut history = sl_envy_engine::storage::History::new(&project);
+        project.fps = 24.0;
+        history.changed(&project, false);
+        history
+    }
+
+    #[test]
+    fn force_close_saves_only_a_verified_copy_and_reports_failed_or_busy_saves() {
+        use super::{save_locked, Recovery};
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let wait = Duration::from_millis(150);
+
+        // Writable: the copy exists and holds the unsaved edit.
+        let path = dir.path().join("Edit-writable.json");
+        let mut history = edited();
+        history.draft = Some(path.clone());
+        let lock = Mutex::new(Some(history));
+        let outcome = save_locked(&lock, wait, |h| h);
+        assert!(matches!(&outcome, Recovery::Saved(p) if *p == path), "{}", outcome.describe());
+        assert!(outcome.ok());
+        let saved: sl_envy_engine::model::Project = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.fps, 24.0);
+        lock.lock().unwrap().as_mut().unwrap().saved();
+
+        // Nothing unsaved, or no project open: nothing to write, safe to close.
+        let clean = Mutex::new(Some(sl_envy_engine::storage::History::new(&Default::default())));
+        assert!(matches!(save_locked(&clean, wait, |h| h), Recovery::NothingUnsaved));
+        let none: Mutex<Option<sl_envy_engine::storage::History>> = Mutex::new(None);
+        assert!(matches!(save_locked(&none, wait, |h| h), Recovery::NothingUnsaved));
+
+        // Failed: a file where the recovery folder should be. Never "saved".
+        let blocked = dir.path().join("Recovery");
+        std::fs::write(&blocked, "").unwrap();
+        let mut history = edited();
+        history.draft = Some(blocked.join("Edit-failed.json"));
+        let lock = Mutex::new(Some(history));
+        let outcome = save_locked(&lock, wait, |h| h);
+        assert!(matches!(outcome, Recovery::Failed(_)), "{}", outcome.describe());
+        assert!(!outcome.ok());
+        assert!(outcome.describe().starts_with("No new recovery copy could be saved"));
+        assert!(!blocked.join("Edit-failed.json").exists());
+        lock.lock().unwrap().as_mut().unwrap().draft = None;
+        lock.lock().unwrap().as_mut().unwrap().saved();
+
+        // Busy: another thread holds the project past the wait.
+        let busy_path = dir.path().join("Edit-busy.json");
+        let mut history = edited();
+        history.draft = Some(busy_path.clone());
+        let lock = Arc::new(Mutex::new(Some(history)));
+        let (held, release) = (std::sync::mpsc::channel::<()>(), std::sync::mpsc::channel::<()>());
+        let holder = {
+            let lock = lock.clone();
+            std::thread::spawn(move || {
+                let _guard = lock.lock().unwrap();
+                held.0.send(()).unwrap();
+                let _ = release.1.recv();
+            })
+        };
+        held.1.recv().unwrap();
+        let outcome = save_locked(&lock, wait, |h| h);
+        assert!(matches!(outcome, Recovery::Busy), "{}", outcome.describe());
+        assert!(!outcome.ok() && !busy_path.exists());
+        release.0.send(()).unwrap();
+        holder.join().unwrap();
+        // Once free (Retry), the same project is saved.
+        assert!(matches!(save_locked(&lock, wait, |h| h), Recovery::Saved(_)));
+        assert!(busy_path.is_file());
+        lock.lock().unwrap().as_mut().unwrap().saved();
+
+        // A panic while editing poisons the lock; the edit is still saved.
+        let poisoned_path = dir.path().join("Edit-poisoned.json");
+        let mut history = edited();
+        history.draft = Some(poisoned_path.clone());
+        let lock = Arc::new(Mutex::new(Some(history)));
+        let poisoner = lock.clone();
+        let _ = std::thread::spawn(move || { let _guard = poisoner.lock().unwrap(); panic!("poison the lock"); }).join();
+        assert!(lock.is_poisoned());
+        assert!(matches!(save_locked(&lock, wait, |h| h), Recovery::Saved(_)));
+        assert!(poisoned_path.is_file());
+        lock.lock().unwrap_or_else(|p| p.into_inner()).as_mut().unwrap().saved();
     }
 
     #[test]

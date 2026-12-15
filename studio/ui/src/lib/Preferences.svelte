@@ -168,7 +168,7 @@
         onchange={(event) => save('startup_orb', event.currentTarget.checked)} /> Show startup animation</label>
       {#if updates}
         <label class="check"><input type="checkbox" checked={updates.check}
-          onchange={async (event) => { updates = await setUpdateCheck(event.currentTarget.checked); }} /> Check for updates once a day</label>
+          onchange={async (event) => { const box = event.currentTarget; try { updates = await setUpdateCheck(box.checked); } catch (failure) { box.checked = !box.checked; error = String(failure); } }} /> Check for updates once a day</label>
         <div class="downloads">
           <span class="val">Version {updates.current}</span>
           <button class="ib" onclick={checkNow} disabled={checking}>{checking ? 'Checking…' : 'Check for updates'}</button>

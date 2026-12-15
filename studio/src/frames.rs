@@ -109,10 +109,18 @@ impl Shared {
         self.wanted.take()
     }
 
-    fn superseded(&self, request: Request, ticket: u64, revision: u64) -> bool {
-        self.revision != revision || self.published_request > ticket ||
-            (!request.draft && self.next_request > ticket) ||
-            (request.draft && self.last_exact > ticket)
+    // Any newer request, draft or settled, makes a render stale, so an
+    // FFmpeg scrub render stops instead of publishing an old time.
+    fn superseded(&self, ticket: u64, revision: u64) -> bool {
+        self.revision != revision || self.published_request > ticket || self.next_request > ticket
+    }
+
+    // The native scrub reader decodes forward in tens of milliseconds and is
+    // not restarted by every newer scrub position, so continuous scrubbing
+    // keeps painting. Only a settled request or a newer picture stops it.
+    fn native_superseded(&self, request: Request, ticket: u64, revision: u64) -> bool {
+        if !request.draft { return self.superseded(ticket, revision); }
+        self.revision != revision || self.published_request > ticket || self.last_exact > ticket
     }
 
     fn publish_still(&mut self, ticket: u64, image: Option<Arc<Vec<u8>>>) -> Option<u64> {
@@ -344,12 +352,15 @@ fn run(app: AppHandle, shared: Arc<(Mutex<Shared>, Condvar)>, news: Arc<Condvar>
             }
         };
         let began = Instant::now();
-        let superseded = |state: &Shared| state.superseded(request, ticket, revision);
+        let superseded = |state: &Shared| state.superseded(ticket, revision);
+        let native_superseded = |state: &Shared| state.native_superseded(request, ticket, revision);
         #[cfg(windows)]
-        let native_jpeg = native.jpeg(&project, request.at, request.width, request.height, request.draft, || superseded(&lock.lock().unwrap()));
+        let native_jpeg = native.jpeg(&project, request.at, request.width, request.height, request.draft, || native_superseded(&lock.lock().unwrap()));
         #[cfg(not(windows))]
         let native_jpeg: Option<Vec<u8>> = None;
-        if superseded(&lock.lock().unwrap()) { continue; }
+        let from_native = native_jpeg.is_some();
+        let stale = |state: &Shared| if from_native { native_superseded(state) } else { superseded(state) };
+        if stale(&lock.lock().unwrap()) { continue; }
         let native_draft = request.draft && native_jpeg.is_some();
         let result = native_jpeg.map_or_else(|| if request.draft {
             preview::draft_jpeg_until(&project, request.width, request.height, request.at, || superseded(&lock.lock().unwrap()))
@@ -358,7 +369,7 @@ fn run(app: AppHandle, shared: Arc<(Mutex<Shared>, Condvar)>, news: Arc<Condvar>
         }, Ok);
         let (id, error) = {
             let mut state = lock.lock().unwrap();
-            if superseded(&state) { continue; }
+            if stale(&state) { continue; }
             let (image, error) = match result {
                 Ok(jpeg) => {
                     let image = Arc::new(jpeg);
@@ -429,7 +440,7 @@ mod tests {
         let request=frame(1.0);
         s.wanted=Some((request,1));
         s.retire_readers();
-        assert!(s.wanted.is_none() && s.superseded(request,1,0));
+        assert!(s.wanted.is_none() && s.superseded(1,0) && s.native_superseded(request,1,0));
         assert_eq!(s.reader_epoch,1);
     }
 
@@ -445,12 +456,43 @@ mod tests {
         state.next_request = 2;
         state.wanted = Some((draft, 2));
         assert_eq!(state.take_request(true).unwrap().1, 2);
-        assert!(state.superseded(still, 1, 0));
-        assert!(!state.superseded(draft, 2, 0));
+        assert!(state.superseded(1, 0));
+        assert!(!state.superseded(2, 0));
+        assert!(!state.native_superseded(draft, 2, 0));
+        state.next_request = 3;
         state.last_exact = 3;
-        assert!(state.superseded(draft, 2, 0));
+        assert!(state.superseded(2, 0));
+        assert!(state.native_superseded(draft, 2, 0));
         state.revision += 1;
-        assert!(state.superseded(still, 3, 0));
+        assert!(state.superseded(3, 0));
+        assert!(state.native_superseded(still, 3, 0));
+    }
+
+    #[test]
+    fn a_newer_scrub_supersedes_an_ffmpeg_scrub_render() {
+        let mut state = Shared::default();
+        let draft = |at| Request { draft: true, ..frame(at) };
+        // Scrub to 1 s; the draft worker takes it and falls back to FFmpeg.
+        state.next_request = 1;
+        state.wanted = Some((draft(1.0), 1));
+        let (request, ticket) = state.take_request(true).unwrap();
+        assert!(!state.superseded(ticket, 0));
+        // The user keeps scrubbing to 2 s: the FFmpeg render is now stale.
+        state.next_request = 2;
+        state.wanted = Some((draft(2.0), 2));
+        assert!(state.superseded(ticket, 0), "a newer draft must supersede an FFmpeg draft render");
+        // The fast native reader keeps painting during a continuous scrub...
+        assert!(!state.native_superseded(request, ticket, 0));
+        // ...until a settled request or a newer picture arrives.
+        state.last_exact = 3;
+        state.next_request = 3;
+        assert!(state.native_superseded(request, ticket, 0));
+        let mut published = Shared { next_request: 2, published_request: 2, ..Default::default() };
+        assert!(published.native_superseded(request, 1, 0));
+        assert!(published.publish_still(1, Some(bytes(1))).is_none());
+        // A newer settled request supersedes a scrub render as before.
+        let exact_after = Shared { next_request: 2, last_exact: 2, ..Default::default() };
+        assert!(exact_after.superseded(1, 0) && exact_after.native_superseded(request, 1, 0));
     }
 
     #[test]

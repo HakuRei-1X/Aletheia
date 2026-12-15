@@ -22,6 +22,7 @@ mod view;
 mod whisper_models;
 mod updater;
 mod crash;
+mod terms;
 mod discord;
 
 use edit::{update, DragRequest, DragResult, Edit, Session, Update};
@@ -47,8 +48,14 @@ struct App {
     lyrics_draft: Mutex<Option<speech::Draft>>,
 }
 
+/// Locks even after a panic poisoned the mutex: crash.rs lets the user keep
+/// working, so a recovered panic must not take every later command down.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn with_session<T>(app: &App, f: impl FnOnce(&mut Session) -> Result<T, String>) -> Result<T, String> {
-    let mut session = app.session.lock().unwrap();
+    let mut session = lock(&app.session);
     f(session.as_mut().ok_or("Open a project first.")?)
 }
 
@@ -69,12 +76,14 @@ fn refresh_project(app: &App, session: &Session) {
 }
 
 fn replace_session(app: &App, session: Session) -> Update {
-    install_session(app, &mut app.session.lock().unwrap(), session)
+    install_session(app, &mut lock(&app.session), session)
 }
 
+// Lock order: session, then chat (see `celine`).
 fn install_session(app: &App, current: &mut Option<Session>, session: Session) -> Update {
     app.captions.cancel();
     app.gameplay_mask.cancel();
+    stop_turn(&app.chat);
     *app.lyrics_draft.lock().unwrap() = None;
     app.drafts.lock().unwrap().clear();
     let opened = update(&session);
@@ -361,15 +370,52 @@ fn set_lyrics(app: State<'_, App>, lines: Vec<WrittenLine>) -> Result<Update, St
     cues.sort_by(|a, b| a.start.total_cmp(&b.start));
     with_session(&app, |session| {
         if session.project.lock_lyrics { return Err("The lyrics are locked.".into()); }
-        let full = session.project.full_duration();
-        if full > 0.0 { for cue in &mut cues { cue.start = cue.start.min(full); cue.end = cue.end.min(full); } }
-        for i in 1..cues.len() { let next = cues[i].start; if cues[i - 1].end > next { cues[i - 1].end = next; } }
-        cues.retain(|c| c.end - c.start >= 0.05);
+        let cues = fit_written(cues, lyric_bound(&session.project));
         if cues.is_empty() { return Err("Those lines don't fit inside the video.".into()); }
         replace_lyrics(session, cues);
         refresh_project(&app, session);
         Ok(update(session))
     })
+}
+
+/// Where written lyrics must end: the timeline without its current lyrics,
+/// so old lines past the video never stretch the limit. 0 when unknown.
+fn lyric_bound(project: &sl_envy_engine::model::Project) -> f64 {
+    let mut bare = project.clone();
+    bare.lyrics.clear();
+    bare.duration()
+}
+
+/// Sorted lines clamped inside `bound` (when known), each ending by the
+/// next start; lines with no room left are dropped.
+fn fit_written(mut cues: Vec<sl_envy_engine::model::Lyric>, bound: f64) -> Vec<sl_envy_engine::model::Lyric> {
+    if bound > 0.0 { for cue in &mut cues { cue.start = cue.start.min(bound); cue.end = cue.end.min(bound); } }
+    for i in 1..cues.len() { let next = cues[i].start; if cues[i - 1].end > next { cues[i - 1].end = next; } }
+    cues.retain(|c| c.end - c.start >= 0.05 - 1e-9);
+    cues
+}
+
+#[test]
+fn written_lyrics_stay_inside_the_video_even_past_old_lyrics() {
+    use sl_envy_engine::model::{Lyric, Project};
+    let cue = |start: f64, end: f64| serde_json::from_value::<Lyric>(serde_json::json!({ "start": start, "end": end, "text": "line" })).unwrap();
+    let mut project: Project = serde_json::from_value(serde_json::json!({
+        "fps": 30, "clips": [{ "path": "a.mp4", "name": "a", "source_start": 0, "source_end": 10, "width": 320, "height": 180, "fps": 30, "has_audio": false }]
+    })).unwrap();
+    // An older line past the video must not widen the limit.
+    project.lyrics.push(cue(11.0, 14.0));
+    assert_eq!(project.full_duration(), 14.0);
+    assert_eq!(lyric_bound(&project), 10.0);
+    // Spread evenly's eight lines from 8.80 s all fit and keep their times.
+    let spread: Vec<Lyric> = (0..8).map(|i| cue(8.8 + 0.15 * i as f64, 8.8 + 0.15 * (i + 1) as f64)).collect();
+    let kept = fit_written(spread, lyric_bound(&project));
+    assert_eq!(kept.len(), 8);
+    assert!(kept.iter().all(|c| c.start >= 8.8 - 1e-9 && c.end <= 10.0 + 1e-9 && c.end > c.start));
+    // The old 1.0 spread (10.00-10.20, 10.20-10.25) is clamped or dropped, never saved past the end.
+    let old = vec![cue(9.8, 10.0), cue(10.0, 10.2), cue(10.2, 10.25)];
+    let kept = fit_written(old, lyric_bound(&project));
+    assert_eq!(kept.len(), 1);
+    assert!(kept.iter().all(|c| c.end <= 10.0));
 }
 
 /// Replaces the captions with an .srt file, as one undoable step.
@@ -547,15 +593,31 @@ struct ActiveTurn {
     speech: speech::Job,
 }
 
-struct TurnGuard<'a>(&'a Mutex<Option<ActiveTurn>>);
+struct TurnGuard<'a> {
+    slot: &'a Mutex<Option<ActiveTurn>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+}
 
 impl Drop for TurnGuard<'_> {
-    fn drop(&mut self) { self.0.lock().unwrap().take(); }
+    // Frees the slot only if it still holds this turn: a project switch may
+    // already have stopped it and a new turn may be running.
+    fn drop(&mut self) {
+        let mut slot = lock(self.slot);
+        if slot.as_ref().is_some_and(|turn| Arc::ptr_eq(&turn.stop, &self.stop)) { slot.take(); }
+    }
+}
+
+/// Stops and cancels the running Céline turn (if any) and frees the slot.
+fn stop_turn(slot: &Mutex<Option<ActiveTurn>>) {
+    if let Some(turn) = lock(slot).take() {
+        turn.stop.store(true, std::sync::atomic::Ordering::Release);
+        turn.speech.cancel();
+    }
 }
 
 #[tauri::command]
 fn cancel_celine(app: State<'_, App>, turn_id: u64) -> bool {
-    let active = app.chat.lock().unwrap();
+    let active = lock(&app.chat);
     if let Some(turn) = active.as_ref().filter(|t| t.id == turn_id) {
         turn.stop.store(true, std::sync::atomic::Ordering::Release);
         turn.speech.cancel();
@@ -570,17 +632,20 @@ async fn celine(handle: tauri::AppHandle, app: State<'_, App>, request: String, 
     selected_clip: Option<usize>, selected_audio: Option<usize>, selection: Option<sl_envy_engine::items::Item>, options:Option<celine::commands::Options>, turn_id: Option<u64>) -> Result<celine::Answer, String> {
     let active = ActiveTurn { id: turn_id.unwrap_or_default(), ..Default::default() };
     {
-        let mut slot = app.chat.lock().unwrap();
+        let mut slot = lock(&app.chat);
         if slot.is_some() { return Err("Céline is already working.".into()); }
         *slot = Some(active.clone());
     }
-    let _guard = TurnGuard(&app.chat);
+    let _guard = TurnGuard { slot: &app.chat, stop: active.stop.clone() };
     use sl_envy_engine::items::Item;
     let selection=selection.or_else(||selected_clip.map(Item::Clip)).or_else(||selected_audio.map(Item::Audio));
     if let Some(follow)=drafts::FollowUp::parse(&request) {
-        let _publish=app.chat.lock().unwrap();
+        // Lock order: session, then chat, as in `install_session`.
+        let mut session = lock(&app.session);
+        let _publish = lock(&app.chat);
         if active.stop.load(std::sync::atomic::Ordering::Acquire) { return Err("Request cancelled.".into()); }
-        return with_session(&app,|s|app.drafts.lock().unwrap().follow(s,follow,&request));
+        let s = session.as_mut().ok_or("Open a project first.")?;
+        return lock(&app.drafts).follow(s,follow,&request);
     }
     let (base,project,context)=with_session(&app,|s|{
         if selection.is_some_and(|item|!item.exists(&s.project)){return Err("Select the item again.".into());}
@@ -597,9 +662,12 @@ async fn celine(handle: tauri::AppHandle, app: State<'_, App>, request: String, 
             Ok::<_,String>((turn, patches))
         })
     ).await.map_err(|e| e.to_string())??;
-    let _publish = app.chat.lock().unwrap();
+    // Lock order: session, then chat, as in `install_session`.
+    let mut session = lock(&app.session);
+    let _publish = lock(&app.chat);
     if stop.load(std::sync::atomic::Ordering::Acquire) { return Err("Request cancelled.".into()); }
-    with_session(&app, |s| {
+    let s = session.as_mut().ok_or("Open a project first.")?;
+    {
         if s.id() != base.session { return Err("The open project changed. Ask again.".into()); }
         if s.revision() != base.revision {
             if patches.is_empty() { return Err("The project changed while Céline was working. Ask again.".into()); }
@@ -607,7 +675,7 @@ async fn celine(handle: tauri::AppHandle, app: State<'_, App>, request: String, 
             // Review targets refer to the old timeline.
             turn.review.clear();
         }
-        let mut held = app.drafts.lock().unwrap();
+        let mut held = lock(&app.drafts);
         let group = held.next_group();
         if turn.drafts.len()>1 {held.mark_choices(group);}
         let views = turn.drafts.into_iter().zip(patches).map(|(draft,patch)| {
@@ -617,7 +685,7 @@ async fn celine(handle: tauri::AppHandle, app: State<'_, App>, request: String, 
         }).collect();
         Ok(celine::Answer { reply: turn.reply, drafts: views, action: turn.action, spotlight: turn.spotlight,
             seek: turn.seek, matches: turn.matches })
-    })
+    }
 }
 
 /// Shows a draft in the viewer without changing the project (None: stop).
@@ -817,18 +885,7 @@ async fn transcribe_into<T>(
     let (run, lines) = tauri::async_runtime::spawn_blocking(move || {
         let lines = speech::recognize(audio, &run, &prefs, false);
         let lines = match (published, output) {
-            (Some(published), Some((mode, lead))) => lines.and_then(|heard| {
-                if heard.is_empty() { return Err("Whisper didn't hear any words.".to_string()); }
-                use sl_envy_engine::{lyric_sync, transcribe::Mode};
-                let lines = lyric_sync::parse(published.plain.as_deref(), published.synced.as_deref());
-                let mode = match mode.as_str() { "word" => Mode::Word, "line" => Mode::Line, _ => Mode::Impact };
-                // Use the real audio bounds when they are known; only a file of
-                // unknown length is capped near the last heard word.
-                let end = if range.1.is_finite() && range.1 < f64::MAX { range.1 } else {
-                    heard.iter().map(|w| w.end).fold(range.0, f64::max).max(range.0 + 1.0) + 30.0
-                };
-                lyric_sync::sync(&heard, &lines, (range.0, end), mode, lead).map(|(cues, report)| (cues, report.skipped))
-            }),
+            (Some(published), Some((mode, lead))) => lines.and_then(|heard| sync_published(&heard, &published, range, &mode, lead)),
             _ => lines.map(|cues| (cues, 0)),
         };
         (run, lines)
@@ -846,6 +903,45 @@ async fn transcribe_into<T>(
 /// of using Whisper's own words.
 #[derive(serde::Deserialize)]
 struct Published { plain: Option<String>, synced: Option<String> }
+
+/// Times published lyrics on Whisper's words inside `range`, returning the
+/// cues and how many published lines fell outside the audio (shown for review).
+fn sync_published(heard: &[sl_envy_engine::model::Lyric], published: &Published, range: (f64, f64), mode: &str, lead: f64)
+    -> Result<(Vec<sl_envy_engine::model::Lyric>, usize), String> {
+    if heard.is_empty() { return Err("Whisper didn't hear any words.".to_string()); }
+    use sl_envy_engine::{lyric_sync, transcribe::Mode};
+    let lines = lyric_sync::parse(published.plain.as_deref(), published.synced.as_deref());
+    let mode = match mode { "word" => Mode::Word, "line" => Mode::Line, _ => Mode::Impact };
+    // Use the real audio bounds when they are known (a track or the
+    // timeline); only a file of unknown length is capped near the last heard word.
+    let end = if range.1.is_finite() && range.1 < f64::MAX { range.1 } else {
+        heard.iter().map(|w| w.end).fold(range.0, f64::max).max(range.0 + 1.0) + 30.0
+    };
+    lyric_sync::sync(heard, &lines, (range.0, end), mode, lead).map(|(cues, report)| (cues, report.skipped))
+}
+
+#[test]
+fn published_timing_uses_the_known_track_end_and_reports_skipped_lines() {
+    use sl_envy_engine::model::Lyric;
+    // Four lines heard exactly; the last heard word ends at 5.76 s. A fifth
+    // published line is timed at 49 s in a 60 s track.
+    let words = ["alpha", "beta", "gamma", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima"];
+    let heard: Vec<Lyric> = words.iter().enumerate().map(|(i, w)| serde_json::from_value(serde_json::json!({
+        "start": 1.0 + 0.4 * i as f64, "end": 1.0 + 0.4 * i as f64 + 0.36, "text": w })).unwrap()).collect();
+    assert!((heard.last().unwrap().end - 5.76).abs() < 1e-9);
+    let published = Published { plain: None, synced: Some("[00:01.00] alpha beta gamma\n[00:02.20] delta echo foxtrot\n[00:03.40] golf hotel india\n[00:04.60] juliet kilo lima\n[00:49.00] mike november oscar".into()) };
+    let (cues, skipped) = sync_published(&heard, &published, (0.0, 60.0), "line", 0.0).unwrap();
+    assert_eq!((cues.len(), skipped), (5, 0), "{:?}", cues.iter().map(|c| (c.start, c.end, c.text.as_str())).collect::<Vec<_>>());
+    assert!((cues[4].start - 49.0).abs() < 0.5 && cues[4].end <= 60.0, "{:?}", (cues[4].start, cues[4].end));
+    // A file of unknown length is capped near the last heard word, and the
+    // left-out line is reported instead of vanishing.
+    let (cues, skipped) = sync_published(&heard, &published, (0.0, f64::MAX), "line", 0.0).unwrap();
+    assert_eq!((cues.len(), skipped), (4, 1));
+    // A line past the track's real end stays out, and is counted.
+    let (cues, skipped) = sync_published(&heard, &published, (0.0, 30.0), "line", 0.0).unwrap();
+    assert_eq!((cues.len(), skipped), (4, 1));
+    assert!(cues.iter().all(|c| c.end <= 30.0));
+}
 
 /// Tools still generates captions immediately, as one undoable change.
 #[tauri::command]
@@ -961,18 +1057,27 @@ fn pause(app: State<'_, App>) -> Option<f64> {
     app.player.pause()
 }
 
+/// What `save` needs before any dialog opens: the session it saves (so a
+/// project opened meanwhile is never written to the old path) and whether it
+/// must ask for a file.
+fn save_plan(open: Option<(u64, bool)>, save_as: bool) -> Result<(u64, bool), String> {
+    let (id, has_path) = open.ok_or("Open a project first.")?;
+    Ok((id, save_as || !has_path))
+}
+
 /// Saves the project; `save_as` asks for a new file and keeps the old one.
 #[tauri::command]
 fn save(app: State<'_, App>, save_as: bool) -> Result<Option<Update>, String> {
-    let current = app.session.lock().unwrap().as_ref().and_then(|s| s.path.clone());
-    let target = if save_as || current.is_none() {
+    let open = lock(&app.session).as_ref().map(|s| (s.id(), s.path.is_some()));
+    let (id, ask) = save_plan(open, save_as)?;
+    let target = if ask {
         match rfd::FileDialog::new().add_filter("Aletheia project", &["json"])
             .set_file_name("Aletheia Project.json").save_file() {
             Some(path) => Some(path),
             None => return Ok(None),
         }
     } else { None };
-    with_session(&app, |session| {
+    with_same_session(&app, id, |session| {
         session.save(target)?;
         if let Some(path) = &session.path { library::remember(path, &session.project.name); }
         Ok(Some(update(session)))
@@ -1008,7 +1113,7 @@ fn main() {
             let saver = tauri_app.handle().clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_secs(5));
-                if let Some(session) = saver.state::<App>().session.lock().unwrap().as_mut() { let _ = session.history.sync(false); }
+                if let Some(session) = lock(&saver.state::<App>().session).as_mut() { let _ = session.history.sync(false); }
             });
             Ok(())
         })
@@ -1036,7 +1141,7 @@ fn main() {
                 _ => responder.respond(missing()),
             }
         })
-        .invoke_handler(tauri::generate_handler![exact::prepare_exact, exact::discard_exact, exact::exact_source, references::lookup_reference, references::has_web_search, safety_report::report_host, safety_report::send_safety_report, tracks::apply_tracks, preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, cancel_celine, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, pick_videos, import_paths, recent_projects, autosaves, rename_autosave, remove_autosave, open_autosave, ai_settings, set_ai_settings, pick_ai_path, celine::download_celine_model, open_project, startup_project, request_frame, preroll, set_lyrics, whisper_models::download_whisper_model, whisper_models::cancel_whisper_download, updater::check_update, updater::update_settings, updater::set_update_check, updater::later_update, updater::download_update, updater::cancel_update_download, updater::install_update, updater::open_release_page, crash::heartbeat, discord::set_activity, crash::force_close, crash::record_crash, crash::last_crash, crash::dismiss_crash, crash::crash_shown, crash::test_freeze, celine_glass, drag, edit, copy_clip, inspect, waveform, filmstrip, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted, set_preview_volume])
+        .invoke_handler(tauri::generate_handler![exact::prepare_exact, exact::discard_exact, exact::exact_source, references::lookup_reference, references::has_web_search, safety_report::report_host, safety_report::send_safety_report, tracks::apply_tracks, preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, cancel_celine, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, pick_videos, import_paths, recent_projects, autosaves, rename_autosave, remove_autosave, open_autosave, ai_settings, set_ai_settings, pick_ai_path, celine::download_celine_model, open_project, startup_project, request_frame, preroll, set_lyrics, whisper_models::download_whisper_model, whisper_models::cancel_whisper_download, updater::check_update, updater::update_settings, updater::set_update_check, updater::later_update, updater::download_update, updater::cancel_update_download, updater::install_update, updater::open_release_page, crash::heartbeat, terms::terms_status, terms::accept_terms, terms::decline_terms, discord::set_activity, crash::force_close, crash::record_crash, crash::last_crash, crash::dismiss_crash, crash::crash_shown, crash::test_freeze, celine_glass, drag, edit, copy_clip, inspect, waveform, filmstrip, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted, set_preview_volume])
         .run(tauri::generate_context!())
         .expect("Aletheia could not start");
 }
@@ -1072,5 +1177,66 @@ mod tests {
         assert_eq!(session.project.lyrics[0].text, "Original");
         assert!(session.apply(Edit::Undo).unwrap());
         assert!(session.project.lyrics.is_empty());
+    }
+
+    #[test]
+    fn switching_projects_stops_the_running_celine_turn() {
+        use std::sync::atomic::Ordering;
+        let slot = Mutex::new(None);
+        let old = ActiveTurn { id: 1, ..Default::default() };
+        let speech = old.speech.begin();
+        *slot.lock().unwrap() = Some(old.clone());
+        let old_guard = TurnGuard { slot: &slot, stop: old.stop.clone() };
+
+        stop_turn(&slot);
+        assert!(old.stop.load(Ordering::Acquire), "the old turn must be told to stop");
+        assert!(speech.complete().is_err(), "the old turn's speech job must be cancelled");
+        assert!(slot.lock().unwrap().is_none(), "a new project's turn must be able to start");
+
+        // A new turn starts; the old one finishing must not free its slot.
+        let new = ActiveTurn { id: 2, ..Default::default() };
+        *slot.lock().unwrap() = Some(new.clone());
+        drop(old_guard);
+        assert_eq!(slot.lock().unwrap().as_ref().map(|t| t.id), Some(2));
+        drop(TurnGuard { slot: &slot, stop: new.stop.clone() });
+        assert!(slot.lock().unwrap().is_none());
+        stop_turn(&slot);
+    }
+
+    #[test]
+    fn save_captures_the_session_before_any_dialog() {
+        assert_eq!(save_plan(None, false), Err("Open a project first.".into()));
+        assert_eq!(save_plan(None, true), Err("Open a project first.".into()));
+        assert_eq!(save_plan(Some((7, true)), false), Ok((7, false)));
+        assert_eq!(save_plan(Some((7, true)), true), Ok((7, true)));
+        assert_eq!(save_plan(Some((8, false)), false), Ok((8, true)));
+        // The captured id refuses a project opened while the dialog was up.
+        let app_session: Mutex<Option<Session>> = Mutex::new(Some(Session::new_project()));
+        let (id, _) = save_plan(lock(&app_session).as_ref().map(|s| (s.id(), s.path.is_some())), false).unwrap();
+        *lock(&app_session) = Some(Session::new_project());
+        assert_ne!(lock(&app_session).as_ref().unwrap().id(), id);
+    }
+
+    #[test]
+    fn locks_survive_a_recovered_panic() {
+        let slot: Arc<Mutex<Option<ActiveTurn>>> = Arc::new(Mutex::new(Some(ActiveTurn::default())));
+        let stop = slot.lock().unwrap().as_ref().unwrap().stop.clone();
+        let poisoned = Arc::clone(&slot);
+        let _ = std::thread::spawn(move || {
+            let _held = poisoned.lock().unwrap();
+            panic!("intentional poison");
+        }).join();
+        assert!(slot.is_poisoned());
+        // TurnGuard::drop and stop_turn must not panic (which would abort
+        // while unwinding) on the poisoned chat slot.
+        drop(TurnGuard { slot: &slot, stop });
+        assert!(lock(&slot).is_none());
+        stop_turn(&slot);
+        let session: Mutex<Option<u32>> = Mutex::new(Some(1));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = session.lock().unwrap();
+            panic!("intentional poison");
+        }));
+        assert_eq!(*lock(&session), Some(1));
     }
 }

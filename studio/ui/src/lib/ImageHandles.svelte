@@ -3,8 +3,8 @@
   // corner to resize. A copy of the picture follows the mouse at once; the
   // rendered frame catches up after the drop.
   import { convertFileSrc } from '@tauri-apps/api/core';
-  import type { ImageItem, ImagePlace, ItemId, ProjectView } from './api';
-  import { imageAlpha, imagePose } from './imagePose';
+  import type { ItemId, ProjectView } from './api';
+  import { changesPlacement, cornerScale, draggableImages, imagePose, settleHeld } from './imagePose';
 
   let { project, at, width, height, playing, selected, onselect, onplace }: {
     project: ProjectView; at: number; width: number; height: number; playing: boolean; selected: ItemId | null;
@@ -23,11 +23,7 @@
   // Only layers you can see take drags, so an invisible layer on top never
   // steals one meant for the picture below. A layer chosen on the timeline
   // stays draggable even while hidden.
-  const shown = $derived(project.tracks?.show_images === false ? [] :
-    project.images.filter((image): image is ImageItem & { id: ItemId; place: ImagePlace } =>
-      !!image.id && !!image.place && image.start <= at && at < image.end
-      && (imageAlpha(image.place, image.start, image.end, at) > 0.02
-        || (selected?.kind === 'image' && selected.index === image.id.index))));
+  const shown = $derived(draggableImages(project.images, at, selected, project.tracks?.show_images !== false));
   const src = (path: string) => { try { return convertFileSrc(path); } catch { return ''; } };
 
   function start(event: PointerEvent, item: ItemId, mode: Drag['mode'], base: number, path: string, rotation = 0, aspect = 0.5625) {
@@ -50,14 +46,8 @@
       const x = drag.base + drag.dx;
       if (Math.abs(x - 50) < 1.2) drag.dx = 50 - drag.base;
     } else {
-      // Corner: the size follows the pointer along the centre-to-corner line,
-      // turned with the image, so dragging outward always grows it.
-      const turn = drag.rotation * Math.PI / 180;
-      const hw = drag.base * width / 200, hh = hw * drag.aspect;
-      const vx = hw * Math.cos(turn) - hh * Math.sin(turn), vy = hw * Math.sin(turn) + hh * Math.cos(turn);
-      const along = (px * vx + py * vy) / Math.max(16, vx * vx + vy * vy);
-      // The same limits as the engine: scale 0.05–20, width 1–100 %.
-      drag.scale = Math.min(20, 100 / Math.max(0.01, drag.base), Math.max(0.05, 1 / Math.max(0.01, drag.base), 1 + along));
+      // Corner: the size follows the pointer along the turned centre-to-corner line.
+      drag.scale = cornerScale(px, py, drag.base, width, drag.aspect, drag.rotation);
     }
   }
 
@@ -72,12 +62,12 @@
     if (playing || project.images.find((image) => image.id?.index === done.item.index)?.place?.path !== done.path) return;
     onselect(done.item);
     // Snapped back where it started: nothing to place, so no copy to hold.
-    if (Math.abs(done.dx) < 0.001 && Math.abs(done.dy) < 0.001 && Math.abs(done.scale - 1) < 0.0001) return;
+    if (!changesPlacement(done.dx, done.dy, done.scale)) return;
     pending = done;
     // An edit that changes nothing (or fails) sends no new project: let go
     // when it settles. A newer gesture is never cleared by an older one.
     void Promise.resolve(onplace(done.item, done.dx, done.dy, done.scale)).catch(() => {})
-      .finally(() => { if (pending?.seq === done.seq) pending = null; });
+      .finally(() => { pending = settleHeld(pending, done.seq); });
   }
 </script>
 

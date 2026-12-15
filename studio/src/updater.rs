@@ -1,6 +1,7 @@
 //! Update check: asks GitHub for the newest release at most once a day (or on
-//! request), downloads its installer, verifies it (Authenticode signature when
-//! signed, otherwise the release SHA-256), and runs it in passive mode, which
+//! request), downloads its installer, verifies it (always the release SHA-256;
+//! when signed, also an Authenticode signature from the pinned publisher), and
+//! runs it in passive mode, which
 //! closes Aletheia, installs over it and starts the new version.
 use serde::{Deserialize, Serialize};
 use sl_envy_engine::{media::background_command, storage::data_dir};
@@ -15,6 +16,9 @@ use tauri::{AppHandle, Emitter, Manager};
 const FEED: &str = "https://api.github.com/repos/HakuRei-1X/Aletheia/releases/latest";
 const ASSET: &str = "Aletheia-Setup.exe";
 const DAY: u64 = 24 * 60 * 60;
+/// Common name of the certificate Aletheia's installers are signed with. A
+/// valid signature from anyone else is not counted as a verification.
+const SIGNER_CN: &str = "HakuRei-1X";
 
 static RUNNING: DownloadSlot = DownloadSlot::new();
 static FOUND: Mutex<Option<(Release, Option<PathBuf>)>> = Mutex::new(None);
@@ -149,14 +153,18 @@ impl Drop for DownloadGuard<'_> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Verification {
-    Authenticode,
+    /// The release SHA-256 matched and the installer carries a valid
+    /// Authenticode signature from the pinned publisher.
+    Sha256AndAuthenticode,
+    /// The release SHA-256 matched; there was no signature from the pinned
+    /// publisher to check.
     Sha256,
 }
 
 impl Verification {
     fn message(self) -> &'static str {
         match self {
-            Self::Authenticode => "Verified with Authenticode signature.",
+            Self::Sha256AndAuthenticode => "Verified with release SHA-256 checksum and Authenticode signature.",
             Self::Sha256 => "Verified with release SHA-256 checksum.",
         }
     }
@@ -164,9 +172,43 @@ impl Verification {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Authenticode {
-    Valid,
+    /// Valid signature; carries the signer certificate's subject.
+    Valid(String),
     Unsigned,
     Invalid(String),
+}
+
+/// The CN of an X.500 subject such as `CN=Name, O=Org, C=US`.
+fn subject_cn(subject: &str) -> Option<&str> {
+    subject.split(',').map(str::trim).find_map(|part| {
+        let (key, value) = part.split_once('=')?;
+        key.trim().eq_ignore_ascii_case("CN").then(|| value.trim().trim_matches('"'))
+    })
+}
+
+fn parse_authenticode(line: &str) -> Authenticode {
+    let line = line.trim();
+    if let Some(subject) = line.strip_prefix("valid:") {
+        Authenticode::Valid(subject.trim().to_string())
+    } else if let Some(status) = line.strip_prefix("invalid:") {
+        Authenticode::Invalid(status.to_string())
+    } else {
+        Authenticode::Unsigned
+    }
+}
+
+/// The SHA-256 is always required; a signature is only an extra check.
+fn decide_verification(sha256_matches: bool, signature: Authenticode) -> Result<Verification, String> {
+    if !sha256_matches {
+        return Err("The installer didn't match the release SHA-256 checksum.".into());
+    }
+    match signature {
+        Authenticode::Invalid(status) => Err(format!(
+            "The installer's Authenticode signature is invalid ({status}), so it will not be run."
+        )),
+        Authenticode::Valid(subject) if subject_cn(&subject) == Some(SIGNER_CN) => Ok(Verification::Sha256AndAuthenticode),
+        Authenticode::Valid(_) | Authenticode::Unsigned => Ok(Verification::Sha256),
+    }
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -270,7 +312,7 @@ fn check_authenticode(path: &Path) -> Result<Authenticode, String> {
     let script = concat!(
         "$s = Get-AuthenticodeSignature -LiteralPath $env:ALETHEIA_VERIFY_PATH; ",
         "if ($null -eq $s) { Write-Output 'unsigned' } ",
-        "elseif ($s.Status -eq 'Valid') { Write-Output 'valid' } ",
+        "elseif ($s.Status -eq 'Valid' -and $null -ne $s.SignerCertificate) { Write-Output ('valid:' + $s.SignerCertificate.Subject) } ",
         "elseif ($null -ne $s.SignerCertificate) { Write-Output ('invalid:' + $s.Status) } ",
         "else { Write-Output 'unsigned' }"
     );
@@ -285,14 +327,7 @@ fn check_authenticode(path: &Path) -> Result<Authenticode, String> {
     if !output.status.success() {
         return Ok(Authenticode::Unsigned);
     }
-    let line = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if line == "valid" {
-        Ok(Authenticode::Valid)
-    } else if let Some(status) = line.strip_prefix("invalid:") {
-        Ok(Authenticode::Invalid(status.to_string()))
-    } else {
-        Ok(Authenticode::Unsigned)
-    }
+    Ok(parse_authenticode(&String::from_utf8_lossy(&output.stdout)))
 }
 
 #[cfg(not(windows))]
@@ -301,18 +336,12 @@ fn check_authenticode(_path: &Path) -> Result<Authenticode, String> {
 }
 
 fn verify_installer(path: &Path, expected_sha256: &str) -> Result<Verification, String> {
-    match check_authenticode(path)? {
-        Authenticode::Valid => Ok(Verification::Authenticode),
-        Authenticode::Invalid(status) => Err(format!(
-            "The installer's Authenticode signature is invalid ({status}), so it will not be run."
-        )),
-        Authenticode::Unsigned => {
-            if crate::whisper_models::sha256(path).ok().as_deref() != Some(expected_sha256) {
-                return Err("The installer didn't match the release SHA-256 checksum.".into());
-            }
-            Ok(Verification::Sha256)
-        }
+    let sha256_matches = !expected_sha256.is_empty()
+        && crate::whisper_models::sha256(path).ok().is_some_and(|actual| actual.eq_ignore_ascii_case(expected_sha256));
+    if !sha256_matches {
+        return decide_verification(false, Authenticode::Unsigned);
     }
+    decide_verification(true, check_authenticode(path)?)
 }
 
 fn verify_and_commit(
@@ -639,6 +668,25 @@ mod tests {
         }
         assert!(!part.exists(), ".part file should have been renamed to target");
         assert!(target.is_file(), "target should exist after verification succeeds");
+    }
+
+    #[test]
+    fn sha256_is_required_even_with_a_valid_signature() {
+        let ours = Authenticode::Valid(format!("CN={SIGNER_CN}, O=Aletheia"));
+        let theirs = Authenticode::Valid("CN=Someone Else, O=Evil".into());
+        assert!(decide_verification(false, Authenticode::Valid(format!("CN={SIGNER_CN}"))).unwrap_err().contains("SHA-256"));
+        assert!(decide_verification(false, Authenticode::Unsigned).is_err());
+        assert_eq!(decide_verification(true, ours), Ok(Verification::Sha256AndAuthenticode));
+        // A valid signature from another publisher is not counted.
+        assert_eq!(decide_verification(true, theirs), Ok(Verification::Sha256));
+        assert_eq!(decide_verification(true, Authenticode::Unsigned), Ok(Verification::Sha256));
+        assert!(decide_verification(true, Authenticode::Invalid("HashMismatch".into())).is_err());
+        assert!(Verification::Sha256AndAuthenticode.message().contains("SHA-256"));
+        assert_eq!(parse_authenticode("valid:CN=HakuRei-1X\r\n"), Authenticode::Valid("CN=HakuRei-1X".into()));
+        assert_eq!(parse_authenticode("invalid:NotTrusted"), Authenticode::Invalid("NotTrusted".into()));
+        assert_eq!(parse_authenticode("valid"), Authenticode::Unsigned);
+        assert_eq!(subject_cn("O=Org, CN=\"HakuRei-1X\", C=US"), Some("HakuRei-1X"));
+        assert_eq!(subject_cn("O=Org"), None);
     }
 
     #[test]

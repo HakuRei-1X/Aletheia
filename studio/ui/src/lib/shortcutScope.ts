@@ -13,3 +13,10 @@ export function keepLocal(e: Shortcut, keyboardButton: boolean): boolean {
   }
   return key === ' ' && keyboardButton;
 }
+
+// While a dialog or a context menu is open, the editor's window shortcuts
+// (Delete, S, Space, Ctrl+Z, arrows) stay off. The open menu or dialog
+// handles its own keys, Escape included.
+export function overlayOwnsKeys(open: { menu?: unknown; dialogs?: unknown[] }): boolean {
+  return !!open.menu || !!open.dialogs?.some(Boolean);
+}

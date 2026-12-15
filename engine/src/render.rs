@@ -7,7 +7,7 @@
 //! Export and exact stills compose at the project raster and cadence.
 use crate::{fonts, keyframe, model::{HorizontalPosition, ImageKeyframe, ImageOverlay, LyricKeyframe, Project, Style, VerticalPosition}};
 use std::{borrow::Cow, collections::HashMap, fmt::Write, fs, path::{Path, PathBuf}, process::Command,
-          time::{SystemTime, UNIX_EPOCH}};
+          sync::atomic::{AtomicU64, Ordering}, time::{SystemTime, UNIX_EPOCH}};
 
 #[derive(Clone, Copy, Debug)]
 pub enum RenderTarget {
@@ -26,6 +26,28 @@ impl Drop for RenderJob {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.directory);
     }
+}
+
+/// Create a fresh, private scratch directory for one render job. Two jobs
+/// prepared on the same clock tick must never share (and later delete) the
+/// same directory, so the name carries a process-wide counter and the
+/// directory is created exclusively (`create_dir`, not `create_dir_all`).
+fn unique_job_dir(prefix: &str) -> Result<PathBuf, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let base = std::env::temp_dir();
+    fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)
+        .unwrap_or_default().as_nanos();
+    for _ in 0..1000 {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let directory = base.join(format!("{prefix}_{}_{stamp}_{n}", std::process::id()));
+        match fs::create_dir(&directory) {
+            Ok(()) => return Ok(directory),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("could not create a unique render directory".into())
 }
 
 /// Collapse seamless cuts on a private render copy only. The editable clips,
@@ -1038,12 +1060,7 @@ pub fn build_audio_graph(project: &Project) -> Result<String, String> {
 }
 
 pub fn prepare_audio(project: &Project) -> Result<RenderJob, String> {
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)
-        .unwrap_or_default().as_nanos();
-    let directory = std::env::temp_dir().join(format!(
-        "sl_envy_audio_{}_{}", std::process::id(), stamp
-    ));
-    fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    let directory = unique_job_dir("sl_envy_audio")?;
     let script = directory.join("audio_graph.txt");
     let result = (|| {
         fs::write(&script, build_audio_graph(project)?).map_err(|e| e.to_string())?;
@@ -1061,7 +1078,7 @@ pub fn add_audio_inputs(cmd: &mut Command, project: &Project) {
     add_clip_and_audio_inputs(cmd, project, &[]);
 }
 
-fn add_clip_and_audio_inputs(cmd: &mut Command, project: &Project, seeks: &[Option<ClipSeek>]) {
+fn add_video_inputs_seeking(cmd: &mut Command, project: &Project, seeks: &[Option<ClipSeek>]) {
     for (i, clip) in project.clips[..video_input_count(project)].iter().enumerate() {
         match seeks.get(i).copied().flatten() {
             Some(ClipSeek::From { seconds, .. }) => {
@@ -1076,6 +1093,10 @@ fn add_clip_and_audio_inputs(cmd: &mut Command, project: &Project, seeks: &[Opti
         if project.clips.len() > 2 { cmd.args(["-threads", "1"]); }
         cmd.arg("-i").arg(&clip.path);
     }
+}
+
+fn add_clip_and_audio_inputs(cmd: &mut Command, project: &Project, seeks: &[Option<ClipSeek>]) {
+    add_video_inputs_seeking(cmd, project, seeks);
     if !project.music_enabled() { return; }
     if let Some(song) = &project.song { cmd.arg("-i").arg(song); }
     for track in &project.audio_tracks { cmd.arg("-i").arg(&track.path); }
@@ -1742,8 +1763,15 @@ fn build_graph_at(
             let (pw, ph) = (width.max(64), height.max(64));
             let cadence = display_fps.filter(|&limit| fps > limit)
                 .map_or_else(String::new, |limit| format!("fps={limit:.6},"));
+            // For a single paused still, drop frames well before `at` so the
+            // high-quality Lanczos + rgb24 preview scaler only runs on ~2 frames.
+            let still_trim = preview_at
+                .filter(|_| display_fps.is_none())
+                .map(|at| (at - 2.0 / fps.max(1.0)).max(0.0))
+                .filter(|&start| start > 0.0)
+                .map_or_else(String::new, |start| format!("trim=start={start:.6},"));
             graph.push(format!(
-                "[master]{cadence}{}[vout]", preview_scale(pw as usize, ph as usize, display_fps.is_none())
+                "[master]{cadence}{still_trim}{}[vout]", preview_scale(pw as usize, ph as usize, display_fps.is_none())
             ));
         }
     }
@@ -1834,13 +1862,16 @@ pub fn add_preview_inputs(cmd: &mut Command, project: &Project, input_seek: Opti
 
 pub fn add_preview_inputs_seeking(cmd: &mut Command, project: &Project, input_seek: Option<f64>, seeks: &[Option<ClipSeek>]) {
     // FFmpeg's color source and the caption filter need no media inputs.
-    if video_input_count(project) == 0 && (!project.show_images || project.images.is_empty()) { return; }
+    let has_images = project.show_images && !project.images.is_empty();
+    if video_input_count(project) == 0 && !has_images { return; }
     if let Some(seek) = input_seek {
         // Retain the preceding keyframe and its timestamps for VFR gaps.
         cmd.args(["-copyts", "-noaccurate_seek", "-ss"]).arg(format!("{seek:.6}"));
-        add_inputs(cmd, project);
-    } else {
+        if has_images { add_inputs(cmd, project); } else { add_video_inputs_seeking(cmd, project, &[]); }
+    } else if has_images {
         add_inputs_seeking(cmd, project, seeks);
+    } else {
+        add_video_inputs_seeking(cmd, project, seeks);
     }
 }
 
@@ -1907,12 +1938,7 @@ pub fn prepare_live_preview_seeking(project: &Project, width: u32, height: u32, 
 
 fn prepare_at(project: &Project, target: RenderTarget, with_audio: bool, preview_at: Option<f64>,
               display_fps: Option<f64>, input_seek: Option<f64>, clip_seeks: &[Option<ClipSeek>]) -> Result<RenderJob, String> {
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)
-        .unwrap_or_default().as_nanos();
-    let directory = std::env::temp_dir().join(format!(
-        "sl_envy_render_{}_{}", std::process::id(), stamp
-    ));
-    fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    let directory = unique_job_dir("sl_envy_render")?;
     let script = directory.join("filtergraph.txt");
     #[cfg(test)]
     let began = std::time::Instant::now();
@@ -2002,6 +2028,39 @@ mod tests {
             coalesce_cuts(&mut p);
             assert_eq!(p.clips.len(), 2);
         }
+    }
+
+    #[test]
+    fn concurrent_render_jobs_get_private_directories() {
+        let mut p = example();
+        p.show_lyrics = false;
+        // Many jobs prepared on the same clock tick, from several threads.
+        let jobs: Vec<RenderJob> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..8).map(|i| {
+                let p = &p;
+                s.spawn(move || {
+                    if i % 2 == 0 { prepare(p, RenderTarget::Export, false).unwrap() }
+                    else { prepare_audio(p).unwrap() }
+                })
+            }).collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let dirs: std::collections::HashSet<_> = jobs.iter().map(|j| j.directory.clone()).collect();
+        assert_eq!(dirs.len(), jobs.len());
+        for job in &jobs {
+            assert!(job.script.starts_with(&job.directory));
+            assert!(job.script.is_file());
+        }
+        // Dropping one job removes only its own directory.
+        let mut jobs = jobs;
+        let first = jobs.remove(0);
+        let gone = first.directory.clone();
+        drop(first);
+        assert!(!gone.exists());
+        for job in &jobs { assert!(job.script.is_file()); }
+        let left: Vec<_> = jobs.iter().map(|j| j.directory.clone()).collect();
+        drop(jobs);
+        assert!(left.iter().all(|d| !d.exists()));
     }
 
     fn framed(width: u32, height: u32, frame: crate::model::FrameStyle) -> Project {
@@ -2578,6 +2637,60 @@ mod tests {
         }
     }
 
+    /// The export limiter must not delay the sound: impulses keep their
+    /// sample positions, the length stays exact, nothing is trimmed off the
+    /// end, and a full-scale peak is still held under the limit.
+    #[test]
+    fn limiter_keeps_every_sample_in_place_for_single_and_mixed_stems() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("impulses.wav");
+        // One second of 48 kHz 16-bit stereo silence with three impulses:
+        // a full-scale one at 12,000 and quiet ones at 24,000 and 47,900.
+        let rate = 48_000u32;
+        let mut samples = vec![0i16; rate as usize * 2];
+        for (at, level) in [(12_000usize, 1.0f64), (24_000, 0.25), (47_900, 0.25)] {
+            let v = (level * 32767.0) as i16;
+            samples[at * 2] = v;
+            samples[at * 2 + 1] = v;
+        }
+        let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        let mut file = Vec::new();
+        file.extend(b"RIFF"); file.extend((36 + data.len() as u32).to_le_bytes()); file.extend(b"WAVEfmt ");
+        file.extend(16u32.to_le_bytes()); file.extend(1u16.to_le_bytes()); file.extend(2u16.to_le_bytes());
+        file.extend(rate.to_le_bytes()); file.extend((rate * 4).to_le_bytes()); file.extend(4u16.to_le_bytes()); file.extend(16u16.to_le_bytes());
+        file.extend(b"data"); file.extend((data.len() as u32).to_le_bytes()); file.extend(&data);
+        fs::write(&wav, file).unwrap();
+
+        let mut single = Project::default();
+        single.song = Some(wav.clone());
+        single.song_duration = Some(1.0);
+        let mut mixed = single.clone();
+        mixed.audio_tracks.push(crate::model::AudioTrack { path: wav.clone(), start: 0.0, length: 1.0, ..Default::default() });
+        for (label, project, quiet) in [("single", &single, 0.25), ("mixed", &mixed, 0.425)] {
+            let graph = build_audio_graph(project).unwrap();
+            assert!(graph.contains("alimiter=") && graph.contains(":latency=true"), "{label}: {graph}");
+            let job = prepare_audio(project).unwrap();
+            let mut cmd = Command::new(crate::media::ffmpeg_path());
+            cmd.args(["-hide_banner", "-v", "error", "-nostdin"]);
+            add_audio_inputs(&mut cmd, project);
+            cmd.arg(crate::media::graph_file_option()).arg(&job.script)
+                .args(["-map", "[aout]", "-ac", "2", "-ar", "48000", "-f", "f32le", "-"]);
+            let Ok(out) = cmd.output() else { eprintln!("ffmpeg unavailable; skipped"); return; };
+            assert!(out.status.success(), "{label}: {}", String::from_utf8_lossy(&out.stderr));
+            let left: Vec<f32> = out.stdout.chunks_exact(8).map(|f| f32::from_le_bytes([f[0], f[1], f[2], f[3]])).collect();
+            assert_eq!(left.len(), 48_000, "{label}: the length must stay exactly one second");
+            let peaks: Vec<usize> = (0..left.len()).filter(|&i| left[i].abs() > 0.1).collect();
+            assert_eq!(peaks, [12_000, 24_000, 47_900], "{label}: impulses moved or were trimmed off the end");
+            assert!(left[12_000].abs() <= 0.845, "{label}: the loud peak {} passed the limit", left[12_000]);
+            for at in [24_000, 47_900] {
+                // Never louder than authored; the limiter may still be releasing
+                // a little after the full-scale peak 250 ms earlier.
+                let level = left[at] as f64;
+                assert!(level <= quiet + 0.01 && level >= quiet * 0.85, "{label}: quiet impulse at {at} is {level}");
+            }
+        }
+    }
+
     #[test]
     fn wishlist_effects_share_one_graph_for_preview_and_export() {
         let mut p = example();
@@ -2613,6 +2726,37 @@ mod tests {
         assert!(exp.contains("fade=t=out:st=2.650000:d=0.350000"));
         // All 5 effects are seek-safe, so clip seeking remains available.
         assert!(clip_seek_points(&p, 1.5)[0].is_some());
+    }
+
+    #[test]
+    fn preview_still_trims_before_scale_and_skips_unused_audio_inputs() {
+        let mut p: Project = serde_json::from_value(serde_json::json!({
+            "fps": 60, "export_width": 1920, "export_height": 1080, "motion_blur": false,
+            "song": "song.mp3", "song_duration": 20.0,
+            "clips": [{ "path": "clip.mp4", "name": "clip", "source_start": 0.0, "source_end": 20.0,
+                "width": 1920, "height": 1080, "fps": 60.0, "has_audio": true }]
+        })).unwrap();
+
+        let still = build_graph_at(&p, None, RenderTarget::Preview { width: 960, height: 540 }, false, Some(10.0), None, None, &[], Path::new(".")).unwrap();
+        assert!(still.contains("[master]trim=start=9.966667,scale=960:540"), "expected still_trim before preview_scale:\n{still}");
+
+        let playback = build_graph_at(&p, None, RenderTarget::Preview { width: 960, height: 540 }, false, Some(10.0), Some(30.0), None, &[], Path::new(".")).unwrap();
+        assert!(!playback.contains("[master]fps=30.000000,trim=start="), "playback must not trim before scale:\n{playback}");
+
+        let mut cmd = Command::new("ffmpeg");
+        add_preview_inputs_seeking(&mut cmd, &p, None, &[]);
+        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(args.iter().any(|a| a == "clip.mp4"));
+        assert!(!args.iter().any(|a| a == "song.mp3"), "unused audio input should be skipped when no images are active: {args:?}");
+
+        // With an active image overlay, keep audio inputs so image input indices stay aligned.
+        p.images.push(serde_json::from_value(serde_json::json!({
+            "path": "pic.png", "start": 0.0, "end": 5.0
+        })).unwrap());
+        let mut cmd_img = Command::new("ffmpeg");
+        add_preview_inputs_seeking(&mut cmd_img, &p, None, &[]);
+        let args_img: Vec<String> = cmd_img.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(args_img.iter().any(|a| a == "song.mp3"), "keep song input when images are active: {args_img:?}");
     }
 }
 

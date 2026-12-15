@@ -19,10 +19,16 @@
     if (value !== property.value) onset(property, value);
   }
 
-  function commitNumber(property: Property, raw: string) {
+  function commitNumber(property: Property, raw: string, input?: HTMLInputElement) {
+    if (property.control.type !== 'number') return;
     const value = Number(raw);
-    if (property.control.type !== 'number' || !Number.isFinite(value)) return;
-    set(property, Math.min(property.control.max, Math.max(property.control.min, value)));
+    const c = property.control;
+    if (!Number.isFinite(value)) { delete live[property.key]; if (input) input.value = Number(property.value).toFixed(digits(c.step)); return; }
+    const clamped = Math.min(c.max, Math.max(c.min, value));
+    if (input) input.value = clamped.toFixed(digits(c.step));
+    // Nothing changes on the Rust side for an unchanged value, so drop the live number.
+    if (clamped === property.value) delete live[property.key];
+    set(property, clamped);
   }
 
   // A slider being dragged shows its number live; the number stays until the
@@ -43,11 +49,11 @@
           <span>{property.label}</span>
           <input type="range" min={c.min} max={c.max} step={c.step} value={property.value}
             aria-label={property.label} oninput={(e) => (live[property.key] = e.currentTarget.valueAsNumber)}
-            onchange={(e) => commitNumber(property, e.currentTarget.value)} />
+            onchange={(e) => commitNumber(property, e.currentTarget.value, e.currentTarget)} />
           <span class="num">
             <input type="number" min={c.min} max={c.max} step={c.step} value={Number(live[property.key] ?? property.value).toFixed(digits(c.step))}
               aria-label={`${property.label} value`}
-              onchange={(e) => commitNumber(property, e.currentTarget.value)}
+              onchange={(e) => commitNumber(property, e.currentTarget.value, e.currentTarget)}
               onkeydown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); e.stopPropagation(); }} />
             <em>{c.unit}</em>
           </span>

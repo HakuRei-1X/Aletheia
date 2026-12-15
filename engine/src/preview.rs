@@ -215,10 +215,16 @@ fn clip_seeks_for(project: &Project, at: f64, rate: f64, exact: bool, ahead: boo
         origins.insert(key(&project.clips[i]), origin);
     }
     if outer() { return vec![None; project.clips.len()]; }
+    let concat_multi = project.clips.len() > 1
+        && !project.clips.iter().any(|c| c.timeline_start.is_some() || c.chroma_key.is_some());
     let from = |seconds: f64, clip: &crate::model::Clip| Some(render::ClipSeek::From { seconds, origin_pts: (*origins.get(&key(clip))?)? });
     let plan = |point: Option<render::SeekPoint>, clip: &crate::model::Clip| match point? {
         render::SeekPoint::From(seconds) => from(seconds, clip),
         render::SeekPoint::Later => Some(render::ClipSeek::StandIn { frames: 1 }),
+        // In a multi-clip concat timeline, `render.rs` quantizes every clip's
+        // length onto the output frame grid (`concat_frames`), so stand-in
+        // clips need no full-decode frame count at all.
+        render::SeekPoint::StandIn if concat_multi => Some(render::ClipSeek::StandIn { frames: 0 }),
         // Never count frames while someone waits: use a count the warm-up
         // already made, else decode the whole clip, starting just before it
         // (never from the top of a long file).
@@ -346,17 +352,19 @@ pub fn warm_up_until(project: &Project, cancelled: impl Fn() -> bool) {
     let _ = media::graph_file_option();
     if !project.show_video { return; }
     if let [clip] = project.clips.as_slice() { let _ = source_duration(&clip.path, &cancelled); }
-    for clip in &project.clips {
-        if cancelled() { return; }
-        if clip.source_start > 0.0 || clip.duration() > 2.0 { let _ = clip_origin(&clip.path, clip.source_start, &cancelled); }
-    }
-    // Every clip but the last can be replaced by its frame count in a concatenated timeline.
-    if project.clips.len() > 1 && !project.motion_blur
-        && !project.clips.iter().any(|c| c.timeline_start.is_some() || c.chroma_key.is_some()) {
-        for clip in &project.clips[..project.clips.len() - 1] {
-            if cancelled() { return; }
-            let _ = clip_frames(clip, project.fps, true, &cancelled);
-        }
+    let mut seen = std::collections::HashSet::new();
+    let unique: Vec<usize> = project.clips.iter().enumerate()
+        .filter(|(_, clip)| clip.source_start > 0.0 || clip.duration() > 2.0)
+        .filter(|(_, clip)| seen.insert((clip.path.clone(), format!("{:.6}", clip.source_start))))
+        .map(|(i, _)| i)
+        .collect();
+    if !unique.is_empty() {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let probe_cancelled = &|| stop.load(std::sync::atomic::Ordering::Relaxed);
+        let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 6);
+        let _ = bounded(&unique, workers, &stop, &cancelled, &|i| {
+            clip_origin(&project.clips[i].path, project.clips[i].source_start, probe_cancelled)
+        });
     }
 }
 
@@ -592,6 +600,52 @@ fn jpeg_boundaries_survive_all_buffer_splits() {
 
 #[cfg(test)]
 mod tests {
+    /// A 1.00 s clip followed by music: playing through the cut and seeking
+    /// to the same frame must agree. The last clip frame stays visible, and
+    /// the background (not a held picture) shows after the video ends, with
+    /// and without an explicit timeline start.
+    #[test]
+    fn playback_and_seek_agree_at_a_cut_to_music() {
+        use super::{media, Project, Stream, still_jpeg};
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("white.mp4");
+        let song = dir.path().join("song.wav");
+        let made = media::background_ffmpeg().args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=white:s=160x90:r=30:d=1"])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]).arg(&video).status();
+        if !made.is_ok_and(|s| s.success()) { eprintln!("ffmpeg unavailable; skipped"); return; }
+        assert!(media::background_ffmpeg().args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3.854"])
+            .arg(&song).status().unwrap().success());
+        let brightness = |jpeg: &[u8]| -> f64 {
+            let mut decode = media::background_ffmpeg();
+            decode.args(["-v", "error", "-f", "mjpeg", "-i", "-"]);
+            let mut child = decode.args(["-vf", "format=gray,scale=1:1", "-f", "rawvideo", "-"])
+                .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+            use std::io::Write;
+            child.stdin.take().unwrap().write_all(jpeg).unwrap();
+            child.wait_with_output().unwrap().stdout.first().copied().unwrap_or(0) as f64
+        };
+        for timeline_start in [None, Some(0.0)] {
+            let p: Project = serde_json::from_value(serde_json::json!({
+                "fps": 30, "export_width": 160, "export_height": 90, "motion_blur": false,
+                "song": song, "song_duration": 3.854,
+                "clips": [{ "path": video, "name": "white", "source_start": 0, "source_end": 1.0, "media_duration": 1.0,
+                    "width": 160, "height": 90, "fps": 30, "has_audio": false, "timeline_start": timeline_start }]
+            })).unwrap();
+            assert!((p.duration() - 3.854).abs() < 1e-9);
+            let mut stream = Stream::start(&p, 160, 90, 0.0, 30.0).unwrap();
+            let mut played = Vec::new();
+            for _ in 0..=40 { played.push(stream.next_jpeg().unwrap().expect("a frame through the music tail")); }
+            for frame in [28usize, 29, 30, 33, 37, 40] {
+                let play = brightness(&played[frame]);
+                let seek = brightness(&still_jpeg(&p, 160, 90, frame as f64 / 30.0).unwrap());
+                let inside = frame < 30;
+                assert!((play > 128.0) == inside && (seek > 128.0) == inside,
+                    "{timeline_start:?} frame {frame}: played {play}, seek {seek} (the clip ends after frame 29)");
+                assert!((play - seek).abs() < 24.0, "{timeline_start:?} frame {frame}: played {play} but seek {seek}");
+            }
+        }
+    }
+
     #[test]
     fn origin_probes_are_bounded_ordered_and_stop_when_cancelled() {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
@@ -857,6 +911,35 @@ mod tests {
         assert!(failures.is_empty(), "seeked stills differ at {failures:?}");
         assert!(checked >= 10, "only {checked} seeked times were compared");
         assert!(stand_ins >= 4, "only {stand_ins} stand-in clips were compared");
+    }
+
+    #[test]
+    fn concat_stand_ins_need_no_warmup_and_match_full_decode() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.mp4");
+        let b = dir.path().join("b.mp4");
+        let make = |path: &PathBuf, color: &str| {
+            media::background_ffmpeg()
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+                .arg(format!("color=c={color}:s=160x90:r=30:d=2"))
+                .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"])
+                .arg(path).status()
+        };
+        if !make(&a, "red").is_ok_and(|s| s.success()) { eprintln!("ffmpeg unavailable; skipped"); return; }
+        assert!(make(&b, "blue").unwrap().success());
+        let p: Project = serde_json::from_value(serde_json::json!({
+            "fps": 30, "export_width": 160, "export_height": 90, "motion_blur": false,
+            "clips": [
+                { "path": a, "name": "a", "source_start": 0, "source_end": 2.0, "media_duration": 2.0, "width": 160, "height": 90, "fps": 30, "has_audio": false },
+                { "path": b, "name": "b", "source_start": 0, "source_end": 2.0, "media_duration": 2.0, "width": 160, "height": 90, "fps": 30, "has_audio": false }
+            ]
+        })).unwrap();
+        // Without calling warm_up, seeking into clip 2 must still stand in clip 1 immediately.
+        let seeks = clip_seeks_for(&p, 3.0, 30.0, true, false, &|| false);
+        assert!(matches!(seeks[0], Some(render::ClipSeek::StandIn { frames: 0 })), "got {seeks:?}");
+        let fast = render_still(&p, 160, 90, 3.0, || false, Skip::Exact).unwrap();
+        let full = render_still(&p, 160, 90, 3.0, || false, Skip::Never).unwrap();
+        assert_eq!(fast, full, "cold stand-in still must match full decode byte-for-byte");
     }
 
     #[test]

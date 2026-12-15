@@ -2,7 +2,8 @@
   // Shown when Aletheia hits an error, or on launch after it closed
   // unexpectedly. The report stays on this PC; Copy puts it on the clipboard.
   import { onMount } from 'svelte';
-  import { inTauri } from './api';
+  import { inTauri, save } from './api';
+  import { crashActions, guardKey, type CrashAction } from './crashDialog';
 
   type Report = { code: string; summary: string; details: string; file: string };
   let { onrecovery }: { onrecovery: () => void } = $props();
@@ -64,9 +65,10 @@
     window.addEventListener('error', onError);
     window.addEventListener('unhandledrejection', onRejection);
     let stop: (() => void) | undefined;
+    let mounted = true;
     if (inTauri) {
       void import('@tauri-apps/api/event').then(({ listen }) =>
-        listen<Report>('crash', ({ payload }) => open(payload)).then((off) => (stop = off)));
+        listen<Report>('crash', ({ payload }) => open(payload)).then((off) => { if (mounted) stop = off; else off(); }));
       void call<Report | null>('last_crash').then((last) => { if (last) open(last, true); }).catch(() => {});
     }
     // The freeze watchdog: a heartbeat while visible, paused while hidden.
@@ -79,6 +81,7 @@
       window.removeEventListener('unhandledrejection', onRejection);
       document.removeEventListener('visibilitychange', beat);
       clearInterval(timer);
+      mounted = false;
       stop?.();
     };
   });
@@ -107,6 +110,25 @@
     finally { closing = false; }
   }
 
+  // After a failed recovery copy: save the project somewhere that works,
+  // then close (nothing is unsaved any more, so Force close exits).
+  async function saveAs() {
+    if (closing) return;
+    closing = true;
+    let saved = false;
+    try { saved = !!(await save(true)); }
+    catch (error) { failure = typeof error === 'string' ? error : error instanceof Error ? error.message : String(error); }
+    finally { closing = false; }
+    if (saved) await forceClose();
+  }
+
+  function act(action: CrashAction) {
+    if (action === 'recovery') { close(); onrecovery(); }
+    else if (action === 'dismiss' || action === 'keep') close();
+    else if (action === 'saveas') void saveAs();
+    else void forceClose(action === 'discard');
+  }
+
   // A real modal: the page behind is inert and keeps its focus for later.
   $effect(() => {
     if (report && dialog && !dialog.open) {
@@ -119,11 +141,8 @@
   // Keys still work on the dialog's own buttons.
   $effect(() => {
     if (!report) return;
-    const guard = (event: KeyboardEvent) => {
-      event.stopImmediatePropagation();
-      const inside = event.target instanceof Node && !!dialog?.contains(event.target);
-      if (!inside) event.preventDefault();
-    };
+    const guard = (event: KeyboardEvent) =>
+      guardKey(event, (target) => target instanceof Node && !!dialog?.contains(target));
     window.addEventListener('keydown', guard, true);
     window.addEventListener('keyup', guard, true);
     return () => { window.removeEventListener('keydown', guard, true); window.removeEventListener('keyup', guard, true); };
@@ -146,17 +165,9 @@
       {#if failure}<p class="note failed" role="alert">{failure}</p>{/if}
       <div class="actions">
         <button class="primary" onclick={copy}>{copied ? 'Copied' : 'Copy error details'}</button>
-        {#if previous}
-          <button class="ib" onclick={() => { close(); onrecovery(); }}>Open Recovery</button>
-          <button class="ib" onclick={close}>Dismiss</button>
-        {:else if failure}
-          <button class="ib" disabled={closing} onclick={() => forceClose()}>Retry</button>
-          <button class="ib danger" disabled={closing} onclick={() => forceClose(true)}>Close without saving</button>
-          <button class="ib" onclick={close}>Keep working</button>
-        {:else}
-          <button class="ib danger" disabled={closing} onclick={() => forceClose()}>{closing ? 'Saving…' : 'Force close'}</button>
-          <button class="ib" onclick={close}>Keep working</button>
-        {/if}
+        {#each crashActions(previous, failure, closing) as action (action.id)}
+          <button class="ib" class:danger={action.danger} disabled={action.disabled} onclick={() => act(action.id)}>{action.label}</button>
+        {/each}
       </div>
     </div>
   </div>

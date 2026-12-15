@@ -467,7 +467,8 @@ impl Session {
                         let full = p.full_duration();
                         let start = at.min(full);
                         let bars = crate::model::CinematicBars { height_pct: 10.0, start, end: (start + 3.0).min(full).max(start + 0.1), ..Default::default() };
-                        if p.bars.height_pct <= 0.0 { p.bars = bars; } else { p.cinematic_bars.push(bars); }
+                        // Close/open layers are active even at zero height; never replace one.
+                        if p.bars.height_pct <= 0.0 && !p.bars.closes_to_center() { p.bars = bars; } else { p.cinematic_bars.push(bars); }
                         true
                     }
                     "cut_beats" => {
@@ -820,6 +821,27 @@ mod tests {
         assert_eq!(s.project.bars.start, 1.0);
         s.apply(Edit::Delete { item: Item::Cinema(0) }).unwrap();
         assert_eq!(s.project.bars.height_pct, 0.0);
+    }
+
+    #[test]
+    fn bars_tool_keeps_an_active_zero_height_close_layer() {
+        let mut s = session();
+        for mode in ["close", "open"] {
+            s.project.bars = crate::model::CinematicBars { height_pct: 0.0, mode: mode.into(), start: 0.5, end: 2.0, ..Default::default() };
+            s.project.cinematic_bars.clear();
+            assert!(s.project.bar_range().is_some(), "a {mode} layer is active at zero height");
+            assert!(s.apply(tool("bars", serde_json::Value::Null)).unwrap());
+            assert_eq!(s.project.bars.mode, mode);
+            assert_eq!((s.project.bars.start, s.project.bars.end), (0.5, 2.0));
+            assert_eq!(s.project.cinematic_bars.len(), 1);
+            assert_eq!(s.project.cinematic_bars[0].height_pct, 10.0);
+        }
+        // An unused default layer is still reused.
+        s.project.bars = Default::default();
+        s.project.cinematic_bars.clear();
+        s.apply(tool("bars", serde_json::Value::Null)).unwrap();
+        assert_eq!(s.project.bars.height_pct, 10.0);
+        assert!(s.project.cinematic_bars.is_empty());
     }
 
     #[test]
@@ -1308,7 +1330,9 @@ fn move_group_rows(p: &mut Project, items: &[Item], delta: i32) -> Result<bool, 
 fn move_audio_row(p: &mut Project, index: usize, delta: i32) {
     pin_audio_rows(p);
     let now = p.audio_tracks[index].row.unwrap_or(0).min(7) as i32;
-    let target = (now + delta).clamp(0, 7) as u32;
+    // The main song owns the last audio row.
+    let last = if p.song.is_some() { 6 } else { 7 };
+    let target = (now + delta).clamp(0, last.max(now)) as u32;
     // Dropping onto a clip that overlaps in time swaps the two rows.
     let full = p.full_duration();
     let mine = p.audio_tracks[index].range(full);
@@ -1353,29 +1377,18 @@ fn move_lyric_row(p: &mut Project, index: usize, delta: i32) {
     p.lyrics[index].row = Some(target);
 }
 
+/// Moves the selected lyrics together. Unselected lines in the way are
+/// displaced with the same rules as video and audio groups, so they never
+/// land on a row another moving line is also leaving or entering.
 fn move_lyric_group_rows(lines: &mut [crate::model::Lyric], selection: &crate::lyric_selection::Selection, delta: i32) -> bool {
     pin_lyric_rows(lines);
-    let selected: Vec<(usize, u32)> = lines.iter().enumerate()
-        .filter(|(i, _)| selection.contains(*i))
-        .map(|(i, line)| (i, line.row.unwrap_or(0).min(7)))
-        .collect();
-    if selected.is_empty() { return false; }
-    let min_row = selected.iter().map(|&(_, r)| r).min().unwrap() as i32;
-    let max_row = selected.iter().map(|&(_, r)| r).max().unwrap() as i32;
-    let clamped = delta.clamp(-min_row, 7 - max_row);
-    if clamped == 0 { return false; }
-    for &(index, old_row) in &selected {
-        let target = (old_row as i32 + clamped) as u32;
-        let mine = (lines[index].start, lines[index].end);
-        for other in 0..lines.len() {
-            if selection.contains(other) || lines[other].row != Some(target) { continue; }
-            if ranges_overlap(mine, (lines[other].start, lines[other].end)) {
-                lines[other].row = Some(old_row);
-            }
-        }
-    }
-    for &(index, old_row) in &selected {
-        lines[index].row = Some((old_row as i32 + clamped) as u32);
+    let indices: Vec<usize> = (0..lines.len()).filter(|&i| selection.contains(i)).collect();
+    let before: Vec<u32> = lines.iter().map(|line| line.row.unwrap_or(0).min(7)).collect();
+    let mut rows = before.clone();
+    let spans: Vec<Option<(f64, f64)>> = lines.iter().map(|line| Some((line.start, line.end))).collect();
+    if !shift_rows(&mut rows, &spans, &indices, delta, 7) { return false; }
+    for ((line, row), old) in lines.iter_mut().zip(rows).zip(before) {
+        if row != old { line.row = Some(row); }
     }
     true
 }
@@ -1553,6 +1566,47 @@ mod audio_row_tests {
         assert_eq!(old.project.slows[0].row, None);
         assert_eq!(old.project.bars.row, None);
         assert!(!serde_json::to_string(&old.project).unwrap().contains("\"row\""));
+    }
+
+    #[test]
+    fn dragging_two_stacked_lyrics_down_displaces_the_third_without_collisions() {
+        let lyric = |text: &str| Lyric { start: 0.0, end: 4.0, text: text.into(), confidence: None, estimated: None, reviewed: false, color: None, keyframes: vec![], look: None, look_overrides: Default::default(), row: None };
+        let mut p = base_project();
+        p.lyrics = vec![lyric("A"), lyric("B"), lyric("C")];
+        let mut s = Session::from_project(p, None);
+        assert_eq!(lyric_rows(&s.project), vec![0, 1, 2]);
+        let drag = || Edit::Lyrics { action: LyricEdit::Shift { indices: vec![0, 1], seconds: 0.0, row_delta: 1 } };
+
+        s.project.lock_lyrics = true;
+        assert!(s.apply(drag()).is_err());
+        s.project.lock_lyrics = false;
+
+        assert!(s.apply(drag()).unwrap());
+        let rows: Vec<_> = s.project.lyrics.iter().map(|l| l.row).collect();
+        assert_eq!(rows, vec![Some(1), Some(2), Some(0)]);
+        // Undo restores everything in one step.
+        assert!(s.apply(Edit::Undo).unwrap());
+        assert!(s.project.lyrics.iter().all(|l| l.row.is_none()));
+        assert!(!s.history.can_undo());
+    }
+
+    #[test]
+    fn audio_drag_never_lands_on_the_main_song_row() {
+        let clip = |start: f64| AudioTrack { start, length: 4.0, media_duration: Some(60.0), ..Default::default() };
+        let mut p = Project { audio_tracks: vec![clip(0.0), clip(10.0)], ..Default::default() };
+        move_audio_row(&mut p, 0, 20);
+        assert_eq!(p.audio_tracks[0].row, Some(7));
+        p.song = Some("song.wav".into());
+        p.song_duration = Some(30.0);
+        move_audio_row(&mut p, 1, 20);
+        assert_eq!(p.audio_tracks[1].row, Some(6));
+        // Single drags and group moves agree on the limit.
+        let mut q = Project { audio_tracks: vec![clip(0.0)], song: Some("song.wav".into()), song_duration: Some(30.0), ..Default::default() };
+        let mut s = Session::from_project(q.clone(), None);
+        s.apply(Edit::MoveRows { items: vec![Item::Audio(0)], delta: 20 }).unwrap();
+        move_audio_row(&mut q, 0, 20);
+        assert_eq!(q.audio_tracks[0].row, s.project.audio_tracks[0].row);
+        assert_eq!(q.audio_tracks[0].row, Some(6));
     }
 
     #[test]

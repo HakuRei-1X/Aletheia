@@ -4,6 +4,7 @@
   import { overviewWindow, followPosition, SourceQueue, decodeStrip, dragFade, fadeHandles, hitFade, paintFades, paintStrip, sourceStart, type Fades } from './timelineMedia';
   import { inTauri, filmstrip, drag as dragTo, waveform, type Edit, type Handle, type Item, type ItemId, type ProjectView } from './api';
   import { shortTime, timecode } from './time';
+  import { createHold } from './heldEdit';
 
   let {
     project,
@@ -38,7 +39,7 @@
     snapBeats?: boolean;
     videoHeight?: number;
     audioHeight?: number;
-    onedit: (edit: Edit) => void;
+    onedit: (edit: Edit) => unknown;
     ondropfiles?: (paths: string[], at: number) => void;
     oncontext?: (info: { x: number; y: number; at: number; item: ItemId | null }) => void;
   } = $props();
@@ -159,20 +160,20 @@
   // edited project arrives; dropping it at once flashed the old place.
   // Reactive, so an Undo right after a drag repaints as soon as the project arrives.
   let heldFor = $state<ProjectView | null>(null);
-  let heldTimer: ReturnType<typeof setTimeout> | undefined;
-  function hold() {
+  // An edit answered as failed or unchanged lets go at once; a timer covers
+  // one that is never answered. Only the newest hold is released by either.
+  const held = createHold(() => release());
+  function hold(answer?: unknown) {
     heldFor = project;
-    clearTimeout(heldTimer);
-    // An edit that changed nothing sends no new project: let go after a moment.
-    heldTimer = setTimeout(release, 1500);
+    held.hold(answer);
   }
-  // A new gesture owns the drawing: the previous edit's timer must not clear it.
+  // A new gesture owns the drawing: the previous edit's answer or timer must not clear it.
   function dropHold() {
-    clearTimeout(heldTimer);
+    held.drop();
     heldFor = null;
   }
   function release() {
-    clearTimeout(heldTimer);
+    held.drop();
     heldFor = null;
     override = null;
     fadePreview = null;
@@ -493,6 +494,8 @@
     | { kind: 'drag'; id: ItemId; handle: Handle; originX: number; originY: number; rows: number; moved: boolean; seq: number; project: ProjectView };
   let gesture: Gesture | null = null;
   let seq = 0;
+  // Each release gets a number so a slow answer from an earlier one cannot overwrite a newer drag.
+  let releaseSeq = 0;
 
   function local(event: MouseEvent) {
     const rect = canvas!.getBoundingClientRect();
@@ -647,6 +650,7 @@
 
   async function up(event: PointerEvent) {
     const g = gesture;
+    const release = ++releaseSeq;
     gesture = null;
     scrubbing = false;
     if (event.type === 'pointercancel') { override = null; fadePreview = null; marquee = null; return; }
@@ -669,8 +673,7 @@
       const seconds = dragFade(values, side, delta / scale, length)[side];
       if (Math.abs(delta) >= 1 && seconds !== values[side]) {
         fadePreview = { id: g.id, values: dragFade(values, side, delta / scale, length), side };
-        hold();
-        onedit({ op: 'fade', item: g.id, incoming: !side, seconds });
+        hold(onedit({ op: 'fade', item: g.id, incoming: !side, seconds }));
       } else fadePreview = null;
     } else if (g?.kind === 'fade') fadePreview = null;
     // Dragging an item up or down moves it to another row in its lane.
@@ -679,11 +682,11 @@
     if (g?.kind === 'drag' && g.handle === 'body' && isMultiItem(g.id)) {
       if (g.project === project && trackDelta !== 0) {
         const item = (g.id.kind === 'clip' ? project.clips : project.audio).find((i) => same(i.id, g.id));
+        const answer = onedit({ op: 'moverows', items: chosenIndices.map((index) => ({ kind: g.id.kind, index })), delta: trackDelta });
         if (item) {
           override = { id: g.id, start: item.start, end: item.end, snapped: null, rows: trackDelta };
-          hold();
+          hold(answer);
         }
-        onedit({ op: 'moverows', items: chosenIndices.map((index) => ({ kind: g.id.kind, index })), delta: trackDelta });
       } else override = null;
       return;
     }
@@ -691,14 +694,14 @@
       // The last asynchronous move can arrive after pointerup. Resolve the actual release position.
       try {
         const { start, end, snapped } = await dragResult(g, local(event).px, event.altKey);
+        if (release !== releaseSeq || gesture !== null) return;
         if (g.project !== project) { override = null; return; }
         override = { id: g.id, start, end, snapped: null, rows: trackDelta };
         void snapped;
-        hold();
         if (g.id.kind === 'lyric' && g.handle === 'body' && chosenSet.has(g.id.index) && chosenLines.length > 1) {
-          onedit({ op: 'lyrics', action: { kind: 'shift', indices: chosenLines, seconds: start - project.lyrics[g.id.index].start, row_delta: trackDelta || undefined } });
-        } else onedit({ op: 'times', item: g.id, start, end, track_delta: trackDelta || undefined });
-      } catch { override = null; /* project closed during release */ }
+          hold(onedit({ op: 'lyrics', action: { kind: 'shift', indices: chosenLines, seconds: start - project.lyrics[g.id.index].start, row_delta: trackDelta || undefined } }));
+        } else hold(onedit({ op: 'times', item: g.id, start, end, track_delta: trackDelta || undefined }));
+      } catch { if (release === releaseSeq && gesture === null) override = null; /* project closed during release */ }
     } else override = null;
   }
 

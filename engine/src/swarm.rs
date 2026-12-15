@@ -166,21 +166,47 @@ pub fn quote_score(line: &Lyric) -> f64 {
 // ───────────────────────────── Cut building ─────────────────────────────
 
 
+/// Flattens the kept timeline ranges into one sequential track.
+///
+/// Each returned [`Seg`] covers one stretch of the original timeline that
+/// plays continuously in the cut. A kept range that crosses a gap between
+/// clips (or a dropped sliver) therefore yields several segments, so
+/// captions after the gap land where their picture lands.
 pub fn assemble(project: &Project, ranges: &[(f64, f64, String)]) -> (Vec<Clip>, Vec<Seg>) {
     let mut clips = Vec::new();
-    let mut segs = Vec::new();
+    let mut segs: Vec<Seg> = Vec::new();
     let mut at = 0.0;
+    let starts: Vec<f64> = project.clip_starts().collect();
+    // Every time the visible clip can change: each clip's start and end.
+    let mut edges: Vec<f64> = project.clips.iter().zip(&starts)
+        .flat_map(|(clip, &start)| [start, start + clip.duration()])
+        .filter(|e| e.is_finite()).collect();
+    edges.sort_by(f64::total_cmp);
+    edges.dedup();
+    let next_edge = |t: f64| edges.iter().copied().find(|&e| e > t + 1e-9);
+    let duration = project.video_duration();
     for (a, b, label) in ranges {
-        let (a, b) = (a.max(0.0), b.min(project.video_duration()));
+        let (a, b) = (a.max(0.0), b.min(duration));
         if b - a < 0.08 { continue; }
-        let seg_start = at;
+        // Whether the last segment ends exactly where the next piece starts.
+        let mut open = false;
         let mut t = a;
         while t < b - 0.04 {
-            let Some((index, _)) = project.clip_at(t + 0.001) else { t += 0.05; continue };
+            let Some((index, _)) = project.clip_at(t + 0.001) else {
+                open = false;
+                match next_edge(t) { Some(e) if e < b => { t = e; continue } _ => break }
+            };
             let clip = &project.clips[index];
-            let start = project.clip_starts().nth(index).unwrap_or(0.0);
+            let start = starts[index];
             let source = clip.source_start + (t - start).max(0.0) * clip.effective_speed();
-            let end = (start + clip.duration()).min(b);
+            let mut end = (start + clip.duration()).min(b);
+            // A clip that paints over this one mid-way ends the piece there.
+            let mut probe = t;
+            while let Some(edge) = next_edge(probe) {
+                if edge >= end - 1e-9 { break; }
+                if project.clip_at(edge + 0.001).map(|(i, _)| i) != Some(index) { end = edge; break; }
+                probe = edge;
+            }
             let mut piece = clip.clone();
             piece.source_start = source.max(clip.source_start);
             piece.source_end = (clip.source_start + (end - start) * clip.effective_speed()).min(clip.source_end);
@@ -190,12 +216,19 @@ pub fn assemble(project: &Project, ranges: &[(f64, f64, String)]) -> (Vec<Clip>,
             piece.fade_out = 0.0;
             piece.timeline_color = None;
             if piece.source_end - piece.source_start > 0.04 {
+                let from = t.max(start);
+                match segs.last_mut() {
+                    Some(seg) if open && (seg.b - from).abs() < 1e-6 => seg.b = end,
+                    _ => segs.push(Seg { a: from, b: end, at, label: label.clone() }),
+                }
+                open = true;
                 at += piece.duration();
                 clips.push(piece);
+            } else {
+                open = false;
             }
             t = end;
         }
-        segs.push(Seg { a, b, at: seg_start, label: label.clone() });
     }
     (clips, segs)
 }
@@ -869,7 +902,8 @@ pub fn execute(step: &Step, run: &mut Run, playhead: f64, tools: &mut dyn Tools)
             if clips.is_empty() { return Err("the cut came out empty: the chosen ranges are outside the video".into()); }
             run.draft.clips = clips;
             run.draft.lyrics = remap_lines(&before.lyrics, &segs);
-            let n = segs.len();
+            // A take split by a gap is still one take.
+            let n = ranges.iter().filter(|r| segs.iter().any(|s| s.a >= r.0.max(0.0) - 1e-6 && s.b <= r.1 + 1e-6)).count();
             run.segments = segs;
             Ok(format!("built a {} cut from {n} takes, opening with the quote", tc(run.draft.video_duration())))
         }
@@ -961,7 +995,9 @@ pub fn execute(step: &Step, run: &mut Run, playhead: f64, tools: &mut dyn Tools)
             Ok(format!("cut {}–{} ({:.1} s) and closed the gap; captions after it move up", tc(a), tc(b), b - a))
         }
         Step::Filler => {
-            let fillers: Vec<(f64, f64)> = run.draft.lyrics.iter().filter(|l| { let w = words(&l.text); !w.is_empty() && w.iter().all(|x| FILLER.contains(&x.as_str())) }).map(|l| (l.start, l.end)).collect();
+            let mut fillers: Vec<(f64, f64)> = run.draft.lyrics.iter().filter(|l| { let w = words(&l.text); !w.is_empty() && w.iter().all(|x| FILLER.contains(&x.as_str())) }).map(|l| (l.start, l.end)).collect();
+            // Captions can be stored out of time order (rows, manual edits).
+            fillers.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1)));
             if fillers.is_empty() { return Ok("no filler-only captions found. Generate captions in Word mode first for finer cleanup".into()); }
             let end = run.draft.video_duration();
             let mut keep = Vec::new();
@@ -970,6 +1006,7 @@ pub fn execute(step: &Step, run: &mut Run, playhead: f64, tools: &mut dyn Tools)
             if end > t { keep.push((t, end, "keep".into())); }
             let before = run.draft.clone();
             let (clips, segs) = assemble(&before, &keep);
+            if clips.is_empty() { return Err("removing the filler would leave no video, so nothing was changed".into()); }
             run.draft.clips = clips;
             run.draft.lyrics = remap_lines(&before.lyrics, &segs);
             Ok(format!("removed {} filler moments", fillers.len()))
@@ -1212,6 +1249,71 @@ mod tests {
         let line = execute(&Step::MusicLyrics, &mut run, 0.0, &mut Fake).unwrap();
         assert!(line.contains("2 timed lyric lines"), "{line}");
         assert_eq!(run.draft.lyrics.len(), 2);
+    }
+
+    fn placed(seconds: f64, at: f64, track: u32, uid: u64) -> Clip {
+        Clip { timeline_start: Some(at), track, uid, ..clip(seconds) }
+    }
+
+    #[test]
+    fn assemble_keeps_captions_in_sync_across_gaps_and_overlaps() {
+        // A kept range crossing a 3 s gap: captions after it move up with the picture.
+        let mut p = Project::default();
+        p.clips = vec![placed(2.0, 0.0, 0, 1), placed(2.0, 5.0, 0, 2)];
+        let (clips, segs) = assemble(&p, &[(0.0, 7.0, "take".into())]);
+        assert_eq!(clips.len(), 2);
+        assert_eq!(segs.len(), 2);
+        assert!((segs[1].a - 5.0).abs() < 1e-9 && (segs[1].at - 2.0).abs() < 1e-9);
+        let moved = remap_lines(&[line(5.5, 6.5, "after the gap")], &segs);
+        assert_eq!(moved.len(), 1);
+        assert!((moved[0].start - 2.5).abs() < 1e-9 && (moved[0].end - 3.5).abs() < 1e-9);
+        assert_eq!(map_time(&segs, 6.0).map(|t| (t * 1e6).round() / 1e6), Some(3.0));
+        assert_eq!(map_time(&segs, 3.0), None);
+
+        // A higher-priority clip starting mid-way through another takes over there.
+        let mut p = Project::default();
+        p.clips = vec![placed(4.0, 0.0, 1, 1), Clip { path: "b.mp4".into(), ..placed(1.0, 1.0, 0, 2) }];
+        let (clips, segs) = assemble(&p, &[(0.0, 4.0, "take".into())]);
+        let pieces: Vec<(&str, f64, f64)> = clips.iter()
+            .map(|c| (c.path.to_str().unwrap(), c.source_start, c.source_end)).collect();
+        assert_eq!(pieces.len(), 3, "{pieces:?}");
+        assert_eq!(pieces[0].0, "a.mp4");
+        assert_eq!(pieces[1].0, "b.mp4");
+        assert_eq!(pieces[2].0, "a.mp4");
+        assert!((pieces[0].2 - 1.0).abs() < 1e-9 && (pieces[2].1 - 2.0).abs() < 1e-9);
+        assert_eq!(segs.len(), 1, "a seamless stretch stays one segment");
+        let total: f64 = clips.iter().map(Clip::duration).sum();
+        assert!((total - 4.0).abs() < 1e-9);
+
+        // A plain sequential timeline is unchanged: one segment per range.
+        let mut p = Project::default();
+        p.clips = vec![clip(3.0), clip(3.0)];
+        let (clips, segs) = assemble(&p, &[(0.5, 5.0, "take".into())]);
+        assert_eq!(clips.len(), 2);
+        assert_eq!(segs.len(), 1);
+        assert!((segs[0].a - 0.5).abs() < 1e-9 && (segs[0].b - 5.0).abs() < 1e-9 && segs[0].at == 0.0);
+    }
+
+    #[test]
+    fn filler_removal_sorts_fillers_and_never_empties_the_draft() {
+        let mut p = Project::default();
+        p.clips = vec![clip(10.0)];
+        // Stored out of time order.
+        p.lyrics = vec![line(3.0, 3.5, "um"), line(5.0, 6.0, "keep this line"), line(1.0, 1.5, "uh")];
+        let mut run = Run::new(&p, 0.0);
+        execute(&Step::Filler, &mut run, 0.0, &mut Fake).unwrap();
+        assert!((run.draft.video_duration() - 9.0).abs() < 1e-6, "{}", run.draft.video_duration());
+        let kept = run.draft.lyrics.iter().find(|l| l.text == "keep this line").unwrap();
+        assert!((kept.start - 4.0).abs() < 1e-6);
+
+        // Filler covering the whole video: refuse instead of wiping clips and lyrics.
+        let mut p = Project::default();
+        p.clips = vec![clip(10.0)];
+        p.lyrics = vec![line(0.0, 10.0, "um uh")];
+        let mut run = Run::new(&p, 0.0);
+        assert!(execute(&Step::Filler, &mut run, 0.0, &mut Fake).is_err());
+        assert_eq!(run.draft.clips.len(), 1);
+        assert_eq!(run.draft.lyrics.len(), 1);
     }
 
     #[test]

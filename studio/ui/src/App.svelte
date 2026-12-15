@@ -26,6 +26,7 @@ import Welcome from './lib/Welcome.svelte';
   import { thumbUrl, popOutCeline, emitAll, listenAll, onDropFiles, importSrt, exportSrt, importPaths, openAutosave, recentProjects, autosaves as listAutosaves, ago, type RecentProject, type Draft } from './lib/api';
   let splash = $state(false);
   let welcome = $state(false);
+  let terms = $state<string | null>(null);
   // Dark cover until preferences say whether the startup animation plays, so no interface shows early.
   let booting = $state(true);
   // Title bar colour: light (default) stands out from the dark panels; dark is the old look.
@@ -47,6 +48,7 @@ import Welcome from './lib/Welcome.svelte';
   import ContextMenu, { type MenuItem } from './lib/ContextMenu.svelte';
   import Preferences from './lib/Preferences.svelte';
   import UpdateNotice from './lib/UpdateNotice.svelte';
+  import TermsDialog from './lib/TermsDialog.svelte';
   import CrashDialog from './lib/CrashDialog.svelte';
   import type { Release } from './lib/api';
   import ShortcutHelp from './lib/ShortcutHelp.svelte';
@@ -57,6 +59,9 @@ import Welcome from './lib/Welcome.svelte';
   import { parseTimecode, timecode } from './lib/time';
   import type { Point } from './lib/captionPose';
   import type { CelineReviewTarget, CelineSpotlight } from './lib/api';
+  import { acceptsUpdate } from './lib/sessionGuard';
+  import { overlayOwnsKeys } from './lib/shortcutScope';
+  import { createDisposer } from './lib/disposer';
 
   let current = $state<Update | null>(null);
   const project = $derived<ProjectView | null>(current?.project ?? null);
@@ -374,16 +379,25 @@ import Welcome from './lib/Welcome.svelte';
     await play();
   }
   async function writeLyrics(lines: { start: number; end: number; text: string }[]) {
+    const session = current?.session_id;
     await stop();
-    current = await setLyrics(lines);
+    const next = await setLyrics(lines);
+    if (!acceptsUpdate(session, current, next)) return;
+    current = next;
     selected = null;
     refresh++;
-    say(`Added ${lines.length} lyric line${lines.length === 1 ? '' : 's'}. Undo brings the old ones back.`);
+    // Count what was saved: lines that don't fit inside the video are left out.
+    const added = next.project.lyrics.length;
+    const left = lines.length - added;
+    say(`Added ${added} lyric line${added === 1 ? '' : 's'}.${left > 0 ? ` ${left} didn't fit inside the video.` : ''} Undo brings the old ones back.`);
   }
 
   async function applyTranscript(id: number) {
+    const session = current?.session_id;
     await stop();
-    current = await applyLyricsDraft(id);
+    const next = await applyLyricsDraft(id);
+    if (!acceptsUpdate(session, current, next)) return;
+    current = next;
     selected = null;
     refresh++;
   }
@@ -506,10 +520,17 @@ import Welcome from './lib/Welcome.svelte';
   let focusView = $state(false);
   async function job(label: string, work: () => Promise<Update>, done: (u: Update) => string) {
     if (busy || !current) return;
+    // A slow job answers for the project it started on; another project
+    // opened meanwhile is never replaced by it.
+    const session = current.session_id;
     if (playing) await stop();
     busy = label; say(`${label}…`);
-    try { const u = await work(); current = u; refresh++; say(done(u)); }
-    catch (error) { say(String(error)); }
+    try {
+      const u = await work();
+      if (!acceptsUpdate(session, current, u)) return;
+      current = u; refresh++; say(done(u));
+    }
+    catch (error) { if (current?.session_id === session) say(String(error)); }
     finally { busy = ''; }
   }
   const beatTrack = $derived(selected?.kind === 'audio' ? selected.index : undefined);
@@ -709,10 +730,11 @@ import Welcome from './lib/Welcome.svelte';
 
   async function addMedia(audioOnly = false) {
     if (!current) await fresh();
+    const session = current?.session_id;
     if (playing || backendStart || backendRun !== null) await stop();
     try {
       const result = await importMedia(playhead, audioOnly);
-      if (!result) return;
+      if (!result || !acceptsUpdate(session, current, result.update)) return;
       current = result.update;
       if (result.errors.length) say(`Couldn't add ${result.errors.join('; ')}`);
       else say(`Added ${result.added} file${result.added === 1 ? '' : 's'}`);
@@ -722,10 +744,11 @@ import Welcome from './lib/Welcome.svelte';
   }
 
   async function addSong() {
+    const session = current?.session_id;
     await stop();
     try {
       const next = await importSong();
-      if (!next) return;
+      if (!next || !acceptsUpdate(session, current, next)) return;
       current = next;
       selected = null;
       playhead = Math.min(playhead, next.project.full_duration);
@@ -733,9 +756,11 @@ import Welcome from './lib/Welcome.svelte';
   }
 
   async function addPaths(paths: string[], at = playhead) {
+    const session = current?.session_id;
     await stop();
     try {
       const result = await importPaths(paths, at);
+      if (!acceptsUpdate(session, current, result.update)) return;
       current = result.update;
       if (result.errors.length) say(`Couldn't add ${result.errors.join('; ')}`);
       else say(`Added ${result.added} clip${result.added === 1 ? '' : 's'} to the timeline`);
@@ -747,7 +772,12 @@ import Welcome from './lib/Welcome.svelte';
   async function srt(out: boolean) {
     try {
       if (out) { const path = await exportSrt(); if (path) say(`Saved lyrics to ${path}`); }
-      else { await stop(); const next = await importSrt(); if (next) { current = next; selected = null; refresh++; say('Lyrics imported. Undo brings the old ones back.'); } }
+      else {
+        const session = current?.session_id;
+        await stop();
+        const next = await importSrt();
+        if (next && acceptsUpdate(session, current, next)) { current = next; selected = null; refresh++; say('Lyrics imported. Undo brings the old ones back.'); }
+      }
     } catch (error) {
       say(String(error));
     }
@@ -876,7 +906,7 @@ import Welcome from './lib/Welcome.svelte';
   }
 
   function key(event: KeyboardEvent) {
-    if (trackSettings || projectDialog || videoChoice || (event.target instanceof Element && event.target.closest('.pages .options'))) return;
+    if (overlayOwnsKeys({ menu: ctx, dialogs: [trackSettings, projectDialog, videoChoice] }) || (event.target instanceof Element && event.target.closest('.pages .options'))) return;
     const tag = (event.target as HTMLElement).tagName;
     if ((event.target as HTMLElement).isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || searching) return;
     if (shortcutHelp) {
@@ -963,20 +993,28 @@ import Welcome from './lib/Welcome.svelte';
     onreviewtarget: jumpToReview,
   }));
 
-  onMount(async () => {
-    listenAll('celine-hello', () => {
+  // Registered synchronously so unmounting removes every listener, even one
+  // that finishes registering afterwards.
+  onMount(() => {
+    const listeners = createDisposer();
+    listeners.add(listenAll('celine-hello', () => {
       if (prefs) void emitAll('studio-preferences', prefs);
-    });
-    onDropFiles((paths) => {
+    }));
+    listeners.add(onDropFiles((paths) => {
       const projects = paths.filter((p) => /\.(json|lyricsproj)$/i.test(p));
       if (videoChoice || projectDialog) return;
       if (projects.length) open(projects[0]);
       else if (paths.every(p => /\.(mp4|mov|mkv|avi|webm)$/i.test(p))) void openVideos(paths);
       else addPaths(paths);
-    });
-    onFrame((e) => { if (backendRun !== null && e.run_id === backendRun && !e.error) playhead = e.at; });
-    onStopped(backendStopped);
-    onNotice(say);
+    }));
+    listeners.add(onFrame((e) => { if (backendRun !== null && e.run_id === backendRun && !e.error) playhead = e.at; }));
+    listeners.add(onStopped(backendStopped));
+    listeners.add(onNotice(say));
+    void startup();
+    return listeners.dispose;
+  });
+
+  async function startup() {
     try {
       const [saved, opened] = await Promise.allSettled([preferences(), startupProject()]);
       if (saved.status === 'fulfilled') {
@@ -985,15 +1023,17 @@ import Welcome from './lib/Welcome.svelte';
         splash = saved.value.prefs.startup_orb && !saved.value.prefs.reduce_motion;
       } else { splash = true; say(String(saved.reason)); }
       booting = false;
+      try { if (inTauri) { const status = await invoke<{ text: string; accepted: boolean }>('terms_status'); if (!status.accepted) terms = status.text; } } catch { /* the check is best effort; the next launch asks again */ }
       if (!splash) welcome = true;
       if (opened.status === 'fulfilled') {
         if (opened.value) setOpenedProject(opened.value);
       } else say(String(opened.reason));
     } catch (error) {
       booting = false;
+      try { if (inTauri) { const status = await invoke<{ text: string; accepted: boolean }>('terms_status'); if (!status.accepted) terms = status.text; } } catch { /* the check is best effort; the next launch asks again */ }
       say(String(error));
     }
-  });
+  }
 
   async function showControl(target: CelineSpotlight) {
     if (target.page) pick(target.page);
@@ -1196,7 +1236,8 @@ import Welcome from './lib/Welcome.svelte';
     { name: focusView ? 'Leave focus viewer' : 'Focus viewer', detail: 'Give the viewer the whole window', keys: 'Alt+P', run: toggleFocusViewer },
     { name: previewFull ? 'Exit fullscreen viewer' : 'Fullscreen viewer', detail: 'Show just the preview and transport', run: () => fullscreen(true) },
     { name: 'Fullscreen', detail: 'Toggle fullscreen', keys: 'F11', run: fullscreen },
-    { name: 'Céline', detail: 'Ask the editing assistant', run: () => (openSide('celine')) },
+    // Popped out: bring that window forward rather than docking a second Céline.
+    { name: 'Céline', detail: 'Ask the editing assistant', run: () => (celineOut ? showSide('celine') : openSide('celine')) },
     ...pages.filter((name) => name !== page).map((name) => ({ name: `${name} page`, detail: 'Switch page', run: () => pick(name) })),
   ]);
 
@@ -1209,6 +1250,7 @@ import Welcome from './lib/Welcome.svelte';
 {#if booting}<div class="boot-cover" aria-hidden="true"></div>{/if}
 {#if splash}<Startup ondone={() => { splash = false; welcome = true; }} />{/if}
 {#if welcome}<Welcome ondone={() => (welcome = false)} />{/if}
+{#if terms !== null}<TermsDialog text={terms} onaccept={() => (terms = null)} />{/if}
 <div class="app" class:focus={focusView || previewFull} class:previewFull>
   <header class="top glass" class:light={topbar === 'light'} data-tauri-drag-region>
     <FileMenu bind:this={fileMenu} onvideo={() => openVideos()} canSave={!!project} hasReport={!!legacyReport} onsrt={srt} onnew={fresh} onopen={() => open()} onopenpath={(p) => open(p)}
@@ -1258,8 +1300,11 @@ import Welcome from './lib/Welcome.svelte';
     </section>
     {/if}
     {:else if pane === 'Lyrics' && project}
+    <!-- Search, matches, corrections, tap-along and a Whisper draft belong to one project. -->
+    {#key current?.session_id}
     <Lyrics bind:this={lyricsPanel} {project} bind:playhead={() => playhead, seekTo} bind:selected bind:chosenLines bind:anchor={lyricAnchor} onedit={change} onaudition={audition}
       onprefs={() => (prefsOpen = true)} onapply={applyTranscript} onwrite={writeLyrics} />
+    {/key}
     {:else if pane === 'Look' && project}
     <Look {frame} onframe={changeFrame} bind:this={lookPanel} {project} {selected} {playhead} onedit={change} onselect={(item) => (selected = item)} onimport={() => addMedia()}
       {gameplayMask} ongameplay={analyzeGameplay} oncancelgameplay={stopGameplay} />

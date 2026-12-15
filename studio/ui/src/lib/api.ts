@@ -875,7 +875,7 @@ export async function popOutCeline(onclosed: () => void): Promise<boolean> {
   if (!inTauri) return false;
   const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
   const existing = await WebviewWindow.getByLabel('celine');
-  if (existing) { await existing.setFocus(); return true; }
+  if (existing) { void existing.once('tauri://destroyed', onclosed); await existing.setFocus(); return true; }
   const w = new WebviewWindow('celine', { url: 'index.html?celine', title: 'Céline', width: 420, height: 760, minWidth: 340, minHeight: 480,
     decorations: false, shadow: true, transparent: true, theme: 'dark' });
   void w.once('tauri://destroyed', onclosed);

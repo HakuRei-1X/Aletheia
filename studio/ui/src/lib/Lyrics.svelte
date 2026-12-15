@@ -1,5 +1,6 @@
 <script lang="ts">
   import { pickLine } from './lyricSelection';
+  import { spreadLines } from './lyricSpread';
   // The Lyrics page: the lines with their timings, and the online checker.
   // On open it guesses the song, searches, picks the likeliest match and
   // lines it up with the transcript, so usually the user only reviews.
@@ -44,41 +45,11 @@
 
   function spreadEvenly() {
     tapping = false;
-    const n = writtenLines.length;
-    const end = project.duration;
-    const shortest = 0.05;
-    if (!n) return;
-    if (end < n * shortest) { message = `The clip is too short for ${n} lines.`; return; }
-    // From the playhead, unless the lines can't fit after it.
-    let from = playhead < end - 1 ? playhead : 0;
-    if (end - from < n * shortest) from = 0;
-    const step = (end - from) / n;
-    // Prefer 0.2 s between starts, but never more than an even share.
-    const gap = Math.min(0.2, step);
-    const beats = project.beats.filter((beat) => beat >= from && beat <= end).sort((a, b) => a - b);
-    // The beat nearest `even` among those inside lo..hi, by binary search.
-    const snap = (even: number, lo: number, hi: number) => {
-      const target = Math.min(hi, Math.max(lo, even));
-      let a = 0, b = beats.length;
-      while (a < b) { const m = (a + b) >> 1; if (beats[m] < target) a = m + 1; else b = m; }
-      const after = a < beats.length && beats[a] <= hi ? beats[a] : null;
-      const before = a > 0 && beats[a - 1] >= lo ? beats[a - 1] : null;
-      if (after === null) return before;
-      if (before === null) return after;
-      return Math.abs(after - even) < Math.abs(before - even) ? after : before;
-    };
-    // Snap to beats, but leave room for every line still to come.
-    const starts: number[] = [];
-    for (let i = 0; i < n; i++) {
-      const even = from + i * step;
-      const lo = i === 0 ? from : starts[i - 1] + gap;
-      const hi = end - (n - i) * gap;
-      starts.push(i === 0 ? from : snap(even, lo, hi) ?? Math.min(hi, Math.max(lo, even)));
-    }
-    timed = writtenLines.map((text, i) => {
-      const next = i + 1 < n ? starts[i + 1] : end;
-      return { text, start: starts[i], end: Math.min(end, Math.max(next, starts[i] + shortest)) };
-    });
+    if (!writtenLines.length) return;
+    // Everything stays inside the clip (see lyricSpread.ts).
+    const spread = spreadLines(writtenLines, playhead, project.duration, project.beats);
+    if (typeof spread === 'string') { message = spread; return; }
+    timed = spread;
   }
 
   async function applyWritten() {
@@ -203,11 +174,14 @@
     }
   }
 
+  let checkSeq = 0;
   async function check() {
     if (!match) return;
+    const mine = ++checkSeq;
     busy = 'Lining the words up with your transcript…';
     try {
       const result = await lyricCheck(match);
+      if (mine !== checkSeq) return;
       ratio = result.check.match_ratio;
       corrections = result.check.corrections.map((c) => ({ ...c, on: true }));
       if (ratio < 0.4) {
@@ -215,15 +189,17 @@
         corrections.forEach((c) => (c.on = false));
       } else if (!corrections.length) message = 'Your lyrics already match the published words.';
       else message = null;
+    } catch (failure) {
+      if (mine === checkSeq) message = String(failure);
     } finally {
-      busy = null;
+      if (mine === checkSeq) busy = null;
     }
   }
 
   async function apply() {
     if (!picked.length || locked) return;
     const entries = picked;
-    await onedit({ op: 'texts', changes: entries.map((c) => [c.index, c.after]), expected: entries.map((c) => [c.index, c.before]) });
+    if (!await onedit({ op: 'texts', changes: entries.map((c) => [c.index, c.after]), expected: entries.map((c) => [c.index, c.before]) })) return;
     corrections = [];
     message = null;
   }

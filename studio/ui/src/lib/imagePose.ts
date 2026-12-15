@@ -25,3 +25,42 @@ export function imageAlpha(place: ImagePlace, start: number, end: number, at: nu
   const edge = fade > 0 ? Math.max(0, Math.min(1, (at - start) / fade, (end - at) / fade)) : 1;
   return imagePose(place, at - start).opacity * edge;
 }
+
+type Placed = { id?: { kind: string; index: number } | null; place?: ImagePlace | null; start: number; end: number };
+
+/** The images that take drags at `at`, bottom to top (later ones are drawn
+ *  on top). Only layers you can see take drags, so an invisible layer on top
+ *  never steals one meant for the picture below; the layer chosen on the
+ *  timeline stays draggable even while hidden. */
+export function draggableImages<T extends Placed>(images: T[], at: number, selected: { kind: string; index: number } | null, showImages = true) {
+  if (!showImages) return [];
+  return images.filter((image): image is T & { id: { kind: string; index: number }; place: ImagePlace } =>
+    !!image.id && !!image.place && image.start <= at && at < image.end
+    && (imageAlpha(image.place, image.start, image.end, at) > 0.02
+      || (selected?.kind === 'image' && selected.index === image.id.index)));
+}
+
+/** The size factor for a corner drag of (px, py) screen pixels. The size
+ *  follows the pointer along the centre-to-corner line, turned with the
+ *  image, so dragging outward always grows it at any rotation. `base` is the
+ *  width in % of a `width` px frame, `aspect` is height / width. The limits
+ *  match the engine: scale 0.05–20, width 1–100 %. */
+export function cornerScale(px: number, py: number, base: number, width: number, aspect: number, rotation: number) {
+  const turn = rotation * Math.PI / 180;
+  const hw = base * width / 200, hh = hw * aspect;
+  const vx = hw * Math.cos(turn) - hh * Math.sin(turn), vy = hw * Math.sin(turn) + hh * Math.cos(turn);
+  const along = (px * vx + py * vy) / Math.max(16, vx * vx + vy * vy);
+  return Math.min(20, 100 / Math.max(0.01, base), Math.max(0.05, 1 / Math.max(0.01, base), 1 + along));
+}
+
+/** A drag that ends where it began (a snap back to centre) places nothing,
+ *  so no floating copy is held for it. */
+export function changesPlacement(dx: number, dy: number, scale: number) {
+  return Math.abs(dx) >= 0.001 || Math.abs(dy) >= 0.001 || Math.abs(scale - 1) >= 0.0001;
+}
+
+/** The held copy after an edit settles: only the gesture that made it lets it
+ *  go, so a late answer never clears a newer drag. */
+export function settleHeld<T extends { seq: number }>(held: T | null, settled: number): T | null {
+  return held?.seq === settled ? null : held;
+}

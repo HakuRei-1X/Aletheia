@@ -1,3 +1,5 @@
+!include "${__FILEDIR__}\nsis\theme.nsh"
+
 !macro NSIS_HOOK_POSTUNINSTALL
   ${If} $UpdateMode <> 1
     ; Downloaded after install, so not in the uninstaller's file list.

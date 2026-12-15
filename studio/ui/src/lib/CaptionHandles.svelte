@@ -14,6 +14,7 @@
   // Kept after the drop until the edited project arrives, so the caption
   // doesn't jump back while the frame re-renders.
   let pending = $state<Drag | null>(null);
+  let pendingSeq = 0;
   $effect(() => { if (pending && pending.project !== project) pending = null; });
   let layer: HTMLDivElement;
   let suppressClickUntil = 0;
@@ -46,7 +47,13 @@
     // The project view can refresh mid-drag; what matters is that the same
     // line is still there.
     const line = project.lyrics.find((l) => l.id?.index === finished.item.index);
-    if (line?.caption?.text === finished.text && !playing) { pending = finished; onmove(finished.item, finished.next); }
+    if (line?.caption?.text === finished.text && !playing) {
+      pending = finished;
+      const mine = ++pendingSeq;
+      onmove(finished.item, finished.next);
+      // If the move fails or changes nothing, the project never changes; don't leave the ghost stuck.
+      setTimeout(() => { if (mine === pendingSeq) pending = null; }, 2500);
+    }
   }
 
   function edit(event: MouseEvent, item: ItemId) {
