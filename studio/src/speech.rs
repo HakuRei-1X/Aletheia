@@ -609,7 +609,8 @@ mod tests {
         assert!(music_input(&project, Some(2)).is_err());
         let mut tracks_only = project.clone();
         tracks_only.song = None;
-        assert!(music_input(&tracks_only, None).is_err());
+        // Without a selection the longest track is used.
+        assert!(music_input(&tracks_only, None).is_ok());
         tracks_only.audio_tracks.truncate(1);
         assert!(music_input(&tracks_only, None).is_ok());
         assert!(Source::Track { index: 2 }.input(&project).is_err());

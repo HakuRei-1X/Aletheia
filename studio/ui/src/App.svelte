@@ -100,6 +100,11 @@ import Welcome from './lib/Welcome.svelte';
   let snap = $state(true);
   let snapBeats = $state(false);
   let playing = $state(false);
+  // Discord shows only a generic activity, never names, paths or media.
+  $effect(() => {
+    const kind = busy.toLowerCase().includes("export") ? "exporting" : side === "celine" ? "celine" : side === "inspector" ? "inspector" : playing ? "playing" : project ? "editing" : "idle";
+    invoke("set_activity", { kind }).catch(() => {});
+  });
   let prefs = $state<Prefs | null>(null);
   let previewMuted = $state(false);
   let previewVolume = $state(0.9);

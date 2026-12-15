@@ -22,6 +22,7 @@ mod view;
 mod whisper_models;
 mod updater;
 mod crash;
+mod discord;
 
 use edit::{update, DragRequest, DragResult, Edit, Session, Update};
 use frames::Frames;
@@ -978,6 +979,7 @@ fn main() {
     let _ = sl_envy_engine::process_job::contain_children();
     tauri::Builder::default()
         .setup(|tauri_app| {
+            discord::start();
             crash::install(tauri_app.handle());
             let handle = tauri_app.handle().clone();
             let frames = Arc::new(Frames::start(handle.clone()));
@@ -1028,7 +1030,7 @@ fn main() {
                 _ => responder.respond(missing()),
             }
         })
-        .invoke_handler(tauri::generate_handler![exact::prepare_exact, exact::discard_exact, exact::exact_source, references::lookup_reference, references::has_web_search, safety_report::report_host, safety_report::send_safety_report, tracks::apply_tracks, preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, cancel_celine, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, pick_videos, import_paths, recent_projects, autosaves, rename_autosave, remove_autosave, open_autosave, ai_settings, set_ai_settings, pick_ai_path, celine::download_celine_model, open_project, startup_project, request_frame, preroll, set_lyrics, whisper_models::download_whisper_model, whisper_models::cancel_whisper_download, updater::check_update, updater::update_settings, updater::set_update_check, updater::later_update, updater::download_update, updater::cancel_update_download, updater::install_update, updater::open_release_page, crash::heartbeat, crash::force_close, crash::record_crash, crash::last_crash, crash::dismiss_crash, crash::crash_shown, crash::test_freeze, celine_glass, drag, edit, copy_clip, inspect, waveform, filmstrip, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted, set_preview_volume])
+        .invoke_handler(tauri::generate_handler![exact::prepare_exact, exact::discard_exact, exact::exact_source, references::lookup_reference, references::has_web_search, safety_report::report_host, safety_report::send_safety_report, tracks::apply_tracks, preferences, set_preferences, restore_preferences, generate_captions, transcribe_lyrics, apply_lyrics_draft, discard_lyrics_draft, cancel_captions, cancel_celine, detect_beats, native_plan, stream_url, import_srt, export_srt, places, add_bookmark, remove_bookmark, choose_medal_folder, list_folder, clip_durations, pick_videos, import_paths, recent_projects, autosaves, rename_autosave, remove_autosave, open_autosave, ai_settings, set_ai_settings, pick_ai_path, celine::download_celine_model, open_project, startup_project, request_frame, preroll, set_lyrics, whisper_models::download_whisper_model, whisper_models::cancel_whisper_download, updater::check_update, updater::update_settings, updater::set_update_check, updater::later_update, updater::download_update, updater::cancel_update_download, updater::install_update, updater::open_release_page, crash::heartbeat, discord::set_activity, crash::force_close, crash::record_crash, crash::last_crash, crash::dismiss_crash, crash::crash_shown, crash::test_freeze, celine_glass, drag, edit, copy_clip, inspect, waveform, filmstrip, celine, preview_draft, keep_draft, new_project, import_media, import_song, lyric_guess, lyric_search, lyric_check, export_queue, export_video, cancel_export, remove_export, retry_export, reveal, look, text_look, pick_text_fill, video_look, motion_look, motion_frame, gameplay::generate_gameplay_mask, gameplay::gameplay_mask_progress, gameplay::cancel_gameplay_mask, save, play, pause, set_preview_muted, set_preview_volume])
         .run(tauri::generate_context!())
         .expect("Aletheia could not start");
 }

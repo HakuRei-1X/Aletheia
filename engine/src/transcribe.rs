@@ -155,7 +155,11 @@ pub fn music_input(project: &Project, selected: Option<usize>) -> Result<AudioSo
         }
         None if project.audio_tracks.len() == 1 => 0,
         None if project.audio_tracks.is_empty() => return Err("Add a main song or audio track first.".into()),
-        None => return Err("Select the music track in Audio, then ask me again.".into()),
+        // Several clips and none selected: use the longest one (the song, not a short effect or voice clip).
+        None => project.audio_tracks.iter().enumerate()
+            .filter_map(|(i, clip)| clip.range(duration).map(|(s, e)| (i, e - s)))
+            .max_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+            .ok_or("None of the audio tracks has a playable range.")?,
     };
     let clip = project.audio_tracks.get(index).ok_or("That audio track is gone.")?;
     let (start, end) = clip.range(duration).ok_or("That track has no playable range.")?;

@@ -425,7 +425,7 @@
     | { kind: 'pan'; grab: number }
     | { kind: 'marquee'; x: number; y: number; lane: Lane; project: ProjectView }
     | { kind: 'fade'; id: ItemId; originX: number; hit: FadeHit; project: ProjectView }
-    | { kind: 'drag'; id: ItemId; handle: Handle; originX: number; moved: boolean; seq: number; project: ProjectView };
+    | { kind: 'drag'; id: ItemId; handle: Handle; originX: number; originY: number; moved: boolean; seq: number; project: ProjectView };
   let gesture: Gesture | null = null;
   let seq = 0;
 
@@ -496,7 +496,7 @@
         hoverTip = '';
         return;
       }
-      gesture = { kind: 'drag', id: found.item.id, handle: found.handle, originX: px, moved: false, seq: 0, project };
+      gesture = { kind: 'drag', id: found.item.id, handle: found.handle, originX: px, originY: py, moved: false, seq: 0, project };
       return;
     }
     if (found) return;
@@ -583,7 +583,10 @@
         onedit({ op: 'fade', item: g.id, incoming: !side, seconds });
       } else fadePreview = null;
     } else if (g?.kind === 'fade') fadePreview = null;
-    if (g?.kind === 'drag' && g.project === project && Math.abs(local(event).px - g.originX) >= 3) {
+    // Dragging a video clip up or down moves it to another video track (higher tracks cover lower ones).
+    const rowStep = lanes[0]?.rowHeight ?? 44;
+    const trackDelta = g?.kind === 'drag' && g.id.kind === 'clip' && g.handle === 'body' ? Math.round((local(event).py - g.originY) / rowStep) : 0;
+    if (g?.kind === 'drag' && g.project === project && (Math.abs(local(event).px - g.originX) >= 3 || trackDelta !== 0)) {
       // The last asynchronous move can arrive after pointerup. Resolve the actual release position.
       try {
         const { start, end, snapped } = await dragResult(g, local(event).px, event.altKey);
@@ -593,7 +596,7 @@
         hold();
         if (g.id.kind === 'lyric' && g.handle === 'body' && chosenSet.has(g.id.index) && chosenLines.length > 1) {
           onedit({ op:'lyrics', action:{ kind:'shift', indices: chosenLines, seconds:start - project.lyrics[g.id.index].start } });
-        } else onedit({ op: 'times', item: g.id, start, end });
+        } else onedit({ op: 'times', item: g.id, start, end, track_delta: trackDelta || undefined });
       } catch { override = null; /* project closed during release */ }
     } else override = null;
   }
