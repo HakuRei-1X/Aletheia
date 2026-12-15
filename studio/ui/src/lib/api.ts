@@ -19,11 +19,11 @@ export interface ImageKey { time: number; x: number; y: number; width: number; r
 /** `opacity` is 0–100 and `fade` the fade in/out length in seconds. */
 export interface ImagePlace { x: number; y: number; width: number; rotation: number; aspect: number | null; path: string; keys: ImageKey[]; opacity?: number; fade?: number }
 export interface ImageItem extends Item { place?: ImagePlace }
-export interface LyricItem extends Item { confidence?: number | null; reviewed?: boolean; look?: number | null; caption?: CaptionLayout }
+export interface LyricItem extends Item { confidence?: number | null; estimated?: boolean | null; reviewed?: boolean; look?: number | null; caption?: CaptionLayout }
 export type LyricAction =
   | { kind: 'add'; at: number }
   | { kind: 'delete' | 'merge' | 'mix_looks'; indices: number[] }
-  | { kind: 'shift'; indices: number[]; seconds: number }
+  | { kind: 'shift'; indices: number[]; seconds: number; row_delta?: number }
   | { kind: 'stretch'; indices: number[]; factor: number }
   | { kind: 'review'; indices: number[]; reviewed: boolean }
   | { kind: 'assign_look'; indices: number[]; look: number | null };
@@ -45,6 +45,7 @@ export type Edit =
   | { op: 'paste'; at: number }
   | { op: 'closegap'; at: number; include_layers: boolean }
   | { op: 'times'; item: ItemId; start: number; end: number; track_delta?: number }
+  | { op: 'moverows'; items: ItemId[]; delta: number }
   | { op: 'split'; at: number; snap_beats: boolean; beat_track?: number }
   | { op: 'delete'; item: ItemId }
   | { op: 'set'; item: ItemId; key: string; value: number | boolean | string }
@@ -532,6 +533,40 @@ const demo = {
         item[change.key] = Number(change.value);
       }
     }
+    if (change.op === 'moverows') {
+      const kind = change.items[0]?.kind;
+      if (!change.delta || (kind !== 'clip' && kind !== 'audio') || !change.items.every((it) => it.kind === kind)) {
+        this.past.pop(); return null;
+      }
+      const list = kind === 'clip' ? p.clips : p.audio.filter((it) => it.id);
+      const hasSong = kind === 'audio' && p.audio.some((it) => !it.id);
+      const minLimit = hasSong ? 1 : 0;
+      const toRow = (it: Item) => kind === 'clip' ? Math.min(7, it.track) : it.track > 0 ? Math.min(7, it.track - 1) : minLimit;
+      const rows = list.map(toRow);
+      const sel = [...new Set(change.items.map((it) => it.index))].filter((i) => i >= 0 && i < list.length);
+      if (!sel.length) { this.past.pop(); return null; }
+      const minR = Math.min(...sel.map((i) => rows[i]));
+      const maxR = Math.max(...sel.map((i) => rows[i]));
+      const clamped = Math.max(Math.min(0, minLimit - minR), Math.min(Math.max(0, 7 - maxR), change.delta));
+      if (!clamped) { this.past.pop(); return null; }
+      const selSet = new Set(sel);
+      const orig = [...rows];
+      const swapped = new Set<number>();
+      for (const i of sel) {
+        const target = orig[i] + clamped;
+        const a = list[i];
+        for (let j = 0; j < list.length; j++) {
+          if (selSet.has(j) || swapped.has(j) || orig[j] !== target) continue;
+          const b = list[j];
+          if (a.start < b.end - 1e-6 && b.start < a.end - 1e-6) {
+            rows[j] = orig[i];
+            swapped.add(j);
+          }
+        }
+      }
+      for (const i of sel) rows[i] = orig[i] + clamped;
+      list.forEach((it, i) => { it.track = kind === 'clip' ? rows[i] : rows[i] + 1; });
+    }
     if (change.op === 'look') this.looks[change.key] = change.value;
     if (change.op === 'lookbatch') for (const { key, value } of change.changes) this.looks[key] = value;
     if (change.op === 'output') {
@@ -690,8 +725,15 @@ export async function pickAiPath(kind: 'folder' | 'model'): Promise<string | nul
 export async function downloadCelineModel(): Promise<AiStatus> { return invoke<AiStatus>('download_celine_model'); }
 export function onCelineDownload(handler: (progress: WhisperDownload) => void) {
   if (!inTauri) return () => {};
-  const stop = listen<WhisperDownload>('celine-download', ({ payload }) => handler(payload));
-  return () => { void stop.then((f) => f()); };
+  let active = true;
+  const stop = listen<WhisperDownload>('celine-download', ({ payload }) => { if (active) handler(payload); });
+  return () => { active = false; void stop.then((f) => f()); };
+}
+export function onCelineStatus(handler: (status: AiStatus) => void) {
+  if (!inTauri) return () => {};
+  let active = true;
+  const stop = listen<AiStatus>('celine-status', ({ payload }) => { if (active) handler(payload); });
+  return () => { active = false; void stop.then((f) => f()); };
 }
 /** Errors Studio marks with this prefix get a "Set up Céline" button. */
 export const SETUP = '[setup] ';
@@ -909,6 +951,8 @@ export interface Prefs {
   word_alignment: boolean;
   autosave_seconds: number;
   hardware_export: boolean;
+  discord_presence: boolean;
+  discord_reset_timer: boolean;
 }
 export interface PrefsView { prefs: Prefs; models: string[]; speech: string | null; downloads?: [string, number][] }
 // ---- Updates: newest GitHub release, verified download, passive install ----
@@ -927,7 +971,7 @@ export function onUpdateProgress(handler: (progress: UpdateProgress) => void) {
   const stop = listen<UpdateProgress>('update-download', ({ payload }) => handler(payload));
   return () => { void stop.then((f) => f()); };
 }
-export interface WhisperDownload { id: string; done: number; total: number; stage: 'download' | 'verify' }
+export interface WhisperDownload { id: string; done: number; total: number; stage: 'download' | 'verify' | 'done' | 'error' | 'cancelled'; error?: string }
 export async function downloadWhisperModel(id: string): Promise<PrefsView> { return invoke('download_whisper_model', { id }); }
 export async function cancelWhisperDownload() { if (inTauri) await invoke('cancel_whisper_download'); }
 export function onWhisperDownload(handler: (progress: WhisperDownload) => void) {
@@ -939,7 +983,7 @@ const defaultPrefs: Prefs = {
   ui_scale: 1, accent: 0, reduce_motion: false, ambient_motion: true, start_page: 1, show_media_pool: true,
   startup_orb: true, lite_preview: false, start_muted: false, video_lane_height: 176, audio_lane_height: 48, seek_step: 0.1,
   whisper_model: '', language: 'auto', caption_mode: 'impact', lead_in: 0.1, word_alignment: true,
-  autosave_seconds: 60, hardware_export: true,
+  autosave_seconds: 60, hardware_export: true, discord_presence: true, discord_reset_timer: false,
 };
 const demoPrefs: PrefsView = { prefs: { ...defaultPrefs }, models: ['Small'], speech: null };
 

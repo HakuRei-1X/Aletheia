@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn android_long_export_matches_reference_budget() {
         let mut p=Project { export_width:2160,export_height:3840,fps:120.0,..Default::default() };
-        p.lyrics.push(crate::model::Lyric { start:0.0,end:120.0,text:"end".into(),color:None,confidence:None, reviewed: false,look:None,look_overrides:Default::default(),keyframes:vec![] });
+        p.lyrics.push(crate::model::Lyric { start:0.0,end:120.0,text:"end".into(),color:None,confidence:None,estimated:None, reviewed: false,look:None,look_overrides:Default::default(),keyframes:vec![],row:None });
         let s=Settings { platform:Platform::Android,..Default::default() };
         s.apply_dimensions(&mut p);
         assert_eq!((p.export_width,p.export_height,p.fps),(1080,1920,60.0));

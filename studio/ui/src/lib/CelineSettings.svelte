@@ -1,7 +1,7 @@
 <script lang="ts">
   // Céline's AI settings, shared with Classic through preferences.json.
   import { onMount } from 'svelte';
-  import { aiSettings, pickAiPath, setAiSettings, type AiPrefs, type AiStatus } from './api';
+  import { aiSettings, emitAll, onCelineStatus, pickAiPath, setAiSettings, type AiPrefs, type AiStatus } from './api';
   import CelineInstall from './CelineInstall.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
@@ -12,12 +12,17 @@
   let saved = $state(false);
   const providers = ['Built-in model', 'My model file (GGUF)', 'AI server (OpenAI-compatible)'];
 
-  onMount(async () => apply(await aiSettings()));
+  onMount(() => {
+    void aiSettings().then(apply).catch(() => {});
+    return onCelineStatus(apply);
+  });
 
   async function save() {
     if (!prefs) return;
     const s = await setAiSettings($state.snapshot(prefs));
-    apply(s); saved = true;
+    apply(s);
+    void emitAll('celine-status', s);
+    saved = true;
     setTimeout(() => (saved = false), 1600);
   }
   async function pick(kind: 'folder' | 'model') {

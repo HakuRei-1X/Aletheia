@@ -61,11 +61,14 @@ impl Selection {
             start,
             end: selected.iter().map(|l| l.end).fold(f64::NEG_INFINITY, f64::max),
             text: selected.iter().map(|l| l.text.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "),
-            confidence: selected.iter().filter_map(|l| l.confidence).min(), reviewed: false,
+            confidence: selected.iter().filter_map(|l| l.confidence).min(),
+            estimated: selected.iter().any(|l| l.estimated == Some(true)).then_some(true),
+            reviewed: false,
             color: lines[first].color.clone(),
             look: lines[first].look,
             look_overrides: lines[first].look_overrides.clone(),
             keyframes,
+            row: None,
         };
         self.delete(lines);
         lines.insert(first, merged);
@@ -128,7 +131,7 @@ impl Selection {
 mod tests {
     use super::*;
     fn cue(t: f64, text: &str) -> Lyric {
-        Lyric {start:t,end:t+0.8,text:text.into(),confidence:None, reviewed: false,color:None,look:None,look_overrides:Default::default(),keyframes:vec![]}
+        Lyric {start:t,end:t+0.8,text:text.into(),confidence:None,estimated:None, reviewed: false,color:None,look:None,look_overrides:Default::default(),keyframes:vec![],row:None}
     }
 
     #[test]

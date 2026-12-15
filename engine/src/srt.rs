@@ -22,7 +22,7 @@ pub fn parse_srt(input: &str) -> Vec<Lyric> {
         let (Some(start),Some(end)) = (parse_timestamp(a),parse_timestamp(b)) else { continue };
         let text = rows.collect::<Vec<_>>().join("\n");
         if end > start && !text.trim().is_empty() {
-            result.push(Lyric { confidence: None, reviewed: false, color: None, start, end, text, look: None, look_overrides: Default::default(), keyframes: Vec::new() });
+            result.push(Lyric { confidence: None, estimated: None, reviewed: false, color: None, start, end, text, look: None, look_overrides: Default::default(), keyframes: Vec::new(), row: None });
         }
     }
     result.sort_by(|a,b|a.start.total_cmp(&b.start));

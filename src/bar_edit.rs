@@ -185,8 +185,8 @@ mod tests {
     fn pointer_drag_changes_range_once_on_release() {
         let ctx=egui::Context::default();
         let mut project=Project::default();
-        project.slows.push(crate::slow::Range {start:1.0,end:4.0,speed:0.5});
-        project.lyrics.push(crate::model::Lyric {start:0.0,end:10.0,text:"end".into(),color:None,confidence:None, reviewed: false,look:None,look_overrides:Default::default(),keyframes:vec![]});
+        project.slows.push(crate::slow::Range {start:1.0,end:4.0,speed:0.5,row:None});
+        project.lyrics.push(crate::model::Lyric {start:0.0,end:10.0,text:"end".into(),color:None,confidence:None, reviewed: false,look:None,look_overrides:Default::default(),keyframes:vec![],row:None});
         let start=egui::pos2(80.0,50.0);
         let end=egui::pos2(120.0,50.0);
         let button=|pos,pressed|egui::Event::PointerButton {pos,pressed,button:egui::PointerButton::Primary,modifiers:Default::default()};

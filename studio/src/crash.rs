@@ -3,11 +3,13 @@
 //! A panic anywhere writes a report to `crashes/` in the app's data folder
 //! and tells the window, which offers Copy error details, Force close and
 //! Keep working. A crash that ends the process is shown on the next launch.
-//! While the window is visible it sends a heartbeat; if none arrives for 20
-//! seconds while it is the active window, or Windows marks it "Not
-//! Responding" for 20 seconds, a native Windows box offers to close
-//! Aletheia, so a frozen window never needs Task Manager. If the window
-//! cannot show the crash dialog, a native box offers the same choices.
+//! While the window is visible it sends a heartbeat; once the first heartbeat
+//! has arrived, if none arrives for 20 seconds while it is the active window,
+//! or Windows marks it "Not Responding" for 20 seconds, or the window never
+//! sends a first heartbeat within 90 seconds of launch, a native Windows box
+//! offers to close Aletheia, so a frozen window never needs Task Manager. If
+//! the window cannot show the crash dialog, a native box offers the same
+//! choices.
 //! Reports stay on this PC; they are only copied when the user asks.
 use serde::Serialize;
 use sl_envy_engine::storage::data_dir;
@@ -46,6 +48,9 @@ unsafe extern "system" {
     fn IsHungAppWindow(window: isize) -> i32;
 }
 const FROZEN_AFTER: u64 = 20;
+/// Longer limit for a window that has never sent a first heartbeat, so a slow
+/// webview startup does not trigger a false "not responding" box.
+const NEVER_STARTED_AFTER: u64 = 90;
 
 fn folder() -> PathBuf { data_dir().join("crashes") }
 fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
@@ -166,31 +171,61 @@ pub fn heartbeat(visible: bool) {
 #[tauri::command]
 pub fn crash_shown() { SHOWN.store(true, Ordering::SeqCst); }
 
-/// True once the window has been frozen for `FROZEN_AFTER` seconds: either
-/// Windows marks it "Not Responding", or it is the active window and its
-/// page has sent no heartbeat (counting from when it became active).
+#[cfg_attr(not(windows), allow(dead_code))]
+struct FreezeState {
+    started_at: u64,
+    first_beat: Option<u64>,
+    hung_since: Option<u64>,
+    active_since: Option<u64>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl FreezeState {
+    fn new(started_at: u64) -> Self {
+        Self { started_at, first_beat: None, hung_since: None, active_since: None }
+    }
+
+    /// True once the window has been frozen for `FROZEN_AFTER` seconds: either
+    /// Windows marks it "Not Responding", or (once the page has sent its first
+    /// heartbeat) it is the active window and has sent no visible heartbeat.
+    /// Before the first heartbeat arrives, a separate longer limit
+    /// (`NEVER_STARTED_AFTER`) catches a webview that never started.
+    fn check(&mut self, t: u64, hung: bool, active: bool, minimised: bool, alive: u64, beat: u64) -> bool {
+        if self.first_beat.is_none() && alive > 0 {
+            self.first_beat = Some(alive);
+        }
+        self.hung_since = if hung { Some(self.hung_since.unwrap_or(t)) } else { None };
+        self.active_since = if active && !minimised { Some(self.active_since.unwrap_or(t)) } else { None };
+
+        let hung_too_long = self.hung_since.is_some_and(|since| t.saturating_sub(since) >= FROZEN_AFTER);
+        let quiet = match self.first_beat {
+            Some(first) => self.active_since.is_some_and(|since| {
+                t.saturating_sub(since.max(beat).max(first)) >= FROZEN_AFTER
+            }),
+            None => t.saturating_sub(self.started_at) >= NEVER_STARTED_AFTER,
+        };
+        hung_too_long || quiet
+    }
+}
+
 #[cfg(windows)]
-fn frozen(hung_since: &mut Option<u64>, active_since: &mut Option<u64>) -> bool {
+fn frozen(state: &mut FreezeState, t: u64) -> bool {
     let window = WINDOW.load(Ordering::SeqCst) as isize;
     if window == 0 { return false; }
-    let t = now();
     let (hung, active, minimised) = unsafe { (IsHungAppWindow(window) != 0, GetForegroundWindow() == window, IsIconic(window) != 0) };
-    *hung_since = if hung { Some(hung_since.unwrap_or(t)) } else { None };
-    *active_since = if active && !minimised { Some(active_since.unwrap_or(t)) } else { None };
-    let quiet = active_since.is_some_and(|since| t.saturating_sub(since.max(BEAT.load(Ordering::SeqCst))) >= FROZEN_AFTER);
-    hung_since.is_some_and(|since| t.saturating_sub(since) >= FROZEN_AFTER) || quiet
+    state.check(t, hung, active, minimised, ALIVE.load(Ordering::SeqCst), BEAT.load(Ordering::SeqCst))
 }
 #[cfg(not(windows))]
-fn frozen(_: &mut Option<u64>, _: &mut Option<u64>) -> bool { false }
+fn frozen(_: &mut FreezeState, _: u64) -> bool { false }
 
 fn watch() {
-    let (mut hung_since, mut active_since) = (None, None);
+    let mut state = FreezeState::new(now());
     // When the current freeze was noticed (the box appeared), if any.
     let mut since: Option<u64> = None;
     loop {
         std::thread::sleep(Duration::from_secs(2));
         let t = now();
-        let detected = frozen(&mut hung_since, &mut active_since);
+        let detected = frozen(&mut state, t);
         match since {
             None if detected => {
                 since = Some(t);
@@ -427,6 +462,59 @@ mod tests {
         let blocked = dir.path().join("blocked");
         std::fs::write(&blocked, "").unwrap();
         assert!(super::write_in(&blocked, "lost").is_err());
+    }
+
+    #[test]
+    fn slow_start_waits_for_first_heartbeat_then_enforces_never_started_limit() {
+        let mut state = super::FreezeState::new(1_000);
+        // Over 20 s without a first heartbeat while active must not false-fire.
+        for t in (1_000..1_000 + super::NEVER_STARTED_AFTER).step_by(2) {
+            assert!(!state.check(t, false, true, false, 0, 0), "false freeze at t={t}");
+        }
+        // Once the first heartbeat arrives after a slow start, the window is healthy.
+        let mut recovered = super::FreezeState::new(1_000);
+        assert!(!recovered.check(1_035, false, true, false, 0, 0));
+        assert!(!recovered.check(1_036, false, true, false, 1_036, 1_036));
+        assert!(!recovered.check(1_055, false, true, false, 1_036, 1_036));
+        assert!(recovered.check(1_056, false, true, false, 1_036, 1_036));
+
+        // If no heartbeat ever arrives, the separate longer limit eventually fires.
+        assert!(state.check(1_000 + super::NEVER_STARTED_AFTER, false, true, false, 0, 0));
+    }
+
+    #[test]
+    fn normal_start_stays_healthy_while_beating_or_inactive() {
+        let mut state = super::FreezeState::new(1_000);
+        // Heartbeat arrives promptly and continues every 2 s while active.
+        for t in (1_002..=1_060).step_by(2) {
+            assert!(!state.check(t, false, true, false, t, t));
+        }
+        // Inactive or minimised windows do not trigger a quiet freeze.
+        assert!(!state.check(1_120, false, false, false, 1_060, 1_060));
+        assert!(!state.check(1_180, false, true, true, 1_060, 1_060));
+        // Returning to foreground gives a full FROZEN_AFTER window before firing.
+        assert!(!state.check(1_200, false, true, false, 1_060, 1_060));
+        assert!(!state.check(1_200 + super::FROZEN_AFTER - 1, false, true, false, 1_060, 1_060));
+    }
+
+    #[test]
+    fn real_freeze_triggers_after_quiet_limit_or_hung_window() {
+        // Quiet freeze: started normally, then heartbeats stop while active.
+        let mut state = super::FreezeState::new(1_000);
+        assert!(!state.check(1_002, false, true, false, 1_002, 1_002));
+        assert!(!state.check(1_010, false, true, false, 1_010, 1_010));
+        assert!(!state.check(1_010 + super::FROZEN_AFTER - 1, false, true, false, 1_010, 1_010));
+        assert!(state.check(1_010 + super::FROZEN_AFTER, false, true, false, 1_010, 1_010));
+        // A new heartbeat clears the freeze.
+        assert!(!state.check(1_040, false, true, false, 1_040, 1_040));
+
+        // OS-reported "Not Responding" still triggers after FROZEN_AFTER even before first beat.
+        let mut hung = super::FreezeState::new(2_000);
+        assert!(!hung.check(2_002, true, false, false, 0, 0));
+        assert!(!hung.check(2_002 + super::FROZEN_AFTER - 1, true, false, false, 0, 0));
+        assert!(hung.check(2_002 + super::FROZEN_AFTER, true, false, false, 0, 0));
+        // Clearing the hung flag recovers.
+        assert!(!hung.check(2_030, false, false, false, 0, 0));
     }
 }
 

@@ -37,6 +37,8 @@ pub struct Prefs {
     pub word_alignment: bool,
     pub autosave_seconds: u64,
     pub hardware_export: bool,
+    pub discord_presence: bool,
+    pub discord_reset_timer: bool,
 }
 
 impl Default for Prefs {
@@ -61,6 +63,8 @@ impl Default for Prefs {
             word_alignment: true,
             autosave_seconds: 60,
             hardware_export: true,
+            discord_presence: true,
+            discord_reset_timer: false,
         }
     }
 }
@@ -218,6 +222,7 @@ pub fn save(changes: Option<PrefChanges>) -> Result<PrefsView, String> {
             return Err(error);
         }
     }
+    crate::discord::apply_prefs(prefs.discord_presence, prefs.discord_reset_timer);
     Ok(view_with(prefs))
 }
 
@@ -625,5 +630,93 @@ mod tests {
         trim_timeline_end(&mut lines, 5.0);
         assert_eq!(lines.len(), 1);
         assert_eq!((lines[0].start, lines[0].end), (1.0, 5.0));
+    }
+
+    #[test]
+    fn discord_preferences_default_serialize_and_restore() {
+        // Legacy preferences.json without Discord keys loads with defaults (presence on, timer reset off).
+        let legacy = loaded_prefs(object(json!({ "ui_scale": 1.0 })), &Map::new());
+        assert!(legacy.discord_presence);
+        assert!(!legacy.discord_reset_timer);
+
+        // Wrong JSON types fall back to defaults without losing other valid fields.
+        let malformed = loaded_prefs(
+            object(json!({ "discord_presence": "yes", "discord_reset_timer": 1, "start_muted": true })),
+            &Map::new(),
+        );
+        assert!(malformed.discord_presence);
+        assert!(!malformed.discord_reset_timer);
+        assert!(malformed.start_muted);
+
+        // Patching updates both keys, serializes them, and Restore defaults resets them.
+        let mut shared = Map::new();
+        let mut studio = Map::new();
+        let updated = apply_changes(
+            &mut shared,
+            &mut studio,
+            Some(object(json!({ "discord_presence": false, "discord_reset_timer": true }))),
+        ).unwrap();
+        assert!(!updated.discord_presence);
+        assert!(updated.discord_reset_timer);
+        assert_eq!(shared["discord_presence"], json!(false));
+        assert_eq!(shared["discord_reset_timer"], json!(true));
+
+        let roundtrip: Prefs = serde_json::from_str(&serde_json::to_string(&updated).unwrap()).unwrap();
+        assert_eq!(roundtrip, updated);
+
+        let restored = apply_changes(&mut shared, &mut studio, None).unwrap();
+        assert!(restored.discord_presence);
+        assert!(!restored.discord_reset_timer);
+    }
+
+    #[test]
+    fn job_cancellation_stops_multi_source_timeline_transcription() {
+        let project: Project = serde_json::from_value(json!({
+            "mix_game_audio": true,
+            "clips": [{
+                "path": "a.mp4", "name": "a.mp4",
+                "source_start": 0.0, "source_end": 12.0,
+                "fps": 30.0, "width": 1920, "height": 1080, "has_audio": true
+            }],
+            "audio_tracks": [
+                { "path": "voice1.wav", "name": "voice1.wav", "start": 1.0, "length": 4.0, "muted": false },
+                { "path": "muted.wav", "name": "muted.wav", "start": 2.0, "length": 4.0, "muted": true },
+                { "path": "voice2.wav", "name": "voice2.wav", "start": 6.0, "length": 4.0, "muted": false }
+            ]
+        }))
+        .unwrap();
+
+        let AudioSource::Timeline(timeline) = Source::Timeline.input(&project).unwrap() else {
+            panic!("expected Timeline source");
+        };
+        let labels: Vec<String> = transcribe::timeline_sources(&timeline)
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(labels, vec!["video audio", "voice1.wav", "voice2.wav"]);
+
+        // Lyrics mode still omits game audio when music tracks exist.
+        let AudioSource::Timeline(lyrics_only) = Source::Timeline.lyrics_input(&project).unwrap() else {
+            panic!("expected Timeline source");
+        };
+        let lyrics_labels: Vec<String> = transcribe::timeline_sources(&lyrics_only)
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(lyrics_labels, vec!["voice1.wav", "voice2.wav"]);
+
+        let job = Job::default();
+        let run = job.begin();
+        let mut seen = 0usize;
+        let result = transcribe::recognize_timeline_with(&timeline, &run.cancel, |_, _| {
+            seen += 1;
+            if seen == 1 {
+                job.cancel();
+            }
+            Ok(Vec::new())
+        });
+        assert_eq!(result.err().as_deref(), Some(CANCELLED));
+        assert_eq!(seen, 1);
+        assert_eq!(run.complete(), Err(CANCELLED.into()));
     }
 }

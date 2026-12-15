@@ -18,10 +18,42 @@ const DOWNLOADS: &[(&str, &str, u64, &str)] = &[
     ("large-v3", "ggml-large-v3-q5_0.bin", 1_081_140_203, "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1"),
 ];
 
-static RUNNING: Mutex<Option<Child>> = Mutex::new(None);
+pub(crate) const ALREADY_RUNNING: &str = "Another model is downloading.";
+pub(crate) const CANCELLED: &str = "Download cancelled.";
+
+enum ActiveDownload {
+    Downloading(Child),
+    Finalizing,
+}
+
+static RUNNING: Mutex<Option<ActiveDownload>> = Mutex::new(None);
+
+struct DownloadGuard;
+impl Drop for DownloadGuard {
+    fn drop(&mut self) {
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ActiveDownload::Downloading(mut child)) = running.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
 
 #[derive(Serialize, Clone)]
-struct Progress { id: String, done: u64, total: u64, stage: &'static str }
+pub(crate) struct Progress {
+    pub id: String,
+    pub done: u64,
+    pub total: u64,
+    pub stage: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl Progress {
+    pub(crate) fn terminal(id: &str, total: u64, stage: &'static str, error: Option<String>) -> Self {
+        Self { id: id.into(), done: if stage == "done" { total } else { 0 }, total, stage, error }
+    }
+}
 
 fn curl() -> PathBuf {
     #[cfg(windows)]
@@ -48,7 +80,13 @@ pub async fn download_whisper_model(app: AppHandle, id: String) -> Result<speech
 
 #[tauri::command]
 pub fn cancel_whisper_download() {
-    if let Some(mut child) = RUNNING.lock().unwrap().take() { let _ = child.kill(); }
+    let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    if matches!(running.as_ref(), Some(ActiveDownload::Downloading(_))) {
+        if let Some(ActiveDownload::Downloading(mut child)) = running.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 fn download(app: &AppHandle, id: &str) -> Result<(), String> {
@@ -59,42 +97,64 @@ fn download(app: &AppHandle, id: &str) -> Result<(), String> {
     fetch(app, "whisper-download", id, &url, &dir.join(file), bytes, expected)
 }
 
+pub(crate) fn replace_file(part: &Path, target: &Path) -> Result<(), String> {
+    if target.exists() {
+        if let Ok(meta) = std::fs::metadata(target) {
+            let mut perms = meta.permissions();
+            if perms.readonly() {
+                perms.set_readonly(false);
+                let _ = std::fs::set_permissions(target, perms);
+            }
+        }
+        std::fs::remove_file(target).map_err(|e| format!("Could not replace the existing model: {e}"))?;
+    }
+    std::fs::rename(part, target).map_err(|e| format!("Could not save the model: {e}"))
+}
+
 /// Downloads `url` to `target` through a `.part` file, reporting progress
 /// as `event`, and keeps it only when its SHA-256 matches. One at a time.
 pub(crate) fn fetch(app: &AppHandle, event: &str, id: &str, url: &str, target: &Path, bytes: u64, expected: &str) -> Result<(), String> {
     if std::fs::metadata(target).is_ok_and(|m| m.len() == bytes) { return Ok(()); }
-    if RUNNING.lock().unwrap().is_some() { return Err("Another model is downloading.".into()); }
+    {
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        if running.is_some() { return Err(ALREADY_RUNNING.into()); }
+        *running = Some(ActiveDownload::Finalizing);
+    }
+    let _guard = DownloadGuard;
     let name = target.file_name().ok_or("Bad download path.")?.to_string_lossy();
     let part = target.with_file_name(format!("{name}.part"));
     let child = background_command(curl())
         .args(["--disable", "--silent", "--show-error", "--fail", "--location", "--proto", "=https", "--retry", "3", "--output"])
         .arg(&part).arg(url).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()
         .map_err(|e| format!("Could not start the download: {e}"))?;
-    *RUNNING.lock().unwrap() = Some(child);
+    *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Some(ActiveDownload::Downloading(child));
     let status = loop {
         let done = std::fs::metadata(&part).map_or(0, |m| m.len());
-        let _ = app.emit(event, Progress { id: id.into(), done, total: bytes, stage: "download" });
-        let mut running = RUNNING.lock().unwrap();
-        let Some(child) = running.as_mut() else { break None };
+        let _ = app.emit(event, Progress { id: id.into(), done, total: bytes, stage: "download", error: None });
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(ActiveDownload::Downloading(child)) = running.as_mut() else { break None };
         match child.try_wait() {
-            Ok(Some(status)) => { running.take(); break Some(status); }
+            Ok(Some(status)) => {
+                *running = Some(ActiveDownload::Finalizing);
+                break Some(status);
+            }
             Ok(None) => {}
-            Err(error) => { running.take(); return Err(error.to_string()); }
+            Err(error) => return Err(error.to_string()),
         }
         drop(running);
         std::thread::sleep(Duration::from_millis(250));
     };
     let Some(_) = status.filter(|status| status.success()) else {
         let _ = std::fs::remove_file(&part);
-        return Err(if status.is_none() { "Download cancelled.".into() } else { "The download failed. Check the internet connection and try again.".into() });
+        return Err(if status.is_none() { CANCELLED.into() } else { "The download failed. Check the internet connection and try again.".into() });
     };
-    let _ = app.emit(event, Progress { id: id.into(), done: bytes, total: bytes, stage: "verify" });
+    let _ = app.emit(event, Progress { id: id.into(), done: bytes, total: bytes, stage: "verify", error: None });
     let actual = sha256(&part);
     if actual.as_deref() != Ok(expected) {
         let _ = std::fs::remove_file(&part);
         return Err("The downloaded model did not match its checksum, so it was removed. Try again.".into());
     }
-    std::fs::rename(&part, target).map_err(|e| format!("Could not save the model: {e}"))
+    replace_file(&part, target)
 }
 
 /// Model ids that can be downloaded and are not installed yet.
@@ -114,5 +174,20 @@ mod tests {
             assert!(file.starts_with("ggml-") && *bytes > 1_000_000 && sha.len() == 64);
         }
         assert_eq!(super::missing(&["Small".into()]).iter().map(|(id, _)| *id).collect::<Vec<_>>(), ["medium", "large-v3-turbo", "large-v3"]);
+    }
+
+    #[test]
+    fn replace_file_overwrites_stale_target() {
+        let dir = std::env::temp_dir().join(format!("aletheia-replace-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("model.gguf");
+        let part = dir.join("model.gguf.part");
+        std::fs::write(&target, b"stale").unwrap();
+        std::fs::write(&part, b"fresh-verified-model").unwrap();
+        super::replace_file(&part, &target).unwrap();
+        assert!(!part.exists());
+        assert_eq!(std::fs::read(&target).unwrap(), b"fresh-verified-model");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

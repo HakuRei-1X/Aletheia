@@ -42,7 +42,8 @@ impl Chunk {
         Lyric {
             start: (start*1000.0).round()/1000.0, end: (end*1000.0).round()/1000.0,
             text: self.text.clone(), confidence: Some(((0.6*mean + 0.4*weakest)*100.0).round_ties_even() as u8),
-            reviewed: false, color: None, look: None, look_overrides: Default::default(), keyframes: Vec::new(),
+            estimated: None,
+            reviewed: false, color: None, look: None, look_overrides: Default::default(), keyframes: Vec::new(), row: None,
         }
     }
 }
@@ -135,10 +136,810 @@ pub fn build_cues(transcript: Transcript, mode: Mode, lead: f64) -> Vec<Lyric> {
     cues
 }
 
+#[derive(Clone)]
 pub enum AudioSource {
     File(PathBuf),
     Timeline(Project),
     Track { clip: AudioTrack, start: f64, end: f64 },
+}
+
+/// One audible source on a timeline, paired with its user-facing label.
+#[derive(Clone)]
+pub struct TimelineSource {
+    pub label: String,
+    pub source: AudioSource,
+}
+
+/// Break a timeline into its individual audible sources: the video's own sound
+/// (when enabled, unmuted, and present), the unmuted main song (if any), and
+/// every unmuted audio clip with a playable range.
+pub fn timeline_sources(project: &Project) -> Vec<TimelineSource> {
+    let mut sources = Vec::new();
+    let duration = project.duration();
+
+    if project.source_audio_enabled()
+        && project
+            .clips
+            .iter()
+            .any(|c| c.has_audio && !c.muted && c.duration() >= 0.01)
+    {
+        let mut video = project.clone();
+        video.song = None;
+        video.song_duration = None;
+        video.audio_tracks.clear();
+        video.mix_game_audio = true;
+        video.lyrics.clear();
+        video.end_at_audio = false;
+        video.ducking.enabled = false;
+        sources.push(TimelineSource {
+            label: "video audio".into(),
+            source: AudioSource::Timeline(video),
+        });
+    }
+
+    if project.music_enabled() {
+        if let Some(path) = &project.song {
+            let end = project.song_duration.unwrap_or(duration).min(duration);
+            if end >= 0.01 {
+                let label = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "main song".into());
+                sources.push(TimelineSource {
+                    label,
+                    source: AudioSource::Track {
+                        clip: AudioTrack {
+                            path: path.clone(),
+                            ..AudioTrack::default()
+                        },
+                        start: 0.0,
+                        end,
+                    },
+                });
+            }
+        }
+
+        for (i, track) in project.audio_tracks.iter().enumerate() {
+            if track.muted {
+                continue;
+            }
+            let Some((start, end)) = track.range(duration) else {
+                continue;
+            };
+            let trimmed = track.name.trim();
+            let label = if !trimmed.is_empty() {
+                trimmed.to_owned()
+            } else {
+                track
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| format!("Audio {}", i + 1))
+            };
+            sources.push(TimelineSource {
+                label,
+                source: AudioSource::Track {
+                    clip: track.clone(),
+                    start,
+                    end,
+                },
+            });
+        }
+    }
+
+    sources
+}
+
+/// Merge cues from multiple timeline sources in time order, removing
+/// overlapping duplicate lines (same normalized text overlapping in time).
+pub fn merge_cues(mut cues: Vec<Lyric>) -> Vec<Lyric> {
+    cues.retain(|c| {
+        c.start.is_finite()
+            && c.end.is_finite()
+            && c.end > c.start
+            && !c.text.trim().is_empty()
+    });
+    cues.sort_by(|a, b| {
+        a.start
+            .total_cmp(&b.start)
+            .then_with(|| a.end.total_cmp(&b.end))
+            .then_with(|| b.confidence.cmp(&a.confidence))
+            .then_with(|| a.text.cmp(&b.text))
+    });
+    let mut out: Vec<Lyric> = Vec::with_capacity(cues.len());
+    let mut norms: Vec<String> = Vec::with_capacity(cues.len());
+    for cue in cues {
+        let norm = {
+            let n = normalize_name(&cue.text);
+            if n.is_empty() {
+                cue.text.trim().to_lowercase()
+            } else {
+                n
+            }
+        };
+        let duplicate = out
+            .iter()
+            .zip(&norms)
+            .rev()
+            .any(|(prev, prev_norm)| prev.end > cue.start + 1e-6 && *prev_norm == norm);
+        if !duplicate {
+            norms.push(norm);
+            out.push(cue);
+        }
+    }
+    out
+}
+
+fn is_cancelled(cancel: &Receiver<()>) -> bool {
+    !matches!(cancel.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty))
+}
+
+/// Transcribe every audible timeline source in turn, checking cancellation
+/// across all sources and merging the resulting cues in time order.
+pub fn recognize_timeline_with<F>(
+    project: &Project,
+    cancel: &Receiver<()>,
+    mut transcribe_one: F,
+) -> Result<Vec<Lyric>, String>
+where
+    F: FnMut(AudioSource, &Receiver<()>) -> Result<Vec<Lyric>, String>,
+{
+    let sources = timeline_sources(project);
+    let mut all = Vec::new();
+    for item in sources {
+        if is_cancelled(cancel) {
+            return Err("Transcription cancelled.".into());
+        }
+        crate::assistant::check_turn()?;
+        let cues = transcribe_one(item.source, cancel)?;
+        all.extend(cues);
+    }
+    if is_cancelled(cancel) {
+        return Err("Transcription cancelled.".into());
+    }
+    crate::assistant::check_turn()?;
+    Ok(merge_cues(all))
+}
+
+/// Which timeline audio item a request resolves to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioTarget {
+    MainSong,
+    Track(usize),
+}
+
+#[derive(Clone, Debug)]
+struct AudioCandidate {
+    target: AudioTarget,
+    row: u32,
+    start: f64,
+    length: f64,
+    muted: bool,
+    display_name: String,
+    search_names: Vec<String>,
+    stems: Vec<String>,
+    order_key: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AudioOrdinal {
+    Index(usize),
+    Zero,
+    Last,
+}
+
+fn normalize_name(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_space = true;
+    for ch in s.to_lowercase().chars() {
+        if ch.is_alphanumeric() {
+            out.push(ch);
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+fn contains_whole_phrase(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut from = 0;
+    while let Some(pos) = haystack[from..].find(needle) {
+        let start = from + pos;
+        let end = start + needle.len();
+        let before_ok = start == 0 || haystack.as_bytes()[start - 1] == b' ';
+        let after_ok = end == haystack.len() || haystack.as_bytes()[end] == b' ';
+        if before_ok && after_ok {
+            return true;
+        }
+        let step = haystack[start..].chars().next().map_or(1, char::len_utf8);
+        from = start + step;
+    }
+    false
+}
+
+fn extract_quoted(request: &str) -> Option<&str> {
+    for (open, close) in [('"', '"'), ('\u{201C}', '\u{201D}')] {
+        if let Some(start) = request.find(open) {
+            let rest = &request[start + open.len_utf8()..];
+            if let Some(end) = rest.find(close) {
+                let inner = rest[..end].trim();
+                if !inner.is_empty() {
+                    return Some(inner);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn push_unique(list: &mut Vec<String>, raw: &str) {
+    let norm = normalize_name(raw);
+    if !norm.is_empty() && !list.contains(&norm) {
+        list.push(norm);
+    }
+}
+
+fn timeline_audio_candidates(project: &Project) -> Vec<AudioCandidate> {
+    let full = project.full_duration();
+    let rows = crate::session::audio_rows(project);
+    let off = u32::from(project.song.is_some());
+    let mut candidates = Vec::new();
+
+    if let Some(path) = &project.song {
+        let end = project.song_duration.unwrap_or(full).min(full);
+        if end >= 0.01 {
+            let file_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Main song".into());
+            let stem = path
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let mut search_names = Vec::new();
+            let mut stems = Vec::new();
+            push_unique(&mut search_names, &file_name);
+            push_unique(&mut search_names, &stem);
+            push_unique(&mut stems, &stem);
+            candidates.push(AudioCandidate {
+                target: AudioTarget::MainSong,
+                row: 0,
+                start: 0.0,
+                length: end,
+                muted: project.mute_audio,
+                display_name: file_name,
+                search_names,
+                stems,
+                order_key: 0,
+            });
+        }
+    }
+
+    for (i, track) in project.audio_tracks.iter().enumerate() {
+        let Some((start, end)) = track.range(full) else {
+            continue;
+        };
+        let file_name = track
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let file_stem = track
+            .path
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let trimmed = track.name.trim();
+        let display_name = if !trimmed.is_empty() {
+            trimmed.to_owned()
+        } else if !file_name.is_empty() {
+            file_name.clone()
+        } else {
+            format!("Audio {}", i + 1)
+        };
+        let name_stem = Path::new(trimmed)
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut search_names = Vec::new();
+        let mut stems = Vec::new();
+        push_unique(&mut search_names, trimmed);
+        push_unique(&mut search_names, &name_stem);
+        push_unique(&mut search_names, &file_name);
+        push_unique(&mut search_names, &file_stem);
+        push_unique(&mut stems, &name_stem);
+        push_unique(&mut stems, &file_stem);
+        candidates.push(AudioCandidate {
+            target: AudioTarget::Track(i),
+            row: rows[i] + off,
+            start,
+            length: end - start,
+            muted: track.muted,
+            display_name,
+            search_names,
+            stems,
+            order_key: i + 1,
+        });
+    }
+
+    candidates.sort_by(|a, b| {
+        a.row
+            .cmp(&b.row)
+            .then_with(|| a.start.total_cmp(&b.start))
+            .then_with(|| a.order_key.cmp(&b.order_key))
+    });
+    candidates
+}
+
+fn parse_ordinal_word(word: &str) -> Option<usize> {
+    match word {
+        "first" => return Some(0),
+        "second" => return Some(1),
+        "third" => return Some(2),
+        "fourth" => return Some(3),
+        "fifth" => return Some(4),
+        "sixth" => return Some(5),
+        "seventh" => return Some(6),
+        "eighth" => return Some(7),
+        "ninth" => return Some(8),
+        "tenth" => return Some(9),
+        _ => {}
+    }
+    for suffix in ["st", "nd", "rd", "th"] {
+        if let Some(digits) = word.strip_suffix(suffix) {
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                return digits.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+            }
+        }
+    }
+    None
+}
+
+fn parse_audio_ordinal(request: &str) -> Option<AudioOrdinal> {
+    let norm = normalize_name(request);
+    let tokens: Vec<&str> = norm.split_whitespace().collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    let video_action = tokens.iter().any(|&w| {
+        matches!(
+            w,
+            "mute"
+                | "unmute"
+                | "speed"
+                | "slower"
+                | "faster"
+                | "fade"
+                | "fades"
+                | "delete"
+                | "remove"
+                | "split"
+                | "trim"
+                | "cut"
+        )
+    });
+    let audio_context = !video_action
+        && tokens.iter().any(|&w| {
+            matches!(
+                w,
+                "transcribe"
+                    | "transcript"
+                    | "lyrics"
+                    | "lyric"
+                    | "whisper"
+                    | "audio"
+                    | "track"
+                    | "song"
+                    | "music"
+                    | "sound"
+                    | "voice"
+                    | "use"
+                    | "pick"
+                    | "choose"
+            )
+        });
+    let is_audio_noun = |w: &str| {
+        matches!(
+            w,
+            "audio" | "track" | "song" | "music" | "sound" | "voice" | "row" | "lane" | "file"
+        ) || (audio_context && matches!(w, "clip" | "one"))
+    };
+    let is_numbered_noun = |w: &str| {
+        matches!(w, "audio" | "track" | "song" | "row" | "lane")
+            || (audio_context && w == "clip")
+    };
+
+    for i in 0..tokens.len() {
+        let word = tokens[i];
+        // Ignore durations like "30 second" / "1 second".
+        if word == "second" && i > 0 && tokens[i - 1].bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let ord = if word == "last" {
+            Some(AudioOrdinal::Last)
+        } else {
+            parse_ordinal_word(word).map(AudioOrdinal::Index)
+        };
+        let Some(ord) = ord else { continue };
+        let next = tokens.get(i + 1).copied();
+        let next2 = tokens.get(i + 2).copied();
+        let followed_by_noun = next.is_some_and(is_audio_noun)
+            || (next.is_some_and(|w| {
+                matches!(w, "background" | "muted" | "unmuted" | "main" | "audio")
+            }) && next2.is_some_and(is_audio_noun));
+        let trailing_the_ordinal =
+            audio_context && i > 0 && tokens[i - 1] == "the" && next.is_none();
+        if followed_by_noun || trailing_the_ordinal {
+            return Some(ord);
+        }
+    }
+
+    for i in 0..tokens.len() {
+        if !is_numbered_noun(tokens[i]) {
+            continue;
+        }
+        let mut j = i + 1;
+        if tokens
+            .get(j)
+            .copied()
+            .is_some_and(|w| matches!(w, "clip" | "track" | "number" | "no" | "num"))
+        {
+            j += 1;
+        }
+        if tokens
+            .get(j)
+            .copied()
+            .is_some_and(|w| matches!(w, "number" | "no" | "num"))
+        {
+            j += 1;
+        }
+        if let Some(num_tok) = tokens.get(j).copied() {
+            if num_tok.bytes().all(|b| b.is_ascii_digit()) {
+                if let Ok(n) = num_tok.parse::<usize>() {
+                    return Some(if n == 0 {
+                        AudioOrdinal::Zero
+                    } else {
+                        AudioOrdinal::Index(n - 1)
+                    });
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn ambiguous_audio_message(matches: &[&AudioCandidate]) -> String {
+    let list = matches
+        .iter()
+        .map(|c| format!("\u{201C}{}\u{201D}", c.display_name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("More than one audio clip matches ({list}). Which one should I use?")
+}
+
+const AUDIO_STOP_WORDS: &[&str] = &[
+    "a", "an", "the", "my", "this", "that", "these", "those",
+    "please", "can", "could", "would", "will", "you", "u", "me", "i",
+    "for", "from", "of", "in", "on", "to", "with", "at", "by", "into",
+    "using", "use", "pick", "choose", "select", "just", "only", "instead",
+    "transcribe", "transcript", "transcription", "whisper", "engine",
+    "lyrics", "lyric", "captions", "caption", "subtitles", "subtitle", "words",
+    "write", "down", "out", "get", "generate", "extract", "pull", "grab",
+    "create", "make", "add", "run", "try", "do", "give", "copy", "find",
+    "audio", "clip", "clips", "track", "tracks", "file", "files",
+    "sound", "recording", "timeline", "it", "one", "celine", "céline",
+];
+
+const AUDIO_ROLE_WORDS: &[&str] = &[
+    "music", "song", "soundtrack", "voice", "vocals", "vocal",
+    "speech", "dialogue", "dialog", "voiceover", "narration", "singing",
+];
+
+const VOICE_NAME_HINTS: &[&str] = &[
+    "voice", "vocal", "speech", "dialog", "dialogue", "narration",
+    "narrator", "voiceover", "mic", "talk", "interview", "commentary",
+];
+
+const MUSIC_NAME_HINTS: &[&str] = &["music", "song", "bgm", "soundtrack", "instrumental"];
+
+fn has_name_hint(candidate: &AudioCandidate, hints: &[&str], word_hints: &[&str]) -> bool {
+    candidate.search_names.iter().any(|name| {
+        hints.iter().any(|h| name.contains(h))
+            || word_hints.iter().any(|w| contains_whole_phrase(name, w))
+    })
+}
+
+/// Pick an audio clip from a natural-language request (ordinal, partial name,
+/// or role such as "the music" / "the song" / "the voice") in timeline visual
+/// order (top row first, then by start time).
+///
+/// - When `selected` is `Some(_)`, keeps that exact selection unchanged.
+/// - Skips muted clips unless explicitly named.
+/// - Returns `Err(...)` asking which one when more than one clip matches.
+/// - Returns `Ok(None)` when the request does not single out a specific clip.
+pub fn pick_audio_target(
+    project: &Project,
+    request: &str,
+    selected: Option<usize>,
+) -> Result<Option<AudioTarget>, String> {
+    if let Some(index) = selected {
+        return Ok(Some(AudioTarget::Track(index)));
+    }
+    let candidates = timeline_audio_candidates(project);
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    let active: Vec<&AudioCandidate> = candidates.iter().filter(|c| !c.muted).collect();
+    let norm = normalize_name(request);
+    let tokens: Vec<&str> = norm.split_whitespace().collect();
+
+    // 1. Ordinals and numbered audio references (skip muted clips).
+    if let Some(ord) = parse_audio_ordinal(request) {
+        if active.is_empty() {
+            return Err("Every audio track is muted or has no playable range.".into());
+        }
+        return match ord {
+            AudioOrdinal::Zero => Err("Audio clip numbers start at 1.".into()),
+            AudioOrdinal::Last => Ok(Some(active.last().unwrap().target)),
+            AudioOrdinal::Index(idx) => match active.get(idx) {
+                Some(entry) => Ok(Some(entry.target)),
+                None => Err(format!(
+                    "Audio {} is out of range (there {} {} unmuted audio {}).",
+                    idx + 1,
+                    if active.len() == 1 { "is" } else { "are" },
+                    active.len(),
+                    if active.len() == 1 { "clip" } else { "clips" }
+                )),
+            },
+        };
+    }
+
+    // 2. Explicit "main song".
+    if contains_whole_phrase(&norm, "main song") {
+        if project.song.is_none() {
+            return Err("There is no main song.".into());
+        }
+        return candidates
+            .iter()
+            .find(|c| c.target == AudioTarget::MainSong)
+            .map(|c| Some(c.target))
+            .ok_or_else(|| "The main song has no playable duration.".into());
+    }
+
+    // 3. Explicit quoted clip name (includes muted clips).
+    if let Some(raw_quote) = extract_quoted(request) {
+        let q = normalize_name(raw_quote);
+        if !q.is_empty() {
+            let matches: Vec<&AudioCandidate> = candidates
+                .iter()
+                .filter(|c| c.search_names.iter().any(|n| n.contains(&q)))
+                .collect();
+            return match matches.as_slice() {
+                [only] => Ok(Some(only.target)),
+                [] => Err(format!("I couldn't find an audio clip matching \u{201C}{raw_quote}\u{201D}.")),
+                many => Err(ambiguous_audio_message(many)),
+            };
+        }
+    }
+
+    // 4. Unquoted partial/full clip name (case-insensitive, includes muted clips).
+    let query_tokens: Vec<&str> = tokens
+        .iter()
+        .copied()
+        .filter(|w| !AUDIO_STOP_WORDS.contains(w))
+        .collect();
+    let only_role_words = !query_tokens.is_empty()
+        && query_tokens.iter().all(|w| AUDIO_ROLE_WORDS.contains(w));
+
+    if !query_tokens.is_empty() && !only_role_words {
+        let query_phrase = query_tokens.join(" ");
+        let mut name_matches: Vec<&AudioCandidate> = candidates
+            .iter()
+            .filter(|c| {
+                c.search_names.iter().any(|n| {
+                    (query_phrase.len() >= 2 && n.contains(&query_phrase))
+                        || query_tokens
+                            .iter()
+                            .all(|tok| tok.len() >= 2 && n.contains(tok))
+                })
+            })
+            .collect();
+        if name_matches.is_empty() {
+            name_matches = candidates
+                .iter()
+                .filter(|c| {
+                    c.stems.iter().any(|stem| {
+                        stem.len() >= 3
+                            && !AUDIO_STOP_WORDS.contains(&stem.as_str())
+                            && !AUDIO_ROLE_WORDS.contains(&stem.as_str())
+                            && contains_whole_phrase(&norm, stem)
+                    })
+                })
+                .collect();
+        }
+        match name_matches.as_slice() {
+            [only] => return Ok(Some(only.target)),
+            [] => {}
+            many => return Err(ambiguous_audio_message(many)),
+        }
+    }
+
+    // 5. Role phrases: "the music" / "the song" / "the voice" (skip muted clips).
+    let under_voice = contains_whole_phrase(&norm, "under dialogue")
+        || contains_whole_phrase(&norm, "under the dialogue")
+        || contains_whole_phrase(&norm, "under voice")
+        || contains_whole_phrase(&norm, "under the voice")
+        || contains_whole_phrase(&norm, "under speech")
+        || contains_whole_phrase(&norm, "under the speech");
+    let wants_voice = !under_voice
+        && tokens.iter().any(|&w| {
+            matches!(
+                w,
+                "voice" | "vocals" | "vocal" | "speech" | "dialogue" | "dialog" | "voiceover" | "narration"
+            )
+        });
+    let wants_music = tokens
+        .iter()
+        .any(|&w| matches!(w, "music" | "song" | "soundtrack"));
+
+    if wants_voice && !wants_music {
+        if active.is_empty() {
+            return Err("Every audio track is muted or has no playable range.".into());
+        }
+        let voice_named: Vec<&AudioCandidate> = active
+            .iter()
+            .copied()
+            .filter(|c| has_name_hint(c, VOICE_NAME_HINTS, &["vo"]))
+            .collect();
+        match voice_named.as_slice() {
+            [only] => return Ok(Some(only.target)),
+            [] => {}
+            many => return Err(ambiguous_audio_message(many)),
+        }
+        if active.len() == 1 {
+            return Ok(Some(active[0].target));
+        }
+        let non_song: Vec<&AudioCandidate> = active
+            .iter()
+            .copied()
+            .filter(|c| c.target != AudioTarget::MainSong)
+            .collect();
+        let mut pool = if non_song.is_empty() { active } else { non_song };
+        if pool.len() == 1 {
+            return Ok(Some(pool[0].target));
+        }
+        pool.sort_by(|a, b| a.length.total_cmp(&b.length));
+        if pool[0].length + 0.5 < pool[1].length {
+            return Ok(Some(pool[0].target));
+        }
+        return Err(ambiguous_audio_message(&pool));
+    }
+
+    if wants_music {
+        if active.is_empty() {
+            return Err("Every audio track is muted or has no playable range.".into());
+        }
+        if let Some(main) = active.iter().find(|c| c.target == AudioTarget::MainSong) {
+            return Ok(Some(main.target));
+        }
+        let music_named: Vec<&AudioCandidate> = active
+            .iter()
+            .copied()
+            .filter(|c| has_name_hint(c, MUSIC_NAME_HINTS, &[]))
+            .collect();
+        match music_named.as_slice() {
+            [only] => return Ok(Some(only.target)),
+            [] => {}
+            many => return Err(ambiguous_audio_message(many)),
+        }
+        if active.len() == 1 {
+            return Ok(Some(active[0].target));
+        }
+        let mut by_len = active;
+        by_len.sort_by(|a, b| b.length.total_cmp(&a.length));
+        if by_len[0].length > by_len[1].length + 0.5 {
+            return Ok(Some(by_len[0].target));
+        }
+        return Err(ambiguous_audio_message(&by_len));
+    }
+
+    Ok(None)
+}
+
+/// True when the request names, numbers, or specifies an audio clip on the project.
+pub fn mentions_audio_clip(project: &Project, request: &str) -> bool {
+    !matches!(pick_audio_target(project, request, None), Ok(None))
+}
+
+/// Build an `AudioSource` for a resolved `AudioTarget`.
+pub fn music_input_for_target(project: &Project, target: AudioTarget) -> Result<AudioSource, String> {
+    let duration = project.full_duration();
+    match target {
+        AudioTarget::MainSong => {
+            let path = project.song.clone().ok_or("There is no main song.")?;
+            let end = project.song_duration.unwrap_or(duration).min(duration);
+            if end < 0.01 {
+                return Err("The main song has no playable duration.".into());
+            }
+            Ok(AudioSource::Track {
+                clip: AudioTrack { path, ..AudioTrack::default() },
+                start: 0.0,
+                end,
+            })
+        }
+        AudioTarget::Track(index) => {
+            let clip = project.audio_tracks.get(index).ok_or("That audio track is gone.")?;
+            let (start, end) = clip.range(duration).ok_or("That track has no playable range.")?;
+            Ok(AudioSource::Track { clip: clip.clone(), start, end })
+        }
+    }
+}
+
+/// Clone `project` so `music_input(&source, None)` (and `Some(index)` for Track)
+/// resolves strictly to `target` with its original timeline span preserved.
+pub fn isolated_audio_project(project: &Project, target: AudioTarget) -> Result<Project, String> {
+    let duration = project.full_duration();
+    let mut source = project.clone();
+    match target {
+        AudioTarget::MainSong => {
+            let path = project.song.clone().ok_or("There is no main song.")?;
+            let end = project.song_duration.unwrap_or(duration).min(duration);
+            if end < 0.01 {
+                return Err("The main song has no playable duration.".into());
+            }
+            source.song = Some(path);
+            source.song_duration = Some(end);
+            source.mute_audio = false;
+            source.audio_tracks.clear();
+        }
+        AudioTarget::Track(index) => {
+            let (start, end) = project
+                .audio_tracks
+                .get(index)
+                .ok_or("That audio track is gone.")?
+                .range(duration)
+                .ok_or("That track has no playable range.")?;
+            source.song = None;
+            source.song_duration = None;
+            for (i, track) in source.audio_tracks.iter_mut().enumerate() {
+                if i == index {
+                    track.muted = false;
+                    track.start = start;
+                    track.length = end - start;
+                } else {
+                    track.muted = true;
+                }
+            }
+        }
+    }
+    Ok(source)
+}
+
+/// Resolve recorded music for a natural-language request. Keeps existing
+/// behaviour unchanged when an audio clip is already selected.
+pub fn music_input_for_request(
+    project: &Project,
+    request: &str,
+    selected: Option<usize>,
+) -> Result<AudioSource, String> {
+    if selected.is_some() {
+        return music_input(project, selected);
+    }
+    match pick_audio_target(project, request, None)? {
+        Some(target) => music_input_for_target(project, target),
+        None => music_input(project, None),
+    }
 }
 
 /// Resolve recorded music consistently for both editors. A selected track
@@ -157,9 +958,10 @@ pub fn music_input(project: &Project, selected: Option<usize>) -> Result<AudioSo
         None if project.audio_tracks.is_empty() => return Err("Add a main song or audio track first.".into()),
         // Several clips and none selected: use the longest one (the song, not a short effect or voice clip).
         None => project.audio_tracks.iter().enumerate()
+            .filter(|(_, clip)| !clip.muted)
             .filter_map(|(i, clip)| clip.range(duration).map(|(s, e)| (i, e - s)))
             .max_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
-            .ok_or("None of the audio tracks has a playable range.")?,
+            .ok_or("Every audio track is muted or has no playable range.")?,
     };
     let clip = project.audio_tracks.get(index).ok_or("That audio track is gone.")?;
     let (start, end) = clip.range(duration).ok_or("That track has no playable range.")?;
@@ -313,7 +1115,17 @@ fn first_signal(wav: &mut (impl Read + Seek)) -> std::io::Result<f64> {
     Ok(f64::INFINITY)
 }
 
-pub fn recognize(mut source: AudioSource, cli: &Path, model: &Path, language: &str, mode: Mode, lead: f64, align: bool,
+pub fn recognize(source: AudioSource, cli: &Path, model: &Path, language: &str, mode: Mode, lead: f64, align: bool,
+             cancel: &Receiver<()>) -> Result<Vec<Lyric>,String> {
+    if let AudioSource::Timeline(project) = source {
+        return recognize_timeline_with(&project, cancel, |part, cancel| {
+            recognize_single(part, cli, model, language, mode, lead, align, cancel)
+        });
+    }
+    recognize_single(source, cli, model, language, mode, lead, align, cancel)
+}
+
+fn recognize_single(mut source: AudioSource, cli: &Path, model: &Path, language: &str, mode: Mode, lead: f64, align: bool,
              cancel: &Receiver<()>) -> Result<Vec<Lyric>,String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let audio = dir.path().join("input.wav");
@@ -566,5 +1378,435 @@ mod timing_tests {
             prepend_opening(&mut cues, extra, Mode::Impact, 0.25, 28.0);
             assert!(cues.is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod audio_pick_tests {
+    use super::*;
+
+    fn track(name: &str, path: &str, start: f64, length: f64) -> AudioTrack {
+        AudioTrack {
+            name: name.into(),
+            path: path.into(),
+            start,
+            length,
+            media_duration: Some(length.max(60.0)),
+            ..AudioTrack::default()
+        }
+    }
+
+    fn multi_track_project() -> Project {
+        Project {
+            audio_tracks: vec![
+                track("circles.mp3", "C:/audio/circles.mp3", 0.0, 120.0),
+                track("bart-crashout.mp3", "C:/audio/bart-crashout.mp3", 5.0, 8.0),
+                track("outro-tag.wav", "C:/audio/outro-tag.wav", 15.0, 4.0),
+            ],
+            ..Project::default()
+        }
+    }
+
+    #[test]
+    fn picks_by_ordinals_and_numbers() {
+        let p = multi_track_project();
+        for ask in [
+            "transcribe the first audio",
+            "transcribe 1st audio",
+            "transcribe audio 1",
+            "use the first track",
+        ] {
+            assert_eq!(pick_audio_target(&p, ask, None).unwrap(), Some(AudioTarget::Track(0)), "{ask}");
+        }
+        for ask in [
+            "transcribe the second audio",
+            "transcribe 2nd audio",
+            "transcribe audio 2",
+            "transcribe audio #2",
+            "transcribe audio clip 2",
+            "use the second one",
+        ] {
+            assert_eq!(pick_audio_target(&p, ask, None).unwrap(), Some(AudioTarget::Track(1)), "{ask}");
+        }
+        for ask in [
+            "transcribe the third audio",
+            "transcribe 3rd track",
+            "transcribe audio 3",
+            "transcribe the last audio",
+        ] {
+            assert_eq!(pick_audio_target(&p, ask, None).unwrap(), Some(AudioTarget::Track(2)), "{ask}");
+        }
+        assert!(pick_audio_target(&p, "transcribe audio 4", None).is_err());
+        assert!(pick_audio_target(&p, "transcribe audio 0", None).is_err());
+        // Duration words must not be confused with ordinals.
+        assert_eq!(pick_audio_target(&p, "make a 30-second vertical promo", None).unwrap(), None);
+        assert_eq!(pick_audio_target(&p, "mute clip 1", None).unwrap(), None);
+    }
+
+    #[test]
+    fn order_matches_timeline_rows_then_start_time() {
+        // Track 0 is dragged to row 1; Track 1 is dragged to row 0 (top row).
+        let mut t0 = track("bottom-song.mp3", "bottom.mp3", 0.0, 40.0);
+        t0.row = Some(1);
+        let mut t1 = track("top-voice.mp3", "top.mp3", 5.0, 10.0);
+        t1.row = Some(0);
+        let p = Project { audio_tracks: vec![t0, t1], ..Project::default() };
+        assert_eq!(pick_audio_target(&p, "transcribe the first audio", None).unwrap(), Some(AudioTarget::Track(1)));
+        assert_eq!(pick_audio_target(&p, "transcribe the second audio", None).unwrap(), Some(AudioTarget::Track(0)));
+
+        // Non-overlapping clips on the same row are ordered by start time.
+        let p_same_row = Project {
+            audio_tracks: vec![
+                track("later.mp3", "later.mp3", 20.0, 5.0),
+                track("earlier.mp3", "earlier.mp3", 2.0, 5.0),
+            ],
+            ..Project::default()
+        };
+        assert_eq!(pick_audio_target(&p_same_row, "transcribe the first audio", None).unwrap(), Some(AudioTarget::Track(1)));
+        assert_eq!(pick_audio_target(&p_same_row, "transcribe the second audio", None).unwrap(), Some(AudioTarget::Track(0)));
+    }
+
+    #[test]
+    fn picks_by_partial_case_insensitive_name_and_asks_when_ambiguous() {
+        let p = multi_track_project();
+        for ask in [
+            "transcribe bart-crashout",
+            "transcribe BART-CRASHOUT",
+            "transcribe crashout",
+            "transcribe bart crashout",
+            "use bart-crashout",
+            "transcribe \"bart-crashout\"",
+        ] {
+            assert_eq!(pick_audio_target(&p, ask, None).unwrap(), Some(AudioTarget::Track(1)), "{ask}");
+        }
+
+        // Ambiguous partial name asks which one instead of guessing.
+        let amb = Project {
+            audio_tracks: vec![
+                track("bart-crashout.mp3", "bart-crashout.mp3", 0.0, 8.0),
+                track("bart-laugh.mp3", "bart-laugh.mp3", 10.0, 6.0),
+            ],
+            ..Project::default()
+        };
+        let err = pick_audio_target(&amb, "transcribe bart", None).unwrap_err();
+        assert!(err.contains("bart-crashout.mp3") && err.contains("bart-laugh.mp3"), "{err}");
+        assert!(err.contains("Which one"), "{err}");
+        // Specific name still resolves cleanly.
+        assert_eq!(pick_audio_target(&amb, "transcribe crashout", None).unwrap(), Some(AudioTarget::Track(0)));
+    }
+
+    #[test]
+    fn picks_music_song_and_voice_roles() {
+        let p = Project {
+            audio_tracks: vec![
+                track("circles.mp3", "circles.mp3", 0.0, 120.0),
+                track("bart-crashout.mp3", "bart-crashout.mp3", 5.0, 8.0),
+            ],
+            ..Project::default()
+        };
+        assert_eq!(pick_audio_target(&p, "use the music", None).unwrap(), Some(AudioTarget::Track(0)));
+        assert_eq!(pick_audio_target(&p, "transcribe the song", None).unwrap(), Some(AudioTarget::Track(0)));
+        assert_eq!(pick_audio_target(&p, "transcribe the voice", None).unwrap(), Some(AudioTarget::Track(1)));
+
+        // Voice-named clip wins over shorter SFX clip.
+        let p_named_voice = Project {
+            audio_tracks: vec![
+                track("voiceover.wav", "voiceover.wav", 0.0, 45.0),
+                track("whoosh.wav", "whoosh.wav", 2.0, 1.5),
+            ],
+            ..Project::default()
+        };
+        assert_eq!(pick_audio_target(&p_named_voice, "transcribe the voice", None).unwrap(), Some(AudioTarget::Track(0)));
+
+        // Two equally long unnamed clips are ambiguous for "the music".
+        let tied = Project {
+            audio_tracks: vec![
+                track("alpha.mp3", "alpha.mp3", 0.0, 30.0),
+                track("beta.mp3", "beta.mp3", 30.0, 30.0),
+            ],
+            ..Project::default()
+        };
+        assert!(pick_audio_target(&tied, "use the music", None).is_err());
+    }
+
+    #[test]
+    fn skips_muted_clips_unless_explicitly_named() {
+        let mut muted = track("intro-muted.mp3", "intro-muted.mp3", 0.0, 90.0);
+        muted.muted = true;
+        let p = Project {
+            audio_tracks: vec![
+                muted,
+                track("circles.mp3", "circles.mp3", 0.0, 60.0),
+                track("bart-crashout.mp3", "bart-crashout.mp3", 5.0, 8.0),
+            ],
+            ..Project::default()
+        };
+        assert_eq!(pick_audio_target(&p, "transcribe the first audio", None).unwrap(), Some(AudioTarget::Track(1)));
+        assert_eq!(pick_audio_target(&p, "transcribe the second audio", None).unwrap(), Some(AudioTarget::Track(2)));
+        assert!(pick_audio_target(&p, "transcribe the third audio", None).is_err());
+        assert_eq!(pick_audio_target(&p, "use the music", None).unwrap(), Some(AudioTarget::Track(1)));
+        assert_eq!(pick_audio_target(&p, "transcribe the voice", None).unwrap(), Some(AudioTarget::Track(2)));
+        // Explicitly named muted clip is still picked.
+        assert_eq!(pick_audio_target(&p, "transcribe intro-muted", None).unwrap(), Some(AudioTarget::Track(0)));
+    }
+
+    #[test]
+    fn project_with_main_song_orders_main_song_first_and_respects_mute() {
+        let mut p = Project {
+            song: Some("C:/music/Moonlight.mp3".into()),
+            song_duration: Some(120.0),
+            audio_tracks: vec![
+                track("bart-crashout.mp3", "C:/audio/bart-crashout.mp3", 5.0, 8.0),
+                track("outro.wav", "C:/audio/outro.wav", 20.0, 10.0),
+            ],
+            ..Project::default()
+        };
+        assert_eq!(pick_audio_target(&p, "transcribe the first audio", None).unwrap(), Some(AudioTarget::MainSong));
+        assert_eq!(pick_audio_target(&p, "transcribe the second audio", None).unwrap(), Some(AudioTarget::Track(0)));
+        assert_eq!(pick_audio_target(&p, "transcribe the third audio", None).unwrap(), Some(AudioTarget::Track(1)));
+        assert_eq!(pick_audio_target(&p, "use the music", None).unwrap(), Some(AudioTarget::MainSong));
+        assert_eq!(pick_audio_target(&p, "transcribe the song", None).unwrap(), Some(AudioTarget::MainSong));
+        assert_eq!(pick_audio_target(&p, "transcribe moonlight", None).unwrap(), Some(AudioTarget::MainSong));
+        assert_eq!(pick_audio_target(&p, "transcribe the voice", None).unwrap(), Some(AudioTarget::Track(0)));
+
+        // Muted main song is skipped for ordinals and role, but still picked by name.
+        p.mute_audio = true;
+        assert_eq!(pick_audio_target(&p, "transcribe the first audio", None).unwrap(), Some(AudioTarget::Track(0)));
+        assert_eq!(pick_audio_target(&p, "use the music", None).unwrap(), Some(AudioTarget::Track(1)));
+        assert_eq!(pick_audio_target(&p, "transcribe moonlight", None).unwrap(), Some(AudioTarget::MainSong));
+        assert_eq!(pick_audio_target(&p, "transcribe the main song", None).unwrap(), Some(AudioTarget::MainSong));
+    }
+
+    #[test]
+    fn existing_selection_is_unchanged_and_isolation_preserves_range() {
+        let p = multi_track_project();
+        assert_eq!(pick_audio_target(&p, "transcribe the second audio", Some(0)).unwrap(), Some(AudioTarget::Track(0)));
+        let AudioSource::Track { clip, start, end } = music_input_for_request(&p, "transcribe the second audio", Some(0)).unwrap() else {
+            panic!("expected Track");
+        };
+        assert_eq!((clip.name.as_str(), start, end), ("circles.mp3", 0.0, 120.0));
+
+        // Without selection, request picks Track(1).
+        let AudioSource::Track { clip, start, end } = music_input_for_request(&p, "transcribe bart-crashout", None).unwrap() else {
+            panic!("expected Track");
+        };
+        assert_eq!((clip.name.as_str(), start, end), ("bart-crashout.mp3", 5.0, 13.0));
+
+        // isolated_audio_project works for both None and Some(index).
+        let iso = isolated_audio_project(&p, AudioTarget::Track(1)).unwrap();
+        for sel in [None, Some(1)] {
+            let AudioSource::Track { clip, start, end } = music_input(&iso, sel).unwrap() else {
+                panic!("expected Track");
+            };
+            assert_eq!((clip.name.as_str(), start, end), ("bart-crashout.mp3", 5.0, 13.0));
+        }
+    }
+}
+
+#[cfg(test)]
+mod timeline_transcription_tests {
+    use super::*;
+    use crate::model::Clip;
+
+    fn video_clip(seconds: f64, has_audio: bool, muted: bool) -> Clip {
+        Clip {
+            path: "video.mp4".into(),
+            name: "video.mp4".into(),
+            source_start: 0.0,
+            source_end: seconds,
+            media_duration: Some(seconds),
+            chroma_key: None,
+            fps: 30.0,
+            width: 1920,
+            height: 1080,
+            has_audio,
+            timeline_start: None,
+            track: 0,
+            uid: 1,
+            timeline_color: None,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            speed: 1.0,
+            muted,
+        }
+    }
+
+    fn cue(start: f64, end: f64, text: &str, confidence: Option<u8>) -> Lyric {
+        Lyric {
+            start,
+            end,
+            text: text.into(),
+            confidence,
+            estimated: None,
+            reviewed: false,
+            color: None,
+            look: None,
+            look_overrides: Default::default(),
+            keyframes: Vec::new(),
+            row: None,
+        }
+    }
+
+    #[test]
+    fn speechless_video_plus_audio_clip_preserves_offset_trim_and_speed() {
+        let project = Project {
+            clips: vec![video_clip(20.0, false, false)],
+            mix_game_audio: true,
+            audio_tracks: vec![AudioTrack {
+                name: "voiceover.wav".into(),
+                path: "voiceover.wav".into(),
+                start: 5.0,
+                source_start: 2.5,
+                length: 6.0,
+                media_duration: Some(30.0),
+                speed: 1.5,
+                muted: false,
+                ..AudioTrack::default()
+            }],
+            ..Project::default()
+        };
+
+        let sources = timeline_sources(&project);
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].label, "voiceover.wav");
+        let AudioSource::Track { clip, start, end } = &sources[0].source else {
+            panic!("expected Track source for audio clip");
+        };
+        assert_eq!((*start, *end, clip.source_start, clip.speed), (5.0, 11.0, 2.5, 1.5));
+
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let cues = recognize_timeline_with(&project, &rx, |src, _| match src {
+            AudioSource::Track { start, end, .. } => {
+                Ok(vec![cue(start + 1.0, (start + 3.0).min(end), "hello from voiceover", Some(90))])
+            }
+            _ => panic!("speechless video must not be transcribed"),
+        })
+        .unwrap();
+        assert_eq!(cues.len(), 1);
+        assert_eq!((cues[0].start, cues[0].end, cues[0].text.as_str()), (6.0, 8.0, "hello from voiceover"));
+    }
+
+    #[test]
+    fn two_audio_clips_merge_in_time_order_without_overlapping_duplicates() {
+        let project = Project {
+            clips: vec![video_clip(30.0, true, false)],
+            mix_game_audio: true,
+            audio_tracks: vec![
+                AudioTrack {
+                    name: "late.wav".into(),
+                    path: "late.wav".into(),
+                    start: 12.0,
+                    length: 8.0,
+                    media_duration: Some(8.0),
+                    ..AudioTrack::default()
+                },
+                AudioTrack {
+                    name: "early.wav".into(),
+                    path: "early.wav".into(),
+                    start: 2.0,
+                    length: 14.0,
+                    media_duration: Some(14.0),
+                    ..AudioTrack::default()
+                },
+            ],
+            ..Project::default()
+        };
+
+        let sources = timeline_sources(&project);
+        let labels: Vec<&str> = sources.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, vec!["video audio", "late.wav", "early.wav"]);
+
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let cues = recognize_timeline_with(&project, &rx, |src, _| match src {
+            AudioSource::Timeline(_) => Ok(vec![
+                cue(0.5, 1.5, "video intro", Some(85)),
+                // Overlapping duplicate with early.wav (lower confidence).
+                cue(3.0, 4.5, "shared line", Some(60)),
+            ]),
+            AudioSource::Track { clip, start, .. } if clip.name == "late.wav" => Ok(vec![
+                cue(start + 1.0, start + 3.0, "late clip line", Some(88)),
+                // Same text as an earlier line, but non-overlapping: must be kept.
+                cue(start + 4.0, start + 5.0, "shared line", Some(80)),
+            ]),
+            AudioSource::Track { clip, start, .. } if clip.name == "early.wav" => Ok(vec![
+                cue(start + 1.0, start + 2.5, "Shared line!", Some(95)),
+                cue(start + 6.0, start + 8.0, "early clip line", Some(90)),
+            ]),
+            _ => unreachable!(),
+        })
+        .unwrap();
+
+        let summary: Vec<(f64, &str)> = cues.iter().map(|c| (c.start, c.text.as_str())).collect();
+        assert_eq!(
+            summary,
+            vec![
+                (0.5, "video intro"),
+                (3.0, "Shared line!"),
+                (8.0, "early clip line"),
+                (13.0, "late clip line"),
+                (16.0, "shared line"),
+            ]
+        );
+    }
+
+    #[test]
+    fn muted_clips_and_muted_audio_are_skipped_and_main_song_is_included() {
+        let mut project = Project {
+            clips: vec![video_clip(20.0, true, true)],
+            song: Some("C:/music/theme.mp3".into()),
+            song_duration: Some(15.0),
+            mix_game_audio: true,
+            audio_tracks: vec![
+                AudioTrack {
+                    name: "muted.wav".into(),
+                    path: "muted.wav".into(),
+                    start: 1.0,
+                    length: 5.0,
+                    muted: true,
+                    ..AudioTrack::default()
+                },
+                AudioTrack {
+                    name: "active.wav".into(),
+                    path: "active.wav".into(),
+                    start: 4.0,
+                    length: 5.0,
+                    muted: false,
+                    ..AudioTrack::default()
+                },
+            ],
+            ..Project::default()
+        };
+
+        let labels: Vec<String> = timeline_sources(&project).into_iter().map(|s| s.label).collect();
+        assert_eq!(labels, vec!["theme.mp3", "active.wav"]);
+
+        // Muting the whole audio lane skips both main song and audio tracks.
+        project.mute_audio = true;
+        assert!(timeline_sources(&project).is_empty());
+    }
+
+    #[test]
+    fn cancellation_stops_remaining_sources() {
+        let project = Project {
+            clips: vec![video_clip(15.0, true, false)],
+            mix_game_audio: true,
+            audio_tracks: vec![
+                AudioTrack { name: "first.wav".into(), path: "first.wav".into(), start: 1.0, length: 4.0, ..Default::default() },
+                AudioTrack { name: "second.wav".into(), path: "second.wav".into(), start: 6.0, length: 4.0, ..Default::default() },
+            ],
+            ..Project::default()
+        };
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut visited = 0usize;
+        let result = recognize_timeline_with(&project, &rx, |_, _| {
+            visited += 1;
+            if visited == 1 {
+                let _ = tx.send(());
+            }
+            Ok(vec![cue(0.0, 1.0, "partial", Some(90))])
+        });
+        assert_eq!(result.err().as_deref(), Some("Transcription cancelled."));
+        assert_eq!(visited, 1);
     }
 }

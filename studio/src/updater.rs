@@ -1,18 +1,173 @@
 //! Update check: asks GitHub for the newest release at most once a day (or on
-//! request), downloads its installer, checks it against the SHA-256 GitHub
-//! publishes for the file, and runs it in passive mode, which closes
-//! Aletheia, installs over it and starts the new version.
+//! request), downloads its installer, verifies it (Authenticode signature when
+//! signed, otherwise the release SHA-256), and runs it in passive mode, which
+//! closes Aletheia, installs over it and starts the new version.
 use serde::{Deserialize, Serialize};
 use sl_envy_engine::{media::background_command, storage::data_dir};
-use std::{path::{Path, PathBuf}, process::{Child, Stdio}, sync::Mutex, time::{Duration, SystemTime, UNIX_EPOCH}};
+use std::{
+    path::{Component, Path, PathBuf},
+    process::{Child, ExitStatus, Stdio},
+    sync::{Mutex, MutexGuard},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 use tauri::{AppHandle, Emitter, Manager};
 
 const FEED: &str = "https://api.github.com/repos/HakuRei-1X/Aletheia/releases/latest";
 const ASSET: &str = "Aletheia-Setup.exe";
 const DAY: u64 = 24 * 60 * 60;
 
-static RUNNING: Mutex<Option<Child>> = Mutex::new(None);
+static RUNNING: DownloadSlot = DownloadSlot::new();
 static FOUND: Mutex<Option<(Release, Option<PathBuf>)>> = Mutex::new(None);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+enum DownloadState {
+    Idle,
+    Starting,
+    Running(Child),
+    Verifying,
+    Cancelled,
+}
+
+enum PollOutcome {
+    Running,
+    Finished(ExitStatus),
+    Cancelled,
+}
+
+struct DownloadSlot(Mutex<DownloadState>);
+
+impl DownloadSlot {
+    const fn new() -> Self {
+        Self(Mutex::new(DownloadState::Idle))
+    }
+
+    /// Holds the lock across the busy check and state transition so two clicks
+    /// cannot start concurrent downloads.
+    fn acquire(&self) -> Result<DownloadGuard<'_>, String> {
+        let mut state = lock(&self.0);
+        if !matches!(*state, DownloadState::Idle) {
+            return Err("The update is already downloading.".into());
+        }
+        *state = DownloadState::Starting;
+        Ok(DownloadGuard { slot: self, part: None })
+    }
+
+    fn attach_child(&self, mut child: Child) -> Result<(), String> {
+        {
+            let mut state = lock(&self.0);
+            if !matches!(*state, DownloadState::Cancelled) {
+                *state = DownloadState::Running(child);
+                return Ok(());
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        Err("Update cancelled.".into())
+    }
+
+    fn poll_child(&self) -> Result<PollOutcome, String> {
+        let mut state = lock(&self.0);
+        match &mut *state {
+            DownloadState::Running(child) => match child.try_wait() {
+                Ok(Some(status)) => {
+                    *state = DownloadState::Verifying;
+                    Ok(PollOutcome::Finished(status))
+                }
+                Ok(None) => Ok(PollOutcome::Running),
+                Err(error) => Err(error.to_string()),
+            },
+            DownloadState::Cancelled | DownloadState::Idle | DownloadState::Starting | DownloadState::Verifying => {
+                Ok(PollOutcome::Cancelled)
+            }
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        matches!(*lock(&self.0), DownloadState::Cancelled)
+    }
+
+    fn cancel(&self) {
+        let child = {
+            let mut state = lock(&self.0);
+            match std::mem::replace(&mut *state, DownloadState::Idle) {
+                DownloadState::Idle => None,
+                DownloadState::Starting | DownloadState::Verifying | DownloadState::Cancelled => {
+                    *state = DownloadState::Cancelled;
+                    None
+                }
+                DownloadState::Running(child) => {
+                    *state = DownloadState::Cancelled;
+                    Some(child)
+                }
+            }
+        };
+        if let Some(mut child) = child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Resets the download slot to idle and removes any uncommitted `.part` file
+/// on every exit path (error, cancel, or panic).
+struct DownloadGuard<'a> {
+    slot: &'a DownloadSlot,
+    part: Option<PathBuf>,
+}
+
+impl DownloadGuard<'_> {
+    fn track_part(&mut self, path: PathBuf) {
+        self.part = Some(path);
+    }
+
+    fn keep_part(&mut self) {
+        self.part = None;
+    }
+}
+
+impl Drop for DownloadGuard<'_> {
+    fn drop(&mut self) {
+        let child = {
+            let mut state = lock(&self.slot.0);
+            match std::mem::replace(&mut *state, DownloadState::Idle) {
+                DownloadState::Running(child) => Some(child),
+                _ => None,
+            }
+        };
+        if let Some(mut child) = child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(part) = self.part.take() {
+            let _ = std::fs::remove_file(part);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verification {
+    Authenticode,
+    Sha256,
+}
+
+impl Verification {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Authenticode => "Verified with Authenticode signature.",
+            Self::Sha256 => "Verified with release SHA-256 checksum.",
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Authenticode {
+    Valid,
+    Unsigned,
+    Invalid(String),
+}
 
 #[derive(Serialize, Deserialize, Default)]
 struct Settings {
@@ -39,7 +194,13 @@ pub struct Release {
 }
 
 #[derive(Serialize, Clone)]
-struct Progress { done: u64, total: u64, stage: &'static str }
+struct Progress {
+    done: u64,
+    total: u64,
+    stage: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verification: Option<&'static str>,
+}
 
 #[derive(Serialize)]
 pub struct UpdateSettings { check: bool, current: &'static str }
@@ -56,9 +217,15 @@ fn store(settings: &Settings) {
 }
 fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 
-/// Test hook: a feed URL (https or file) instead of GitHub's.
+/// Test hook (debug builds only): a feed URL (https or file) instead of GitHub's.
 fn feed() -> (String, bool) {
-    match std::env::var("ALETHEIA_UPDATE_FEED") { Ok(url) if !url.is_empty() => (url, true), _ => (FEED.into(), false) }
+    #[cfg(debug_assertions)]
+    if let Ok(url) = std::env::var("ALETHEIA_UPDATE_FEED") {
+        if !url.is_empty() {
+            return (url, true);
+        }
+    }
+    (FEED.into(), false)
 }
 
 fn curl() -> PathBuf {
@@ -69,6 +236,99 @@ fn curl() -> PathBuf {
 }
 
 fn protocols(test: bool) -> &'static str { if test { "=https,file" } else { "=https" } }
+
+fn validate_safe_name(value: &str, what: &str) -> Result<(), String> {
+    if value.is_empty()
+        || value.contains('/')
+        || value.contains('\\')
+        || value.contains("..")
+        || value.contains('\0')
+    {
+        return Err(format!("The {what} is not valid."));
+    }
+    let mut components = Path::new(value).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => Ok(()),
+        _ => Err(format!("The {what} is not valid.")),
+    }
+}
+
+fn installer_path(dir: &Path, version: &str) -> Result<PathBuf, String> {
+    validate_safe_name(version, "release version")?;
+    let filename = format!("Aletheia-{version}-Setup.exe");
+    validate_safe_name(&filename, "installer file name")?;
+    Ok(dir.join(filename))
+}
+
+#[cfg(windows)]
+fn check_authenticode(path: &Path) -> Result<Authenticode, String> {
+    let ps = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    let script = concat!(
+        "$s = Get-AuthenticodeSignature -LiteralPath $env:ALETHEIA_VERIFY_PATH; ",
+        "if ($null -eq $s) { Write-Output 'unsigned' } ",
+        "elseif ($s.Status -eq 'Valid') { Write-Output 'valid' } ",
+        "elseif ($null -ne $s.SignerCertificate) { Write-Output ('invalid:' + $s.Status) } ",
+        "else { Write-Output 'unsigned' }"
+    );
+    let output = background_command(ps)
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("ALETHEIA_VERIFY_PATH", path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("Could not check the installer signature: {e}"))?;
+    if !output.status.success() {
+        return Ok(Authenticode::Unsigned);
+    }
+    let line = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if line == "valid" {
+        Ok(Authenticode::Valid)
+    } else if let Some(status) = line.strip_prefix("invalid:") {
+        Ok(Authenticode::Invalid(status.to_string()))
+    } else {
+        Ok(Authenticode::Unsigned)
+    }
+}
+
+#[cfg(not(windows))]
+fn check_authenticode(_path: &Path) -> Result<Authenticode, String> {
+    Ok(Authenticode::Unsigned)
+}
+
+fn verify_installer(path: &Path, expected_sha256: &str) -> Result<Verification, String> {
+    match check_authenticode(path)? {
+        Authenticode::Valid => Ok(Verification::Authenticode),
+        Authenticode::Invalid(status) => Err(format!(
+            "The installer's Authenticode signature is invalid ({status}), so it will not be run."
+        )),
+        Authenticode::Unsigned => {
+            if crate::whisper_models::sha256(path).ok().as_deref() != Some(expected_sha256) {
+                return Err("The installer didn't match the release SHA-256 checksum.".into());
+            }
+            Ok(Verification::Sha256)
+        }
+    }
+}
+
+fn verify_and_commit(
+    guard: &mut DownloadGuard<'_>,
+    part: &Path,
+    target: &Path,
+    expected_sha256: &str,
+) -> Result<Verification, String> {
+    let check = verify_installer(part, expected_sha256)?;
+    if guard.slot.is_cancelled() {
+        return Err("Update cancelled.".into());
+    }
+    std::fs::rename(part, target).map_err(|e| format!("Could not keep the installer: {e}"))?;
+    guard.keep_part();
+    Ok(check)
+}
 
 fn parse_version(text: &str) -> Option<Vec<u64>> {
     let core = text.trim().trim_start_matches(['v', 'V']).split(['-', '+']).next()?;
@@ -91,10 +351,16 @@ fn hex64(text: &str) -> Option<String> {
 }
 
 fn parse_release(json: &serde_json::Value) -> Result<Release, String> {
-    let version = json["tag_name"].as_str().ok_or("The release has no version.")?.trim_start_matches(['v', 'V']).to_string();
+    let raw_version = json["tag_name"].as_str().ok_or("The release has no version.")?;
+    validate_safe_name(raw_version, "release version")?;
+    let version = raw_version.trim_start_matches(['v', 'V']).to_string();
+    validate_safe_name(&version, "release version")?;
     let page = json["html_url"].as_str().unwrap_or("https://github.com/HakuRei-1X/Aletheia/releases/latest").to_string();
     let asset = json["assets"].as_array().into_iter().flatten()
-        .find(|asset| asset["name"].as_str() == Some(ASSET)).ok_or("The release has no installer.")?;
+        .find(|asset| {
+            asset["name"].as_str().is_some_and(|name| validate_safe_name(name, "installer file name").is_ok() && name == ASSET)
+        })
+        .ok_or("The release has no installer.")?;
     // GitHub publishes each asset's digest; the release notes carry it too.
     let sha256 = asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).and_then(hex64)
         .or_else(|| json["body"].as_str().and_then(|body| body.lines().find(|l| l.contains("SHA-256")).and_then(hex64)))
@@ -134,7 +400,7 @@ pub async fn check_update(force: bool) -> Result<Option<Release>, String> {
         let release = release?;
         if !newer(&release.version, env!("CARGO_PKG_VERSION")) { return Ok(None); }
         if !force && settings.later.as_deref() == Some(release.version.as_str()) { return Ok(None); }
-        *FOUND.lock().unwrap() = Some((release.clone(), None));
+        *lock(&FOUND) = Some((release.clone(), None));
         Ok(Some(release))
     }).await.map_err(|e| e.to_string())?
 }
@@ -163,6 +429,7 @@ pub fn set_update_check(check: bool) -> UpdateSettings {
 /// "Later": no reminder for this version on the daily check.
 #[tauri::command]
 pub fn later_update(version: String) {
+    if validate_safe_name(&version, "release version").is_err() { return; }
     let mut settings = load();
     settings.later = Some(version);
     store(&settings);
@@ -170,77 +437,78 @@ pub fn later_update(version: String) {
 
 #[tauri::command]
 pub fn cancel_update_download() {
-    if let Some(mut child) = RUNNING.lock().unwrap().take() { let _ = child.kill(); }
+    RUNNING.cancel();
 }
 
 /// Downloads the installer found by the last check and verifies it.
 #[tauri::command]
-pub async fn download_update(app: AppHandle) -> Result<(), String> {
+pub async fn download_update(app: AppHandle) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || download(&app)).await.map_err(|e| e.to_string())?
 }
 
-fn download(app: &AppHandle) -> Result<(), String> {
-    let release = FOUND.lock().unwrap().as_ref().map(|(release, _)| release.clone()).ok_or("Check for updates first.")?;
+fn download(app: &AppHandle) -> Result<String, String> {
+    let release = lock(&FOUND).as_ref().map(|(release, _)| release.clone()).ok_or("Check for updates first.")?;
     if !release.installable { return Err("This copy isn't installed. Download the new version from GitHub.".into()); }
-    if RUNNING.lock().unwrap().is_some() { return Err("The update is already downloading.".into()); }
-    std::fs::create_dir_all(folder()).map_err(|e| e.to_string())?;
+    let mut guard = RUNNING.acquire()?;
+    let dir = folder();
+    let target = installer_path(&dir, &release.version)?;
+    let part = target.with_extension("part");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // Older downloaded installers are no longer needed.
-    for entry in std::fs::read_dir(folder()).into_iter().flatten().flatten() {
+    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
         if entry.path().extension().is_some_and(|ext| ext == "exe" || ext == "part") { let _ = std::fs::remove_file(entry.path()); }
     }
-    let target = folder().join(format!("Aletheia-{}-Setup.exe", release.version));
-    let part = target.with_extension("part");
+    guard.track_part(part.clone());
     let (_, test) = feed();
     let child = background_command(curl())
         .args(["--disable", "--silent", "--show-error", "--fail", "--location", "--retry", "3", "--proto", protocols(test), "-A", "Aletheia-updater", "--output"])
         .arg(&part).arg(&release.url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
         .map_err(|e| format!("Could not start the download: {e}"))?;
-    *RUNNING.lock().unwrap() = Some(child);
+    RUNNING.attach_child(child)?;
     let status = loop {
         let done = std::fs::metadata(&part).map_or(0, |m| m.len());
-        let _ = app.emit("update-download", Progress { done, total: release.bytes, stage: "download" });
-        let mut running = RUNNING.lock().unwrap();
-        let Some(child) = running.as_mut() else { break None };
-        match child.try_wait() {
-            Ok(Some(status)) => { running.take(); break Some(status); }
-            Ok(None) => {}
-            Err(error) => { running.take(); return Err(error.to_string()); }
+        let _ = app.emit("update-download", Progress { done, total: release.bytes, stage: "download", verification: None });
+        match RUNNING.poll_child()? {
+            PollOutcome::Running => std::thread::sleep(Duration::from_millis(250)),
+            PollOutcome::Finished(status) => break Some(status),
+            PollOutcome::Cancelled => break None,
         }
-        drop(running);
-        std::thread::sleep(Duration::from_millis(250));
     };
     let Some(_) = status.filter(|status| status.success()) else {
-        let _ = std::fs::remove_file(&part);
         return Err(if status.is_none() { "Update cancelled.".into() } else { "The download failed. Check the internet connection and try again.".into() });
     };
-    let _ = app.emit("update-download", Progress { done: release.bytes, total: release.bytes, stage: "verify" });
-    if crate::whisper_models::sha256(&part).ok().as_deref() != Some(release.sha256.as_str()) {
-        let _ = std::fs::remove_file(&part);
-        return Err("The download didn't match GitHub's checksum, so it was deleted. Try again.".into());
-    }
-    std::fs::rename(&part, &target).map_err(|e| format!("Could not keep the installer: {e}"))?;
-    if let Some(found) = FOUND.lock().unwrap().as_mut() { found.1 = Some(target); }
-    Ok(())
+    let _ = app.emit("update-download", Progress { done: release.bytes, total: release.bytes, stage: "verify", verification: None });
+    let check = verify_and_commit(&mut guard, &part, &target, &release.sha256)?;
+    let _ = app.emit("update-download", Progress { done: release.bytes, total: release.bytes, stage: "verify", verification: Some(check.message()) });
+    if let Some(found) = lock(&FOUND).as_mut() { found.1 = Some(target); }
+    Ok(check.message().into())
 }
 
-/// Saves a recovery copy of the open project, starts the verified installer
-/// (passive: progress only, then it opens the new version) and quits.
+/// Verifies the installer, saves a recovery copy of the open project, starts
+/// the installer (passive: progress only, then it opens the new version) and
+/// quits.
 #[tauri::command]
-pub fn install_update(app: AppHandle) -> Result<(), String> {
-    let installer = FOUND.lock().unwrap().as_ref().and_then(|(_, path)| path.clone())
-        .filter(|path| path.is_file()).ok_or("Download the update first.")?;
-    if let Some(session) = app.state::<crate::App>().session.lock().unwrap().as_mut() {
+pub fn install_update(app: AppHandle) -> Result<String, String> {
+    let (release, installer) = {
+        let found = lock(&FOUND);
+        let (release, path) = found.as_ref().ok_or("Download the update first.")?;
+        let installer = path.clone().filter(|path| path.is_file()).ok_or("Download the update first.")?;
+        (release.clone(), installer)
+    };
+    let check = verify_installer(&installer, &release.sha256)?;
+    let _ = app.emit("update-download", Progress { done: release.bytes, total: release.bytes, stage: "verify", verification: Some(check.message()) });
+    if let Some(session) = lock(&app.state::<crate::App>().session).as_mut() {
         session.history.sync(true).map_err(|e| format!("Could not save a recovery copy first: {e}"))?;
     }
     launch(&installer)?;
     app.exit(0);
-    Ok(())
+    Ok(check.message().into())
 }
 
 /// Opens the release page in the default browser (only Aletheia's own releases).
 #[tauri::command]
 pub fn open_release_page() -> Result<(), String> {
-    let page = FOUND.lock().unwrap().as_ref().map(|(release, _)| release.page.clone())
+    let page = lock(&FOUND).as_ref().map(|(release, _)| release.page.clone())
         .unwrap_or_else(|| "https://github.com/HakuRei-1X/Aletheia/releases/latest".into());
     if !page.starts_with("https://github.com/HakuRei-1X/Aletheia/") { return Err("That isn't an Aletheia release page.".into()); }
     sl_envy_engine::process_job::spawn_outside("rundll32.exe", ["url.dll,FileProtocolHandler", page.as_str()])
@@ -255,6 +523,7 @@ fn launch(installer: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Barrier};
 
     #[test]
     fn versions_compare_by_number() {
@@ -281,5 +550,162 @@ mod tests {
         assert_eq!(parse_release(&json).unwrap().sha256, sha);
         json["assets"][0]["name"] = "Other.exe".into();
         assert!(parse_release(&json).is_err());
+    }
+
+    #[test]
+    fn rejects_bad_versions_and_filenames() {
+        let sha = "cad30a958f90dcbb2d7afa751d0d7850bad1d292f14ab8fc8cd9816a8811b4e1";
+        let bad_values = [
+            "",
+            ".",
+            "..",
+            "../1.0.0",
+            "1.0/2",
+            "1.0\\2",
+            "1..2",
+            "v1.0/evil",
+            "v..\\evil",
+            "1.0\0.0",
+        ];
+        for bad in bad_values {
+            let json = serde_json::json!({
+                "tag_name": bad,
+                "html_url": "https://github.com/HakuRei-1X/Aletheia/releases/tag/v1.0.0",
+                "assets": [{ "name": "Aletheia-Setup.exe", "size": 5, "browser_download_url": "https://example.invalid/a.exe", "digest": format!("sha256:{sha}") }]
+            });
+            assert!(parse_release(&json).is_err(), "expected release version {bad:?} to be rejected");
+            assert!(validate_safe_name(bad, "installer file name").is_err(), "expected file name {bad:?} to be rejected");
+            assert!(installer_path(Path::new("updates"), bad).is_err(), "expected installer_path({bad:?}) to fail");
+        }
+        assert!(validate_safe_name("Aletheia-Setup.exe", "installer file name").is_ok());
+        assert!(installer_path(Path::new("updates"), "0.9.74-beta.1").is_ok());
+    }
+
+    #[test]
+    fn concurrent_download_guard_allows_only_one() {
+        let slot = Arc::new(DownloadSlot::new());
+        let first = slot.acquire().unwrap();
+        assert!(slot.acquire().is_err());
+        drop(first);
+
+        let threads = 8;
+        let start = Arc::new(Barrier::new(threads));
+        let finished = Arc::new(Barrier::new(threads));
+        let mut handles = Vec::with_capacity(threads);
+        for _ in 0..threads {
+            let slot = Arc::clone(&slot);
+            let start = Arc::clone(&start);
+            let finished = Arc::clone(&finished);
+            handles.push(std::thread::spawn(move || {
+                start.wait();
+                let acquired = slot.acquire();
+                let ok = acquired.is_ok();
+                finished.wait();
+                drop(acquired);
+                ok
+            }));
+        }
+        let winners = handles.into_iter().map(|h| h.join().unwrap()).filter(|&ok| ok).count();
+        assert_eq!(winners, 1);
+        assert!(slot.acquire().is_ok());
+    }
+
+    #[test]
+    fn hash_mismatch_fails_and_cleans_up_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = installer_path(dir.path(), "0.9.74").unwrap();
+        let part = target.with_extension("part");
+        std::fs::write(&part, b"unsigned installer bytes").unwrap();
+        let good_sha = crate::whisper_models::sha256(&part).unwrap();
+        let bad_sha = "0".repeat(64);
+
+        let slot = DownloadSlot::new();
+        {
+            let mut guard = slot.acquire().unwrap();
+            guard.track_part(part.clone());
+            let err = verify_and_commit(&mut guard, &part, &target, &bad_sha).unwrap_err();
+            assert!(err.contains("SHA-256"), "unexpected error: {err}");
+        }
+        assert!(!part.exists(), ".part file should be deleted on hash mismatch");
+        assert!(!target.exists(), "target should not be created on hash mismatch");
+
+        std::fs::write(&part, b"unsigned installer bytes").unwrap();
+        {
+            let mut guard = slot.acquire().unwrap();
+            guard.track_part(part.clone());
+            let check = verify_and_commit(&mut guard, &part, &target, &good_sha).unwrap();
+            assert_eq!(check, Verification::Sha256);
+            assert!(check.message().contains("SHA-256"));
+        }
+        assert!(!part.exists(), ".part file should have been renamed to target");
+        assert!(target.is_file(), "target should exist after verification succeeds");
+    }
+
+    #[test]
+    fn cancel_stops_download_and_cleans_up_part() {
+        fn spawn_sleeper() -> Child {
+            #[cfg(windows)]
+            {
+                background_command("ping")
+                    .args(["-n", "10", "127.0.0.1"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap()
+            }
+            #[cfg(not(windows))]
+            {
+                background_command("sleep")
+                    .arg("10")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap()
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("Aletheia-0.9.74-Setup.part");
+        let slot = DownloadSlot::new();
+
+        // Cancel while running.
+        std::fs::write(&part, b"partial").unwrap();
+        {
+            let mut guard = slot.acquire().unwrap();
+            guard.track_part(part.clone());
+            slot.attach_child(spawn_sleeper()).unwrap();
+            assert!(matches!(slot.poll_child(), Ok(PollOutcome::Running)));
+            slot.cancel();
+            assert!(matches!(slot.poll_child(), Ok(PollOutcome::Cancelled)));
+        }
+        assert!(!part.exists(), ".part file should be deleted on cancel");
+        assert!(slot.acquire().is_ok(), "slot should be idle after cancel");
+
+        // Cancel before child is attached.
+        std::fs::write(&part, b"partial").unwrap();
+        {
+            let mut guard = slot.acquire().unwrap();
+            guard.track_part(part.clone());
+            slot.cancel();
+            let err = slot.attach_child(spawn_sleeper()).unwrap_err();
+            assert!(err.contains("cancelled"), "unexpected error: {err}");
+        }
+        assert!(!part.exists(), ".part file should be deleted when cancelled before attach");
+        assert!(slot.acquire().is_ok(), "slot should be idle after early cancel");
+    }
+
+    #[test]
+    fn poison_safe_lock_recovers_after_panic() {
+        let mutex = Arc::new(Mutex::new(42u32));
+        let poisoned = Arc::clone(&mutex);
+        let _ = std::thread::spawn(move || {
+            let mut guard = poisoned.lock().unwrap();
+            *guard = 99;
+            panic!("intentional poison");
+        }).join();
+        assert!(mutex.is_poisoned());
+        assert_eq!(*lock(&mutex), 99);
     }
 }

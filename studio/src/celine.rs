@@ -39,16 +39,29 @@ pub struct Answer {
 /// runtime it found, if any.
 /// `download` is the size of Céline's built-in model when the runtime is
 /// here but the model is not (the installer leaves it out).
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct AiStatus { pub prefs: assistant::AiPrefs, pub found: Option<String>, pub download: Option<u64> }
 
-pub fn status() -> AiStatus {
-    let prefs = assistant::ai_prefs();
-    let found = assistant::find_runtime(&prefs.ai_assistant_dir).map(|d| d.display().to_string());
-    let download = (prefs.ai_provider == 0 && found.is_none() && assistant::find_engine(&prefs.ai_assistant_dir).is_some())
+fn status_with(
+    prefs: assistant::AiPrefs,
+    find_runtime: impl FnOnce(&str) -> Option<PathBuf>,
+    find_engine: impl Fn(&str) -> Option<PathBuf>,
+) -> AiStatus {
+    let found = if prefs.ai_provider == 1 {
+        find_engine(&prefs.ai_assistant_dir)
+    } else {
+        find_runtime(&prefs.ai_assistant_dir)
+    }.map(|d| d.display().to_string());
+    let download = (prefs.ai_provider == 0 && found.is_none() && find_engine(&prefs.ai_assistant_dir).is_some())
         .then_some(MODEL.2);
     AiStatus { prefs, found, download }
 }
+
+pub(crate) fn status_for(prefs: assistant::AiPrefs) -> AiStatus {
+    status_with(prefs, assistant::find_runtime, assistant::find_engine)
+}
+
+pub fn status() -> AiStatus { status_for(assistant::ai_prefs()) }
 
 /// Qwen2.5 1.5B Instruct, Q4_K_M, from Qwen's own repository at a pinned
 /// revision: (file, revision, bytes, sha256). The same file 0.9.74 bundled.
@@ -58,14 +71,30 @@ const MODEL: (&str, &str, u64, &str) = ("qwen2.5-1.5b-instruct-q4_k_m.gguf", "91
 /// Downloads Céline's model into the runtime folder; returns the new status.
 #[tauri::command]
 pub async fn download_celine_model(app: AppHandle) -> Result<AiStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let handle = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let dir = assistant::find_engine(&assistant::ai_prefs().ai_assistant_dir)
             .ok_or("Céline's runtime is missing. Reinstall Aletheia to add it.")?;
         let (file, revision, bytes, sha) = MODEL;
         let url = format!("https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/{revision}/{file}");
-        crate::whisper_models::fetch(&app, "celine-download", "celine", &url, &dir.join("model.gguf"), bytes, sha)
-    }).await.map_err(|e| e.to_string())??;
-    Ok(status())
+        crate::whisper_models::fetch(&handle, "celine-download", "celine", &url, &dir.join("model.gguf"), bytes, sha)
+    }).await.map_err(|e| e.to_string()).and_then(|r| r);
+    let next = status();
+    match result {
+        Ok(()) => {
+            let _ = app.emit("celine-download", crate::whisper_models::Progress::terminal("celine", MODEL.2, "done", None));
+            let _ = app.emit("celine-status", &next);
+            Ok(next)
+        }
+        Err(err) => {
+            if err != crate::whisper_models::ALREADY_RUNNING {
+                let stage = if err == crate::whisper_models::CANCELLED { "cancelled" } else { "error" };
+                let _ = app.emit("celine-download", crate::whisper_models::Progress::terminal("celine", MODEL.2, stage, Some(err.clone())));
+            }
+            let _ = app.emit("celine-status", &next);
+            Err(err)
+        }
+    }
 }
 
 /// Marks an error the UI answers with a "Set up Céline" button.
@@ -168,7 +197,7 @@ pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[
         swarm::Intent::OffTopic => return Ok(plain(swarm::OFF_TOPIC)),
         swarm::Intent::Refused(concern) => return Ok(plain(concern.message())),
         swarm::Intent::Plan(mut steps, seconds, summary) => {
-            let targets=context.bind_steps(request,&mut steps)?;
+            let targets=context.bind_steps_for(request,project,&mut steps)?;
             targets.relative_volume(request,project,&mut steps)?;
             let mut summary=summary;
             if let Some(level)=steps.iter().find_map(|step|match step {
@@ -306,7 +335,7 @@ fn ask_model(app: &AppHandle, request: &str, history: &[String], project: &Proje
         let plan=assistant::worker_plan_with_context(explicit.unwrap_or(request),history,project,playhead,context,&dir)?;
         if plan.steps.is_empty(){return Ok(plain(plan.summary.clone()));}
         step(app,"Checking the plan against your project");
-        return work(app,job,plan.steps,plan.seconds,&plan.summary,project,playhead,Some(origin),context.audio(),context.targets(request)?);
+        return work(app,job,plan.steps,plan.seconds,&plan.summary,project,playhead,Some(origin),context.audio(),context.targets_for(request,project)?);
     }
     let mut steps = Vec::new();
     let answer = assistant::chat_with_context(request, history, project, playhead, Some(&dir), context, &mut |p,o| {
@@ -332,5 +361,66 @@ mod routing_tests {
             ("go to the end","Go to end"),("start over","New project")]{
             assert_eq!(commands::ui_action(direct_command(request)),Some(action));
         }
+    }
+
+    #[test]
+    fn status_flips_to_ready_right_after_download_without_restart() {
+        let dir = std::env::temp_dir().join(format!("aletheia-celine-status-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("llama-completion.exe"), b"exe").unwrap();
+
+        let dir_str = dir.display().to_string();
+        let prefs = assistant::AiPrefs {
+            ai_provider: 0,
+            ai_assistant_dir: dir_str.clone(),
+            ..Default::default()
+        };
+        let only_dir_runtime = |chosen: &str| {
+            let p = PathBuf::from(chosen);
+            assistant::is_runtime(&p).then_some(p)
+        };
+        let only_dir_engine = |chosen: &str| {
+            let p = PathBuf::from(chosen);
+            p.join("llama-completion.exe").is_file().then_some(p)
+        };
+
+        let before = status_with(prefs.clone(), only_dir_runtime, only_dir_engine);
+        assert!(before.found.is_none());
+        assert_eq!(before.download, Some(MODEL.2));
+
+        let part = dir.join("model.gguf.part");
+        std::fs::write(&part, b"verified-model").unwrap();
+        crate::whisper_models::replace_file(&part, &dir.join("model.gguf")).unwrap();
+
+        let after_isolated = status_with(prefs.clone(), only_dir_runtime, only_dir_engine);
+        assert_eq!(after_isolated.found.as_deref(), Some(dir_str.as_str()));
+        assert!(after_isolated.download.is_none());
+
+        let after_real = status_for(prefs);
+        assert_eq!(after_real.found.as_deref(), Some(dir_str.as_str()));
+        assert!(after_real.download.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn status_for_custom_gguf_provider_checks_engine() {
+        let dir = std::env::temp_dir().join(format!("aletheia-celine-engine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("llama-completion.exe"), b"exe").unwrap();
+
+        let dir_str = dir.display().to_string();
+        let prefs = assistant::AiPrefs {
+            ai_provider: 1,
+            ai_assistant_dir: dir_str.clone(),
+            ..Default::default()
+        };
+        let st = status_for(prefs);
+        assert_eq!(st.found.as_deref(), Some(dir_str.as_str()));
+        assert!(st.download.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

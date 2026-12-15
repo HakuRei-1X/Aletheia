@@ -102,7 +102,8 @@ import Welcome from './lib/Welcome.svelte';
   let playing = $state(false);
   // Discord shows only a generic activity, never names, paths or media.
   $effect(() => {
-    const kind = busy.toLowerCase().includes("export") ? "exporting" : side === "celine" ? "celine" : side === "inspector" ? "inspector" : playing ? "playing" : project ? "editing" : "idle";
+    if (!inTauri || (prefs as (Prefs & { discord_presence?: boolean }) | null)?.discord_presence === false) return;
+    const kind = busy.toLowerCase().includes("export") ? "exporting" : side === "celine" ? "celine" : side === "inspector" ? "inspector" : page === "Lyrics" ? "lyrics" : playing ? "playing" : project ? "editing" : "idle";
     invoke("set_activity", { kind }).catch(() => {});
   });
   let prefs = $state<Prefs | null>(null);

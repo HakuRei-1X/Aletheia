@@ -116,6 +116,8 @@ pub struct LyricItem {
     #[serde(flatten)]
     item: Item,
     confidence: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    estimated: Option<bool>,
     reviewed: bool,
     look: Option<usize>,
     caption: Caption,
@@ -199,24 +201,32 @@ impl ProjectView {
             .enumerate().map(|(i, (clip, start))| Item { color: None, id: Some(Id::Clip(i)), name: clip.name.clone(), start, end: start + clip.duration(), track: clip.track,
                 wave: if clip.has_audio && !clip.muted { wave(&clip.path, clip.source_start, clip.effective_speed()) } else { None } })
             .collect();
+        let lyrics_pinned = project.lyrics.iter().any(|l| l.row.is_some());
+        let lyric_rows = sl_envy_engine::session::lyric_rows(project);
         let lyrics = project.lyrics.iter().enumerate()
             .map(|(i, line)| LyricItem {
-                item: Item { color: None, id: Some(Id::Lyric(i)), name: line.text.clone(), start: line.start, end: line.end, track: 0, wave: None },
-                confidence: line.confidence, reviewed: line.reviewed, look: line.look, caption: Caption::new(project, line),
+                item: Item { color: None, id: Some(Id::Lyric(i)), name: line.text.clone(), start: line.start, end: line.end,
+                    track: if lyrics_pinned { lyric_rows[i].min(7) + 1 } else { 0 }, wave: None },
+                confidence: line.confidence, estimated: line.estimated, reviewed: line.reviewed, look: line.look, caption: Caption::new(project, line),
             })
             .collect();
         let mut audio: Vec<Item> = project.song.iter()
             .map(|song| Item { color: None, id: None, name: file_name(song), start: 0.0, end: project.song_duration.unwrap_or(full), track: 0, wave: wave(song, 0.0, 1.0) })
             .collect();
+        let pinned = project.audio_tracks.iter().any(|t| t.row.is_some());
+        let rows = sl_envy_engine::session::audio_rows(project);
         audio.extend(project.audio_tracks.iter().enumerate().filter_map(|(i, track)| {
             let (start, end) = track.range(full)?;
-            Some(Item { color: None, id: Some(Id::Audio(i)), name: track.name.clone(), start, end, track: i as u32 + 1,
+            Some(Item { color: None, id: Some(Id::Audio(i)), name: track.name.clone(), start, end, track: if pinned { rows[i].min(7) + 1 + u32::from(project.song.is_some()) } else { 0 },
                 wave: wave(&track.path, track.source_start, track.effective_speed()) })
         }));
+        let images_pinned = project.images.iter().any(|img| img.row.is_some());
+        let image_rows = sl_envy_engine::session::image_rows(project);
         let images = project.images.iter().enumerate().filter_map(|(i, image)| {
             let (start, end) = project.image_range(image)?;
             Some(ImageItem {
-                item: Item { color: None, id: Some(Id::Image(i)), name: image.name.clone(), start, end, track: 0, wave: None },
+                item: Item { color: None, id: Some(Id::Image(i)), name: image.name.clone(), start, end,
+                    track: if images_pinned { image_rows[i].min(7) + 1 } else { 0 }, wave: None },
                 place: ImagePlace {
                     x: image.x_pct, y: image.y_pct, width: image.width_pct, rotation: image.rotation,
                     aspect: picture_aspect(&image.path), path: image.path.to_string_lossy().into_owned(),
@@ -231,37 +241,65 @@ impl ProjectView {
                 .find(|i| (i.1, i.2, i.3) == (a.shake, a.flash, a.punch))
                 .map_or(if a.is_impact() { "Impact" } else { "Adjustment" }, |i| i.0).to_owned()
         };
+        let effects_pinned = project.adjustments.iter().any(|a| a.row.is_some())
+            || project.slows.iter().any(|s| s.row.is_some())
+            || project.cinema_layers().any(|c| c.range(full).is_some() && c.row.is_some());
+        let effect_rows = sl_envy_engine::session::effect_rows(project);
         // Every effect shows where and when it happens, each kind in its own color.
-        let plain = |id, name: String, start, end, color: &'static str| Item { color: Some(color), id, name, start, end, track: 0, wave: None };
+        let plain = |id, name: String, start, end, track, color: &'static str| Item { color: Some(color), id, name, start, end, track, wave: None };
         let mut effects: Vec<Item> = project.adjustments.iter().enumerate()
-            .map(|(i, a)| plain(Some(Id::Adjustment(i)), impact_name(a), a.start, a.end, if a.is_impact() { "#c8742a" } else { "#9a8424" }))
+            .map(|(i, a)| plain(Some(Id::Adjustment(i)), impact_name(a), a.start, a.end,
+                if effects_pinned { effect_rows.adjustments[i].min(7) + 1 } else { 0 },
+                if a.is_impact() { "#c8742a" } else { "#9a8424" }))
             .collect();
         effects.extend(project.slows.iter().enumerate().map(|(i, s)| {
             let fast = s.speed > 1.0;
-            plain(Some(Id::Slow(i)), format!("{} {:.0}%", if fast { "Fast" } else { "Slow" }, s.speed * 100.0), s.start, s.end, if fast { "#2a6fa8" } else { "#2a8a84" })
+            plain(Some(Id::Slow(i)), format!("{} {:.0}%", if fast { "Fast" } else { "Slow" }, s.speed * 100.0), s.start, s.end,
+                if effects_pinned { effect_rows.slows[i].min(7) + 1 } else { 0 },
+                if fast { "#2a6fa8" } else { "#2a8a84" })
         }));
         effects.extend(project.cinema_layers().enumerate().filter_map(|(i, bars)| {
             let (start, end) = bars.range(full)?;
-            Some(plain(Some(Id::Cinema(i)), "Cinematic bars".into(), start, end, "#6b7280"))
+            Some(plain(Some(Id::Cinema(i)), "Cinematic bars".into(), start, end,
+                if effects_pinned { effect_rows.cinema[i].min(7) + 1 } else { 0 },
+                "#6b7280"))
         }));
+        let mut busy: [Vec<(f64, f64)>; 8] = Default::default();
+        if effects_pinned {
+            for item in &effects {
+                busy[item.track.saturating_sub(1).min(7) as usize].push((item.start, item.end));
+            }
+        }
+        let mut push_global = |name: String, start: f64, end: f64, color: &'static str| {
+            let track = if effects_pinned {
+                let row = busy.iter()
+                    .position(|spans| spans.iter().all(|&(a, b)| b <= start + 1e-6 || a >= end - 1e-6))
+                    .unwrap_or(7);
+                busy[row].push((start, end));
+                row as u32 + 1
+            } else { 0 };
+            effects.push(plain(None, name, start, end, track, color));
+        };
         let whole = duration.max(0.01);
         let fx = &project.video_effects;
         match fx.current_look() {
             Some("Clean") => {}
-            Some(look) => effects.push(plain(None, format!("Look: {look}"), 0.0, whole, "#7a4bb0")),
-            None => effects.push(plain(None, "Color grade".into(), 0.0, whole, "#7a4bb0")),
+            Some(look) => push_global(format!("Look: {look}"), 0.0, whole, "#7a4bb0"),
+            None => push_global("Color grade".into(), 0.0, whole, "#7a4bb0"),
         }
         if fx.edge_outline {
-            effects.push(plain(None, if fx.neon_rainbow { "Neon edges (rainbow)".into() } else { "Neon edges".into() }, 0.0, whole, "#d63fb0"));
+            push_global(if fx.neon_rainbow { "Neon edges (rainbow)".into() } else { "Neon edges".into() }, 0.0, whole, "#d63fb0");
         }
         let stylize: Vec<&str> = [("Shake", fx.shake > 0.0), ("Flicker", fx.flicker > 0.4), ("Pixelate", fx.pixelate >= 2.0), ("Posterize", fx.posterize >= 2.0),
             ("Duotone", fx.duotone), ("RGB split", fx.rgb_split > 0.3), ("Grain", fx.grain > 0.5), ("Vignette", fx.vignette > 0.5), ("Blur", fx.blur > 0.0),
             ("Zoom", fx.zoom > 100.3), ("Rotation", fx.rotation.abs() > 0.01)]
             .into_iter().filter(|(_, on)| *on).map(|(n, _)| n).collect();
-        if !stylize.is_empty() { effects.push(plain(None, stylize.join(", "), 0.0, whole, "#8a5a1e")); }
-        if project.motion_blur { effects.push(plain(None, "Motion blur".into(), 0.0, whole, "#4f6b8a")); }
+        if !stylize.is_empty() { push_global(stylize.join(", "), 0.0, whole, "#8a5a1e"); }
+        if project.motion_blur { push_global("Motion blur".into(), 0.0, whole, "#4f6b8a"); }
         if project.ducking.enabled {
-            effects.extend(project.ducking.merged().into_iter().map(|[a, b]| plain(None, "Music dip".into(), a, b, "#2f7a53")));
+            for [a, b] in project.ducking.merged() {
+                push_global("Music dip".into(), a, b, "#2f7a53");
+            }
         }
         let tf = &project.style.fx;
         let text: Vec<&str> = [("Karaoke", tf.karaoke), ("Neon flicker", tf.flicker > 0.5), ("Beat pulse", tf.beat_pulse > 0.5), ("RGB split", tf.rgb_split > 0.5),
@@ -272,7 +310,7 @@ impl ProjectView {
         if !text.is_empty() && !project.lyrics.is_empty() {
             let a = project.lyrics.iter().map(|l| l.start).fold(f64::INFINITY, f64::min);
             let b = project.lyrics.iter().map(|l| l.end).fold(0.0, f64::max);
-            effects.push(plain(None, format!("Text: {}", text.join(", ")), a, b, "#a0385c"));
+            push_global(format!("Text: {}", text.join(", ")), a, b, "#a0385c");
         }
         let name = if project.name.trim().is_empty() {
             path.and_then(Path::file_stem).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into())
@@ -388,13 +426,83 @@ mod tests {
             song: Some("music.wav".into()),
             song_duration: Some(2.0),
             end_at_audio: true,
-            lyrics: vec![Lyric { start: 1.0, end: 5.0, text: "Tail".into(), confidence: None,
-                reviewed: false, color: None, keyframes: vec![], look: None, look_overrides: Default::default() }],
+            lyrics: vec![Lyric { start: 1.0, end: 5.0, text: "Tail".into(), confidence: None, estimated: None,
+                reviewed: false, color: None, keyframes: vec![], look: None, look_overrides: Default::default(), row: None }],
             ..Default::default()
         };
         let view = ProjectView::new(&project, None);
         assert_eq!(view.duration, 2.0);
         assert_eq!(view.full_duration, 5.0);
         assert_eq!(view.lyrics[0].item.end, 5.0);
+    }
+}
+
+#[cfg(test)]
+mod audio_row_view {
+    use super::*;
+    use sl_envy_engine::model::AudioTrack;
+
+    #[test]
+    fn dragged_row_reaches_the_view() {
+        let clip = |start: f64, length: f64| AudioTrack { start, length, media_duration: Some(60.0), ..Default::default() };
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), serde_json::to_string(&Project { audio_tracks: vec![clip(0.0, 40.0), clip(5.0, 10.0)], ..Default::default() }).unwrap()).unwrap();
+        let mut session = sl_envy_engine::session::Session::open(file.path().to_path_buf()).unwrap();
+        let before = ProjectView::new(&session.project, None);
+        assert_eq!(before.audio.iter().map(|i| i.track).collect::<Vec<_>>(), vec![0, 0]);
+        session.apply(sl_envy_engine::session::Edit::Times { item: sl_envy_engine::items::Item::Audio(1), start: 5.0, end: 15.0, track_delta: -1 }).unwrap();
+        let after = ProjectView::new(&session.project, None);
+        assert_eq!(after.audio.iter().map(|i| i.track).collect::<Vec<_>>(), vec![2, 1]);
+    }
+
+    #[test]
+    fn dragged_effect_image_and_lyric_rows_reach_the_view_and_survive_reopen() {
+        use sl_envy_engine::{
+            items::Item as EngineItem,
+            session::{Edit, LyricEdit, Session},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project.json");
+        // Old project JSON with no "row" fields anywhere.
+        std::fs::write(&path, r#"{
+            "clips":[{"name":"A","path":"a.mkv","fps":30,"width":64,"height":64,"has_audio":false,"source_start":0,"source_end":10}],
+            "adjustments":[{"start":1.0,"end":5.0}],
+            "slows":[{"start":2.0,"end":4.0,"speed":0.5}],
+            "bars":{"height_pct":10.0,"start":2.0,"end":4.0},
+            "motion_blur":true,
+            "images":[{"path":"a.png","name":"A","start":0.0,"end":6.0},{"path":"b.png","name":"B","start":1.0,"end":4.0}],
+            "lyrics":[{"start":0.0,"end":4.0,"text":"One"},{"start":0.5,"end":2.0,"text":"Two"},{"start":2.5,"end":3.5,"text":"Three"}]
+        }"#).unwrap();
+
+        let mut session = Session::open(path.clone()).unwrap();
+        let before = ProjectView::new(&session.project, None);
+        assert_eq!(before.effects.iter().map(|i| i.track).collect::<Vec<_>>(), vec![0, 0, 0, 0]);
+        assert_eq!(before.images.iter().map(|i| i.item.track).collect::<Vec<_>>(), vec![0, 0]);
+        assert_eq!(before.lyrics.iter().map(|i| i.item.track).collect::<Vec<_>>(), vec![0, 0, 0]);
+
+        // Drag slow up onto adjustment -> swaps rows; global Motion blur takes the next free row.
+        session.apply(Edit::Times { item: EngineItem::Slow(0), start: 2.0, end: 4.0, track_delta: -1 }).unwrap();
+        // Drag second image up onto first -> swaps rows.
+        session.apply(Edit::Times { item: EngineItem::Image(1), start: 1.0, end: 4.0, track_delta: -1 }).unwrap();
+        // Drag multi-selected lyrics [1, 2] up onto lyric 0 -> swaps rows.
+        session.apply(Edit::Lyrics { action: LyricEdit::Shift { indices: vec![1, 2], seconds: 0.0, row_delta: -1 } }).unwrap();
+
+        let after = ProjectView::new(&session.project, None);
+        assert_eq!(after.effects.iter().map(|i| i.track).collect::<Vec<_>>(), vec![2, 1, 3, 4]);
+        assert_eq!(after.images.iter().map(|i| i.item.track).collect::<Vec<_>>(), vec![2, 1]);
+        assert_eq!(after.lyrics.iter().map(|i| i.item.track).collect::<Vec<_>>(), vec![2, 1, 1]);
+
+        // Save & reopen preserves the exact view rows.
+        session.save(None).unwrap();
+        let reopened = Session::open(path).unwrap();
+        let reopened_view = ProjectView::new(&reopened.project, None);
+        assert_eq!(reopened_view.effects.iter().map(|i| i.track).collect::<Vec<_>>(), vec![2, 1, 3, 4]);
+        assert_eq!(reopened_view.images.iter().map(|i| i.item.track).collect::<Vec<_>>(), vec![2, 1]);
+        assert_eq!(reopened_view.lyrics.iter().map(|i| i.item.track).collect::<Vec<_>>(), vec![2, 1, 1]);
+
+        // Undo restores lyrics back to unpinned (track 0).
+        session.apply(Edit::Undo).unwrap();
+        let undone = ProjectView::new(&session.project, None);
+        assert_eq!(undone.lyrics.iter().map(|i| i.item.track).collect::<Vec<_>>(), vec![0, 0, 0]);
     }
 }

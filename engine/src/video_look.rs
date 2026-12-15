@@ -166,6 +166,11 @@ const PICTURE: &[Setting<VideoEffects>] = &[
     setting!(echo, "Echo trails", "Effects", number |_| 0.0, 100.0, 1.0, "%"),
     setting!(mirror_h, "Mirror left to right", "Effects", Toggle),
     setting!(mirror_v, "Mirror top to bottom", "Effects", Toggle),
+    setting!(halation, "Halation", "Effects", number |_| 0.0, 100.0, 1.0, "%"),
+    setting!(light_leak, "Light leak", "Effects", number |_| 0.0, 100.0, 1.0, "%"),
+    setting!(crt_scanlines, "CRT scanlines", "Effects", number |_| 0.0, 100.0, 1.0, "%"),
+    setting!(bulge, "Bulge / pinch", "Effects", number |_| -100.0, 100.0, 1.0, "%"),
+    setting!(zoom_blur, "Zoom blur", "Effects", number |_| 0.0, 100.0, 1.0, "%"),
     setting!(edge_outline, "Neon edges", "Neon edges", Toggle),
     setting!(neon_color, "Neon color", "Neon edges", Color),
     setting!(neon_glow, "Glow", "Neon edges", number |_| 0.0, 100.0, 1.0, "%"),
@@ -392,5 +397,41 @@ mod tests {
         assert_eq!(project.shutter_angle, Some(180.0));
         assert_eq!(project.motion_samples, 12);
         assert!(project.motion_blur && project.smooth_shutter);
+    }
+
+    #[test]
+    fn wishlist_effects_round_trip_and_survive_look_presets() {
+        let mut project = Project::default();
+        let mut set = |key: &str, value: Value| apply(&mut project, Edit::SetGrade { key: key.into(), value }).unwrap();
+        assert!(set("halation", json!(75)));
+        assert!(set("light_leak", json!(60)));
+        assert!(set("crt_scanlines", json!(85)));
+        assert!(set("bulge", json!(-45)));
+        assert!(set("zoom_blur", json!(50)));
+        // Clamping at bounds reports no change when already clamped.
+        assert!(set("bulge", json!(150)));
+        assert!(!set("bulge", json!(120)));
+        assert_eq!(project.video_effects.bulge, 100.0);
+
+        let props = view(&project, None).picture.properties;
+        for (key, expected) in [
+            ("halation", json!(75.0)),
+            ("light_leak", json!(60.0)),
+            ("crt_scanlines", json!(85.0)),
+            ("bulge", json!(100.0)),
+            ("zoom_blur", json!(50.0)),
+        ] {
+            let prop = props.iter().find(|p| p.key == key).unwrap_or_else(|| panic!("missing {key}"));
+            assert_eq!(prop.section, "Effects");
+            assert_eq!(prop.value, expected);
+        }
+
+        // Applying a color look keeps all 5 wishlist effects intact.
+        assert!(apply(&mut project, Edit::ApplyLook { name: "Teal & orange".into() }).unwrap());
+        assert_eq!(project.video_effects.halation, 75.0);
+        assert_eq!(project.video_effects.light_leak, 60.0);
+        assert_eq!(project.video_effects.crt_scanlines, 85.0);
+        assert_eq!(project.video_effects.bulge, 100.0);
+        assert_eq!(project.video_effects.zoom_blur, 50.0);
     }
 }

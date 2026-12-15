@@ -137,6 +137,9 @@ pub struct Lyric {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence: Option<u8>,
+    /// True when the cue's timing was estimated rather than directly heard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated: Option<bool>,
     #[serde(default)]
     pub reviewed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -148,6 +151,9 @@ pub struct Lyric {
     pub look: Option<usize>,
     #[serde(default, skip_serializing_if = "StyleOverrides::is_empty")]
     pub look_overrides: StyleOverrides,
+    /// Timeline row chosen by dragging; None lets the timeline pack it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<u32>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -484,13 +490,16 @@ pub struct AudioTrack {
     pub muted: bool,
     pub fade_in: f64,
     pub fade_out: f64,
+    /// Timeline row chosen by dragging; None lets the timeline pack it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row: Option<u32>,
 }
 
 impl Default for AudioTrack {
     fn default() -> Self {
         Self { timeline_color: None, path: PathBuf::new(), name: "Audio".into(), start: 0.0,
             source_start: 0.0, length: 0.0, media_duration: None, volume: 0.85, speed: 1.0, muted: false,
-            fade_in: 0.0, fade_out: 0.0 }
+            fade_in: 0.0, fade_out: 0.0, row: None }
     }
 }
 
@@ -545,13 +554,16 @@ pub struct ImageOverlay {
     pub fade_ms: f64,
     pub blur: f64,
     pub keyframes: Vec<ImageKeyframe>,
+    /// Timeline row chosen by dragging; None lets the timeline pack it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<u32>,
 }
 
 impl Default for ImageOverlay {
     fn default() -> Self {
         Self { path: PathBuf::new(), name: "Image".into(), start: 0.0, end: 3.0,
             x_pct: 50.0, y_pct: 50.0, width_pct: 24.0, opacity: 100.0, rotation: 0.0, fade_ms: 0.0, blur: 0.0,
-            keyframes: Vec::new() }
+            keyframes: Vec::new(), row: None }
     }
 }
 
@@ -609,6 +621,9 @@ pub struct CinematicBars {
     pub end: f64,
     pub enter_seconds: f32,
     pub exit_seconds: f32,
+    /// Timeline row chosen by dragging; None lets the timeline pack it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<u32>,
 }
 
 impl CinematicBars {
@@ -627,7 +642,7 @@ impl CinematicBars {
 impl Default for CinematicBars {
     fn default() -> Self {
         Self { height_pct: 0.0, mode: "static".into(), start: 0.0, end: 0.0,
-            enter_seconds: 1.2, exit_seconds: 1.2 }
+            enter_seconds: 1.2, exit_seconds: 1.2, row: None }
     }
 }
 

@@ -231,7 +231,7 @@ fn styled_caption_and_panel_render_with_special_characters_in_job_path() {
     };
     project.lyrics.push(crate::model::Lyric {
         start: 0.0, end: 1.0, text: "test".into(), color: None,
-        confidence: None, reviewed: false, look: None, look_overrides: Default::default(), keyframes: Vec::new(),
+        confidence: None, estimated: None, reviewed: false, look: None, look_overrides: Default::default(), keyframes: Vec::new(), row: None,
     });
     project.style.bold = false;
     project.style.italic = true;
@@ -284,14 +284,16 @@ fn reusable_looks_render_different_faces_and_a_fading_caption_card() {
 
     project.lyrics = vec![
         Lyric {
-            start: 0.0, end: 1.0, text: "Custom".into(), confidence: None, reviewed: false,
+            start: 0.0, end: 1.0, text: "Custom".into(), confidence: None, estimated: None, reviewed: false,
             color: None, keyframes: Vec::new(), look: Some(look),
             look_overrides: StyleOverrides { uppercase: Some(true), ..Default::default() },
+            row: None,
         },
         Lyric {
-            start: 1.0, end: 2.0, text: "Main".into(), confidence: None, reviewed: false,
+            start: 1.0, end: 2.0, text: "Main".into(), confidence: None, estimated: None, reviewed: false,
             color: None, keyframes: Vec::new(), look: None,
             look_overrides: StyleOverrides::default(),
+            row: None,
         },
     ];
 
@@ -431,7 +433,7 @@ fn local_slow_motion_keeps_audio_and_output_duration() {
     project.clips.push(media::probe(&path).unwrap());
     let original=preview(&project);
     let audio=render::build_audio_graph(&project).unwrap();
-    project.slows.push(crate::slow::Range { start:0.5,end:1.5,speed:0.5 });
+    project.slows.push(crate::slow::Range { start:0.5,end:1.5,speed:0.5,row:None });
     for mode in ["frames","blend","flow"] {
         project.slow_mode=mode.into();
         let frames=preview(&project);
@@ -507,7 +509,7 @@ fn track_switches_survive_save_and_control_preview_and_export() {
     p.show_images = false;
     p.images.push(crate::model::ImageOverlay { path:temp.0.join("offline-image.png"), start:0.0, end:1.0, ..Default::default() });
     p.show_lyrics = false;
-    p.lyrics.push(crate::model::Lyric { start:0.0, end:1.0, text:"Caption".into(), color:None, confidence:None, reviewed: false, look: None, look_overrides: Default::default(), keyframes:vec![] });
+    p.lyrics.push(crate::model::Lyric { start:0.0, end:1.0, text:"Caption".into(), color:None, confidence:None, estimated:None, reviewed: false, look: None, look_overrides: Default::default(), keyframes:vec![], row: None });
     let p: Project = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
     assert_eq!(p.images.len(),1);
     assert_eq!(p.lyrics.len(),1);
@@ -603,8 +605,8 @@ fn text_effects_and_new_video_effects_render() {
         p.clips.push(crate::model::Clip { path: clip_path.clone(), name: "clip".into(), source_start: 0.0, source_end: 3.0,
             media_duration: Some(3.0), chroma_key: None, fps: 24.0, width: 640, height: 360, has_audio: false,
             timeline_start: None, track: 0, uid: 1, timeline_color: None, fade_in: 0.0, fade_out: 0.0, speed: 1.0, muted: false });
-        p.lyrics.push(crate::model::Lyric { start: 0.2, end: 2.8, text: "NEVER GIVE UP".into(), color: None, confidence: None,
-            reviewed: false, look: None, look_overrides: Default::default(), keyframes: Vec::new() });
+        p.lyrics.push(crate::model::Lyric { start: 0.2, end: 2.8, text: "NEVER GIVE UP".into(), color: None, confidence: None, estimated: None,
+            reviewed: false, look: None, look_overrides: Default::default(), keyframes: Vec::new(), row: None });
         p.style.size = 64.0;
         p.style.vertical = Some(crate::model::VerticalPosition::Middle);
         p

@@ -376,7 +376,7 @@ impl NativeEditor {
         }
         if crate::workspace_ui::button(ui, "+ New lyric line").clicked() {
             self.project.lyrics.push(model::Lyric {
-                confidence: None, reviewed: false,
+                confidence: None, estimated: None, reviewed: false,
                 color: None,
                 start: self.playhead,
                 end: self.playhead + 1.0,
@@ -384,6 +384,7 @@ impl NativeEditor {
                 keyframes: Vec::new(),
                 look: None,
                 look_overrides: Default::default(),
+                row: None,
             });
             self.lyric_selection.single(self.project.lyrics.len() - 1);
             changed = true;

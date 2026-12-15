@@ -1189,7 +1189,7 @@ mod tests {
     }
 
     fn line(start: f64, end: f64, text: &str) -> Lyric {
-        Lyric { start, end, text: text.into(), confidence: None, reviewed: false, color: None, keyframes: vec![], look: None, look_overrides: Default::default() }
+        Lyric { start, end, text: text.into(), confidence: None, estimated: None, reviewed: false, color: None, keyframes: vec![], look: None, look_overrides: Default::default(), row: None }
     }
 
     #[test]

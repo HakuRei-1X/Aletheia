@@ -593,11 +593,13 @@ mod tests {
                 end: 2.5,
                 text: "I will never forget that first day".into(),
                 confidence: None,
+                estimated: None,
                 reviewed: false,
                 color: None,
                 keyframes: vec![],
                 look: None,
                 look_overrides: Default::default(),
+                row: None,
             }];
             let mut second = p.clips[0].clone();
             second.uid = 2;

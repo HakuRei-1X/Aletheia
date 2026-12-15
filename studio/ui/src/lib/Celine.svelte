@@ -1,13 +1,14 @@
 <script lang="ts">
   // Céline's panel: real chat through the engine's AI core. Drafts are
   // previewed in the viewer and only change the project when kept.
+  import { onMount } from 'svelte';
   import type { Conversation } from './conversation';
   import ReferenceDialog from './ReferenceDialog.svelte';
   import { referenceIntent, type Lookup } from './references';
   import SafetyReport from './SafetyReport.svelte';
   import CelineSettings from './CelineSettings.svelte';
   import CelineInstall from './CelineInstall.svelte';
-  import { aiSettings } from './api';
+  import { aiSettings, onCelineStatus } from './api';
   import { liquid } from './liquid';
   import LavaLamp from './LavaLamp.svelte';
   import EditorIcon from './EditorIcon.svelte';
@@ -53,6 +54,10 @@
   let settings = $state(false);
   // Bytes to download when Céline's model isn't installed; null when she's ready.
   let missing = $state<number | null>(null);
+  onMount(() => {
+    void aiSettings().then((s) => (missing = s.download)).catch(() => {});
+    return onCelineStatus((s) => (missing = s.download));
+  });
   $effect(() => { if (!settings) void aiSettings().then((s) => (missing = s.download)).catch(() => {}); });
   const messages = $derived($conversation.messages);
   const thinking = $derived($conversation.thinking);

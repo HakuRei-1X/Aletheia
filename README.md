@@ -126,7 +126,7 @@ own license (GPL for the common Windows builds).
 ## Acknowledgements
 
 Aletheia is made by Rei, with help from AI coding assistants: Anthropic's
-Claude and OpenAI's Codex. Synced lyrics come from
+Claude, OpenAI's Codex and Google's Gemini 4 Neon (Antigravity). Synced lyrics come from
 [LRCLIB](https://lrclib.net); speech recognition is
 [whisper.cpp](https://github.com/ggml-org/whisper.cpp); Céline runs
 [Qwen2.5](https://huggingface.co/Qwen) through

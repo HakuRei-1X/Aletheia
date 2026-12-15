@@ -361,6 +361,11 @@ fn set_lyrics(app: State<'_, App>, lines: Vec<WrittenLine>) -> Result<Update, St
     cues.sort_by(|a, b| a.start.total_cmp(&b.start));
     with_session(&app, |session| {
         if session.project.lock_lyrics { return Err("The lyrics are locked.".into()); }
+        let full = session.project.full_duration();
+        if full > 0.0 { for cue in &mut cues { cue.start = cue.start.min(full); cue.end = cue.end.min(full); } }
+        for i in 1..cues.len() { let next = cues[i].start; if cues[i - 1].end > next { cues[i - 1].end = next; } }
+        cues.retain(|c| c.end - c.start >= 0.05);
+        if cues.is_empty() { return Err("Those lines don't fit inside the video.".into()); }
         replace_lyrics(session, cues);
         refresh_project(&app, session);
         Ok(update(session))
@@ -813,6 +818,7 @@ async fn transcribe_into<T>(
         let lines = speech::recognize(audio, &run, &prefs, false);
         let lines = match (published, output) {
             (Some(published), Some((mode, lead))) => lines.and_then(|heard| {
+                if heard.is_empty() { return Err("Whisper didn't hear any words.".to_string()); }
                 use sl_envy_engine::{lyric_sync, transcribe::Mode};
                 let lines = lyric_sync::parse(published.plain.as_deref(), published.synced.as_deref());
                 let mode = match mode.as_str() { "word" => Mode::Word, "line" => Mode::Line, _ => Mode::Impact };

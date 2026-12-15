@@ -21,6 +21,10 @@ pub struct Report {
     pub estimated: usize,
     /// Published lines outside this audio (another part of the song).
     pub skipped: usize,
+    /// Words placed where Whisper directly heard them.
+    pub heard_words: usize,
+    /// Words whose timing was interpolated or estimated.
+    pub estimated_words: usize,
 }
 
 /// Published lines in order. Synced lyrics keep their timestamps (a line can
@@ -37,7 +41,7 @@ pub fn parse(plain: Option<&str>, synced: Option<&str>) -> Vec<Line> {
                 times.push(time);
                 rest = after.trim_start();
             }
-            if rest.is_empty() { continue; }
+            if rest.is_empty() || (times.is_empty() && rest.starts_with('[') && rest.ends_with(']')) { continue; }
             if times.is_empty() { lines.push(Line { at: None, text: rest.to_owned() }); }
             for at in times { lines.push(Line { at: Some(at), text: rest.to_owned() }); }
         }
@@ -59,16 +63,24 @@ fn normalize(word: &str) -> String {
     word.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
-fn likeness(a: &str, b: &str) -> f64 {
+const PAIR_CACHE_LIMIT: usize = 65_536;
+const TRACE_DIAG_ANCHOR: u8 = 0;
+const TRACE_DIAG_SKIP: u8 = 1;
+const TRACE_UP: u8 = 2;
+const TRACE_LEFT: u8 = 3;
+
+fn likeness_chars(a: &[char], b: &[char], row: &mut Vec<usize>) -> f64 {
     if a == b { return 1.0; }
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for i in 1..=a.len() {
+    // Keep the shorter word as `b` so the scratch row and inner loop stay compact.
+    let (a, b) = if a.len() < b.len() { (b, a) } else { (a, b) };
+    row.clear();
+    row.extend(0..=b.len());
+    for (i, &ac) in a.iter().enumerate() {
         let mut prev = row[0];
-        row[0] = i;
-        for j in 1..=b.len() {
-            let keep = row[j];
-            row[j] = (row[j] + 1).min(row[j - 1] + 1).min(prev + usize::from(a[i - 1] != b[j - 1]));
+        row[0] = i + 1;
+        for (j, &bc) in b.iter().enumerate() {
+            let keep = row[j + 1];
+            row[j + 1] = (keep + 1).min(row[j] + 1).min(prev + usize::from(ac != bc));
             prev = keep;
         }
     }
@@ -78,29 +90,110 @@ fn likeness(a: &str, b: &str) -> f64 {
 /// For each published word, the Whisper word it lines up with, when they
 /// are close enough to trust. Skipping words on either side is allowed.
 fn anchors(heard: &[String], published: &[String]) -> Vec<Option<usize>> {
+    use std::collections::HashMap;
     let (n, m) = (heard.len(), published.len());
     let mut out = vec![None; m];
     if n == 0 || m == 0 { return out; }
-    let sub = |i: usize, j: usize| { let l = likeness(&heard[i], &published[j]); if l >= 0.999 { 0.0 } else { (1.0 - l).max(0.3) } };
+
+    // Intern words once so character arrays are allocated per unique word rather than per pair.
+    let mut vocab: HashMap<&str, u32> = HashMap::new();
+    let mut vocab_chars: Vec<Vec<char>> = Vec::new();
+    fn intern<'a>(vocab: &mut HashMap<&'a str, u32>, vocab_chars: &mut Vec<Vec<char>>, word: &'a str) -> u32 {
+        if let Some(&id) = vocab.get(word) { return id; }
+        let id = vocab_chars.len() as u32;
+        vocab.insert(word, id);
+        vocab_chars.push(word.chars().collect());
+        id
+    }
+    let heard_ids: Vec<u32> = heard.iter().map(|w| intern(&mut vocab, &mut vocab_chars, w.as_str())).collect();
+    let pub_ids: Vec<u32> = published.iter().map(|w| intern(&mut vocab, &mut vocab_chars, w.as_str())).collect();
+    let unique = vocab_chars.len();
+
+    // Cache pairwise substitution costs up to PAIR_CACHE_LIMIT unique pairs.
+    let use_flat = unique.checked_mul(unique).is_some_and(|cells| cells <= PAIR_CACHE_LIMIT);
+    let mut flat_cache = if use_flat { vec![f64::NAN; unique * unique] } else { Vec::new() };
+    let mut map_cache: HashMap<u64, f64> = if use_flat { HashMap::new() } else { HashMap::with_capacity(1024) };
+    let mut scratch: Vec<usize> = Vec::new();
+
+    let mut sub = |hi: u32, pj: u32| -> f64 {
+        if hi == pj { return 0.0; }
+        let (lo, hi_id) = if hi < pj { (hi, pj) } else { (pj, hi) };
+        if use_flat {
+            let idx = lo as usize * unique + hi_id as usize;
+            let cached = flat_cache[idx];
+            if !cached.is_nan() { return cached; }
+            let l = likeness_chars(&vocab_chars[lo as usize], &vocab_chars[hi_id as usize], &mut scratch);
+            let s = if l >= 0.999 { 0.0 } else { (1.0 - l).max(0.3) };
+            flat_cache[idx] = s;
+            return s;
+        }
+        let key = ((lo as u64) << 32) | (hi_id as u64);
+        if let Some(&cached) = map_cache.get(&key) { return cached; }
+        let l = likeness_chars(&vocab_chars[lo as usize], &vocab_chars[hi_id as usize], &mut scratch);
+        let s = if l >= 0.999 { 0.0 } else { (1.0 - l).max(0.3) };
+        if map_cache.len() < PAIR_CACHE_LIMIT { map_cache.insert(key, s); }
+        s
+    };
+
     // Skips cost less than a poor match, so only real matches pair up.
     let skip = 0.6;
-    let mut cost = vec![vec![0.0f64; m + 1]; n + 1];
-    for (i, row) in cost.iter_mut().enumerate() { row[0] = i as f64 * skip; }
-    for j in 0..=m { cost[0][j] = j as f64 * skip; }
+    let mut prev_row: Vec<f64> = (0..=m).map(|j| j as f64 * skip).collect();
+    let mut curr_row = vec![0.0f64; m + 1];
+    let mut trace = vec![0u8; n * m];
+
     for i in 1..=n {
+        let hi = heard_ids[i - 1];
+        curr_row[0] = i as f64 * skip;
+        let row_offset = (i - 1) * m;
         for j in 1..=m {
-            cost[i][j] = (cost[i - 1][j - 1] + sub(i - 1, j - 1)).min(cost[i - 1][j] + skip).min(cost[i][j - 1] + skip);
+            let s = sub(hi, pub_ids[j - 1]);
+            let diag = prev_row[j - 1] + s;
+            let up = prev_row[j] + skip;
+            let left = curr_row[j - 1] + skip;
+            let best = diag.min(up).min(left);
+            curr_row[j] = best;
+            trace[row_offset + j - 1] = if (best - diag).abs() < 1e-9 {
+                if s <= 0.34 { TRACE_DIAG_ANCHOR } else { TRACE_DIAG_SKIP }
+            } else if (best - up).abs() < 1e-9 {
+                TRACE_UP
+            } else {
+                TRACE_LEFT
+            };
         }
+        std::mem::swap(&mut prev_row, &mut curr_row);
     }
+
     let (mut i, mut j) = (n, m);
     while i > 0 && j > 0 {
-        let s = sub(i - 1, j - 1);
-        if (cost[i][j] - (cost[i - 1][j - 1] + s)).abs() < 1e-9 {
-            if s <= 0.34 { out[j - 1] = Some(i - 1); }
-            i -= 1; j -= 1;
-        } else if (cost[i][j] - (cost[i - 1][j] + skip)).abs() < 1e-9 { i -= 1; } else { j -= 1; }
+        match trace[(i - 1) * m + (j - 1)] {
+            TRACE_DIAG_ANCHOR => { out[j - 1] = Some(i - 1); i -= 1; j -= 1; }
+            TRACE_DIAG_SKIP => { i -= 1; j -= 1; }
+            TRACE_UP => { i -= 1; }
+            _ => { j -= 1; }
+        }
     }
     out
+}
+
+/// Computes honest confidence (0..=95) and whether timing was estimated for a cue,
+/// based on how many of its words were directly anchored to heard Whisper words.
+fn cue_confidence(anchored: &[bool], line_how: u8, cue_starts_line: bool) -> (u8, bool) {
+    let total = anchored.len().max(1);
+    let heard = anchored.iter().filter(|&&a| a).count();
+    let start_heard = anchored.first().copied().unwrap_or(false);
+    if heard == total {
+        return (95, false);
+    }
+    if heard == 0 {
+        let conf = if line_how == 2 && cue_starts_line { 65 } else { 50 };
+        return (conf, true);
+    }
+    let ratio = heard as f64 / total as f64;
+    let base = if start_heard { 50.0 } else if line_how == 2 && cue_starts_line { 52.0 } else { 45.0 };
+    let cap = if start_heard { 90.0 } else { 80.0 };
+    let conf = (base + (cap - base) * ratio).round().clamp(50.0, 94.0) as u8;
+    let estimated = !start_heard || heard * 2 < total;
+    (conf, estimated)
 }
 
 /// Least-squares line through (published time, heard time) pairs, refitted
@@ -221,6 +314,10 @@ pub fn sync(heard: &[Lyric], published: &[Line], range: (f64, f64), mode: Mode, 
         for k in r.clone() {
             if at[k].is_some_and(|t| t < start || t > end) { at[k] = None; }
         }
+        let anchored: Vec<bool> = r.clone().map(|k| at[k].is_some()).collect();
+        let line_heard_words = anchored.iter().filter(|&&a| a).count();
+        report.heard_words += line_heard_words;
+        report.estimated_words += anchored.len() - line_heard_words;
         at[r.start] = Some(start);
         let mut times = Vec::with_capacity(r.len());
         for k in r.clone() {
@@ -232,7 +329,6 @@ pub fn sync(heard: &[Lyric], published: &[Line], range: (f64, f64), mode: Mode, 
             times.push(t);
         }
         match how[l] { 1 => report.heard += 1, 2 => report.published += 1, _ => report.estimated += 1 }
-        let confidence = Some(match how[l] { 1 => 95, 2 => 65, _ => 50 });
         let group = match mode { Mode::Line => usize::MAX, Mode::Word => 1, Mode::Impact => 3 };
         let line_words: Vec<&str> = r.clone().map(|k| words[k].1.as_str()).collect();
         let mut i = 0;
@@ -247,11 +343,12 @@ pub fn sync(heard: &[Lyric], published: &[Line], range: (f64, f64), mode: Mode, 
             }
             let s = (times[i] - lead).max(range.0);
             let e = if j < line_words.len() { times[j] } else { end };
+            let (conf, est) = cue_confidence(&anchored[i..j], how[l], i == 0);
             out.push(Lyric {
                 start: (s * 1000.0).round() / 1000.0,
                 end: (e.max(s + 0.1) * 1000.0).round() / 1000.0,
                 text: line_words[i..j].join(" "),
-                confidence, reviewed: false, color: None, keyframes: Vec::new(), look: None, look_overrides: Default::default(),
+                confidence: Some(conf), estimated: est.then_some(true), reviewed: false, color: None, keyframes: Vec::new(), look: None, look_overrides: Default::default(), row: None,
             });
             i = j;
         }
@@ -288,6 +385,9 @@ fn bound_cues(out: &mut Vec<Lyric>, range: (f64, f64)) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             };
+            if cue.estimated == Some(true) {
+                out[i].estimated = Some(true);
+            }
         } else if end > out[i].start {
             out[i].end = end;
             i += 1;
@@ -302,17 +402,18 @@ mod tests {
     use super::*;
 
     fn heard(words: &[(&str, f64)]) -> Vec<Lyric> {
-        words.iter().map(|(w, t)| Lyric { start: *t, end: t + 0.3, text: (*w).into(), confidence: None, reviewed: false, color: None, keyframes: Vec::new(), look: None, look_overrides: Default::default() }).collect()
+        words.iter().map(|(w, t)| Lyric { start: *t, end: t + 0.3, text: (*w).into(), confidence: None, estimated: None, reviewed: false, color: None, keyframes: Vec::new(), look: None, look_overrides: Default::default(), row: None }).collect()
     }
 
     #[test]
     fn merged_cues_keep_the_lower_confidence() {
-        let cue = |start: f64, end: f64, text: &str, confidence: u8| Lyric { start, end, text: text.into(), confidence: Some(confidence), reviewed: false, color: None, keyframes: Vec::new(), look: None, look_overrides: Default::default() };
-        let mut out = vec![cue(1.0, 1.4, "guessed", 50), cue(1.03, 1.5, "heard", 95)];
+        let cue = |start: f64, end: f64, text: &str, confidence: u8, estimated: Option<bool>| Lyric { start, end, text: text.into(), confidence: Some(confidence), estimated, reviewed: false, color: None, keyframes: Vec::new(), look: None, look_overrides: Default::default(), row: None };
+        let mut out = vec![cue(1.0, 1.4, "guessed", 50, Some(true)), cue(1.03, 1.5, "heard", 95, None)];
         bound_cues(&mut out, (0.0, 10.0));
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].text, "guessed heard");
         assert_eq!(out[0].confidence, Some(50));
+        assert_eq!(out[0].estimated, Some(true));
     }
 
     #[test]
@@ -391,5 +492,115 @@ mod tests {
         let (cues, report) = sync(&whisper, &published, (0.0, 20.0), Mode::Line, 0.0).unwrap();
         assert_eq!(cues.len(), 3);
         assert_eq!(report.skipped, 1);
+    }
+
+    #[test]
+    fn honest_confidence_reflects_heard_vs_estimated_words() {
+        // Line 1: all 4 words heard -> 95%, not estimated.
+        // Line 2: only 1 of 4 words heard (the first word!) -> low confidence (< 70%), marked estimated.
+        // Line 3: 0 of 2 words heard (placed between neighbours) -> 50%, marked estimated.
+        // Line 4: all 4 words heard -> 95%, not estimated.
+        let published = parse(Some("alpha beta gamma delta\necho foxtrot golf hotel\nindia juliet\nkilo lima mike november"), None);
+        let whisper = heard(&[
+            ("alpha", 1.0), ("beta", 1.3), ("gamma", 1.6), ("delta", 1.9),
+            ("echo", 3.0),
+            ("kilo", 7.0), ("lima", 7.3), ("mike", 7.6), ("november", 7.9),
+        ]);
+        let (cues, report) = sync(&whisper, &published, (0.0, 20.0), Mode::Line, 0.0).unwrap();
+        assert_eq!(cues.len(), 4);
+        assert_eq!((cues[0].confidence, cues[0].estimated), (Some(95), None));
+        assert!(cues[1].confidence.unwrap() < 70, "1/4 matched line should not be high confidence: {:?}", cues[1].confidence);
+        assert_eq!(cues[1].estimated, Some(true));
+        assert_eq!((cues[2].confidence, cues[2].estimated), (Some(50), Some(true)));
+        assert_eq!((cues[3].confidence, cues[3].estimated), (Some(95), None));
+        assert_eq!((report.heard_words, report.estimated_words), (9, 5));
+    }
+
+    // Kept reference implementation of the original algorithm for differential testing and benchmarking.
+    fn likeness_ref(a: &str, b: &str) -> f64 {
+        if a == b { return 1.0; }
+        let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+        let mut row: Vec<usize> = (0..=b.len()).collect();
+        for i in 1..=a.len() {
+            let mut prev = row[0];
+            row[0] = i;
+            for j in 1..=b.len() {
+                let keep = row[j];
+                row[j] = (row[j] + 1).min(row[j - 1] + 1).min(prev + usize::from(a[i - 1] != b[j - 1]));
+                prev = keep;
+            }
+        }
+        1.0 - row[b.len()] as f64 / a.len().max(b.len()).max(1) as f64
+    }
+
+    fn anchors_ref(heard: &[String], published: &[String]) -> Vec<Option<usize>> {
+        let (n, m) = (heard.len(), published.len());
+        let mut out = vec![None; m];
+        if n == 0 || m == 0 { return out; }
+        let sub = |i: usize, j: usize| { let l = likeness_ref(&heard[i], &published[j]); if l >= 0.999 { 0.0 } else { (1.0 - l).max(0.3) } };
+        let skip = 0.6;
+        let mut cost = vec![vec![0.0f64; m + 1]; n + 1];
+        for (i, row) in cost.iter_mut().enumerate() { row[0] = i as f64 * skip; }
+        for j in 0..=m { cost[0][j] = j as f64 * skip; }
+        for i in 1..=n {
+            for j in 1..=m {
+                cost[i][j] = (cost[i - 1][j - 1] + sub(i - 1, j - 1)).min(cost[i - 1][j] + skip).min(cost[i][j - 1] + skip);
+            }
+        }
+        let (mut i, mut j) = (n, m);
+        while i > 0 && j > 0 {
+            let s = sub(i - 1, j - 1);
+            if (cost[i][j] - (cost[i - 1][j - 1] + s)).abs() < 1e-9 {
+                if s <= 0.34 { out[j - 1] = Some(i - 1); }
+                i -= 1; j -= 1;
+            } else if (cost[i][j] - (cost[i - 1][j] + skip)).abs() < 1e-9 { i -= 1; } else { j -= 1; }
+        }
+        out
+    }
+
+    #[test]
+    fn fast_anchors_matches_reference_on_ties_repeats_and_mixed_scripts() {
+        let s = |list: &[&str]| -> Vec<String> { list.iter().map(|w| (*w).to_owned()).collect() };
+        let cases: Vec<(&str, Vec<String>, Vec<String>)> = vec![
+            ("empty_left", s(&[]), s(&["one", "two"])),
+            ("empty_right", s(&["one", "two"]), s(&[])),
+            ("ties_equal_distance", s(&["cat", "bat", "hat", "mat", "sat"]), s(&["bat", "cat", "rat", "sat", "hat"])),
+            ("ties_skip_vs_sub", s(&["ab", "cd", "ef", "gh", "ab", "cd"]), s(&["ac", "ce", "eg", "ab", "cd", "ef"])),
+            ("repeated_chorus", s(&["la", "la", "yeah", "la", "la", "oh", "la", "la", "baby", "la"]), s(&["la", "yeah", "la", "la", "la", "oh", "la", "baby", "la", "la"])),
+            ("mixed_scripts", s(&["夜に", "駆ける", "café", "naïve", "привет", "мир", "사랑해", "glow", "123", ""]),
+                              s(&["夜に", "駈ける", "cafe", "naive", "привт", "мир", "사랑", "glows", "123", "extra"])),
+        ];
+        for (name, h, p) in cases {
+            assert_eq!(anchors(&h, &p), anchors_ref(&h, &p), "mismatch on case {name}");
+        }
+
+        // Also exercise the HashMap cache fallback (> 256 unique words).
+        let h_large: Vec<String> = (0..280).map(|i| format!("word{i:03}")).collect();
+        let p_large: Vec<String> = (0..280).map(|i| if i % 7 == 0 { format!("wrod{i:03}") } else { format!("word{i:03}") }).collect();
+        assert_eq!(anchors(&h_large, &p_large), anchors_ref(&h_large, &p_large), "mismatch on >256 unique words");
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_anchors_before_and_after() {
+        let vocab: Vec<String> = (0..180).map(|i| format!("lyric{i:03}word")).collect();
+        for size in [200usize, 600, 1200] {
+            let published: Vec<String> = (0..size).map(|i| vocab[(i * 37 + (i / 16) * 5) % vocab.len()].clone()).collect();
+            let heard: Vec<String> = (0..size).map(|i| {
+                let w = &published[(i + (i / 40)) % size];
+                if i % 11 == 0 { format!("{w}s") } else { w.clone() }
+            }).collect();
+
+            let t0 = std::time::Instant::now();
+            let expected = anchors_ref(&heard, &published);
+            let ref_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+            let t1 = std::time::Instant::now();
+            let actual = anchors(&heard, &published);
+            let fast_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+            assert_eq!(actual, expected, "differential mismatch at {size} words");
+            eprintln!("anchors({size}x{size}): ref={ref_ms:.1}ms fast={fast_ms:.1}ms speedup={:.2}x", ref_ms / fast_ms.max(0.001));
+        }
     }
 }

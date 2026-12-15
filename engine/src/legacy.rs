@@ -290,6 +290,7 @@ fn parse_style(project: &mut Project, state: &Value, notices: &mut Vec<String>) 
         end: number(s,"lboxEnd",0.0).max(0.0),
         enter_seconds: number(s,"lboxIn",1.5).clamp(0.1,6.0) as f32,
         exit_seconds: number(s,"lboxOut",1.5).clamp(0.1,6.0) as f32,
+        row: None,
     };
     match serde_json::from_value(s.clone()) {
         Ok(effects) => project.video_effects = effects,
@@ -364,7 +365,8 @@ fn convert(doc: &Value, state: &Value, video: &HashMap<String, crate::model::Cli
         let mut line = Lyric {
             start, end, text: message.to_owned(),
             confidence: cue["conf"].as_u64().map(|v| v.min(100) as u8),
-            reviewed: false, color: None, look, look_overrides, keyframes: Vec::new(),
+            estimated: None,
+            reviewed: false, color: None, look, look_overrides, keyframes: Vec::new(), row: None,
         };
         let [base_x, base_y] = project.lyric_style(&line).anchor_pct().map(f64::from);
         let individual = &cue["kf"];
@@ -401,7 +403,7 @@ fn convert(doc: &Value, state: &Value, video: &HashMap<String, crate::model::Cli
         let start=number(record,"start",0.0);
         let end=number(record,"end",0.0);
         if end>start {
-            project.slows.push(crate::slow::Range { start,end,speed:number(record,"speed",1.0).clamp(0.1,1.0) });
+            project.slows.push(crate::slow::Range { start,end,speed:number(record,"speed",1.0).clamp(0.1,1.0),row:None });
         }
     }
     project.slow_mode = match text(&doc["ui"],"slMode") { "blend"=>"blend","frames"=>"frames",_=>"flow" }.into();
@@ -441,7 +443,7 @@ fn convert(doc: &Value, state: &Value, video: &HashMap<String, crate::model::Cli
             media_duration: None,
             start:start.max(0.0),source_start:audible_in,length:if trim_end>trim {trim_end-audible_in}else{0.0},
             volume:(get(4,100.0)/100.0).clamp(0.0,2.0) as f32, speed:1.0, muted:false,
-            fade_in:(get(5,0.0) - (-start).max(0.0)).max(0.0),fade_out:get(6,0.0).max(0.0)});
+            fade_in:(get(5,0.0) - (-start).max(0.0)).max(0.0),fade_out:get(6,0.0).max(0.0),row:None});
     }
     for layer in array(&state["layers"]) {
         let uid = key(&layer["uid"]);
@@ -453,7 +455,7 @@ fn convert(doc: &Value, state: &Value, video: &HashMap<String, crate::model::Cli
             start,end,x_pct:number(layer,"x",50.0) as f32,y_pct:number(layer,"y",50.0) as f32,
             width_pct:number(layer,"size",24.0) as f32,opacity:number(layer,"opacity",100.0) as f32,
             rotation:number(layer,"rot",0.0), fade_ms:number(layer,"fade",0.0), blur:number(layer,"blur",0.0),
-            keyframes:Vec::new() };
+            keyframes:Vec::new(), row:None };
         let kf=&layer["kf"];
         for t in key_times(&[kf],&["x","y","scale","opacity","rot"],end-start) {
             overlay.keyframes.push(ImageKeyframe {time:t,

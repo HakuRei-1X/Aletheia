@@ -6,6 +6,9 @@ pub struct Range {
     pub start: f64,
     pub end: f64,
     pub speed: f64,
+    /// Timeline row chosen by dragging; None lets the timeline pack it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<u32>,
 }
 
 pub fn available_interval(project: &Project, at: f64) -> Option<(f64, f64)> {
@@ -47,6 +50,7 @@ pub fn add_range(project: &mut Project, at: f64) -> bool {
         start,
         end,
         speed: 0.5,
+        row: None,
     });
     project.slows.sort_by(|a, b| a.start.total_cmp(&b.start));
     true
@@ -83,6 +87,7 @@ pub fn velocity_ramp(project: &mut Project, at: f64) -> bool {
                 start,
                 end: stop,
                 speed,
+                row: None,
             });
         }
     }
@@ -222,16 +227,19 @@ mod tests {
             start: 0.0,
             end: 0.01,
             speed: 0.5,
+            row: None,
         });
         p.slows.push(Range {
             start: 0.1,
             end: 0.7,
             speed: 1.0,
+            row: None,
         });
         p.slows.push(Range {
             start: 5.0,
             end: 6.0,
             speed: 0.5,
+            row: None,
         });
         assert!(!affects_picture(&p));
         assert!(add_range(&mut p, 1.0));
@@ -283,6 +291,7 @@ mod tests {
             start: 0.0,
             end: 2.0,
             speed: 4.0,
+            row: None,
         }];
         let fast = render(&p);
         let frames: Vec<_> = fast.chunks_exact(64 * 64 * 3 / 2).collect();

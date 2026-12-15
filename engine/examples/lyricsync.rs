@@ -6,7 +6,7 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let words: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(&a[1]).unwrap()).unwrap();
     let heard: Vec<Lyric> = words.iter().map(|w| Lyric { start: w["start"].as_f64().unwrap(), end: w["end"].as_f64().unwrap(),
-        text: w["text"].as_str().unwrap().into(), confidence: None, reviewed: false, color: None, keyframes: Vec::new(), look: None, look_overrides: Default::default() }).collect();
+        text: w["text"].as_str().unwrap().into(), confidence: None, estimated: None, reviewed: false, color: None, keyframes: Vec::new(), look: None, look_overrides: Default::default(), row: None }).collect();
     let lrc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&a[2]).unwrap()).unwrap();
     let synced = lrc["syncedLyrics"].as_str();
     let plain = lrc["plainLyrics"].as_str().map(str::to_owned).or_else(|| synced.map(|s| s.lines().map(|l| l.split_once(']').map_or(l, |x| x.1).trim()).collect::<Vec<_>>().join("\n")));

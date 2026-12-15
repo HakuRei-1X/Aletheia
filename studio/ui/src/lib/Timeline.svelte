@@ -54,10 +54,11 @@
   type Lane = { id: string; name: string; top: number; height: number; rowHeight: number; placed: Placed[]; fill: string; text: string };
 
   /// Rows: clips use their track; other items take the first free row.
-  function pack(items: Item[], byTrack: boolean): { placed: Placed[]; rows: number } {
+  function pack(items: Item[], byTrack: boolean, oneBased = false): { placed: Placed[]; rows: number } {
+    const at = (item: Item) => oneBased ? Math.max(0, item.track - 1) : item.track;
     if (byTrack) {
-      const rows = Math.min(8, Math.max(1, ...items.map((i) => i.track + 1)));
-      return { placed: items.map((item) => ({ item, row: Math.min(item.track, 7) })), rows };
+      const rows = Math.min(8, Math.max(1, ...items.map((i) => at(i) + 1)));
+      return { placed: items.map((item) => ({ item, row: Math.min(at(item), 7) })), rows };
     }
     const ends: number[] = [];
     const placed = [...items].sort((a, b) => a.start - b.start).map((item) => {
@@ -75,14 +76,14 @@
     const video = project.clip_order?.map(index => clips[index]) ?? clips;
     const spec: Spec[] = [
       ['V1', 'Video', video, true, Math.round(44 * videoHeight / 176), '#2b5f8f', '#eaf2fa'],
-      ...(project.effects.length ? [['FX', 'Effects', project.effects, false, 22, '#8a5a1e', '#fff1dc'] as Spec] : []),
-      ...(project.images.length ? [['I1', 'Images', project.images, false, 26, '#5a4a86', '#efeaff'] as [string, string, Item[], boolean, number, string, string]] : []),
-      ['T1', 'Lyrics', project.lyrics, false, 28, '#6e263d', '#fbe9ef'],
-      ['A1', 'Music', project.audio, false, Math.round(44 * audioHeight / 48), '#2f7a53', '#e6f7ec'],
+      ...(project.effects.length ? [['FX', 'Effects', project.effects, project.effects.some((i) => i.track > 0), 22, '#8a5a1e', '#fff1dc'] as Spec] : []),
+      ...(project.images.length ? [['I1', 'Images', project.images, project.images.some((i) => i.track > 0), 26, '#5a4a86', '#efeaff'] as Spec] : []),
+      ['T1', 'Lyrics', project.lyrics, project.lyrics.some((i) => i.track > 0), 28, '#6e263d', '#fbe9ef'],
+      ['A1', 'Music', project.audio, project.audio.some((i) => i.track > 0), Math.round(44 * audioHeight / 48), '#2f7a53', '#e6f7ec'],
     ];
     let top = RULER;
     return spec.map(([id, name, items, byTrack, rowHeight, fill, text]) => {
-      const { placed, rows } = pack(items, byTrack);
+      const { placed, rows } = pack(items, byTrack, id !== 'V1');
       const height = rows * rowHeight + 6;
       const lane = { id, name, top, height, rowHeight, placed, fill, text };
       top += height;
@@ -153,7 +154,7 @@
   let canvas: HTMLCanvasElement | undefined = $state();
   let zoom = $state(0); // pixels per second, 0 = fit
   let scroll = $state(0); // seconds at the left edge
-  let override = $state<{ id: ItemId; start: number; end: number; snapped: [number, string] | null } | null>(null);
+  let override = $state<{ id: ItemId; start: number; end: number; snapped: [number, string] | null; rows?: number } | null>(null);
   // After a release, the dragged position (and fade) stays drawn until the
   // edited project arrives; dropping it at once flashed the old place.
   // Reactive, so an Undo right after a drag repaints as soon as the project arrives.
@@ -197,6 +198,37 @@
   }
 
   const chosenSet = $derived(new Set(chosenLines));
+  let chosenKind = $state<'clip' | 'audio' | null>(null);
+  let chosenIndices = $state<number[]>([]);
+  let itemAnchor = $state<number | null>(null);
+  const chosenItemSet = $derived(new Set(chosenIndices));
+  function isMultiItem(id: ItemId | null): boolean {
+    return !!id && (id.kind === 'clip' || id.kind === 'audio') && chosenKind === id.kind && chosenItemSet.has(id.index) && chosenIndices.length > 1;
+  }
+  $effect(() => {
+    if (!project || (selected?.kind !== 'clip' && selected?.kind !== 'audio')) {
+      if (chosenIndices.length) { chosenKind = null; chosenIndices = []; itemAnchor = null; }
+      return;
+    }
+    const available = new Set(
+      (selected.kind === 'clip' ? project.clips : project.audio)
+        .flatMap((it) => it.id?.kind === selected!.kind ? [it.id.index] : [])
+    );
+    if (chosenKind !== selected.kind) {
+      chosenKind = selected.kind;
+      chosenIndices = available.has(selected.index) ? [selected.index] : [];
+      itemAnchor = available.has(selected.index) ? selected.index : null;
+      return;
+    }
+    const valid = chosenIndices.filter((i) => available.has(i));
+    if (!valid.includes(selected.index) && available.has(selected.index)) {
+      chosenIndices = [selected.index];
+      itemAnchor = selected.index;
+    } else if (valid.length !== chosenIndices.length) {
+      chosenIndices = valid;
+      if (itemAnchor !== null && !available.has(itemAnchor)) itemAnchor = valid[0] ?? null;
+    }
+  });
   let marquee = $state<{ x0:number; x1:number; top:number; bottom:number } | null>(null);
   const groupShift = $derived.by(() => {
     if (!project || override?.id.kind !== 'lyric' || !chosenSet.has(override.id.index) || chosenLines.length < 2) return null;
@@ -206,12 +238,15 @@
   });
   function box(lane: Lane, placed: Placed) {
     const id = placed.item.id;
-    const moving = id?.kind === 'lyric' && chosenSet.has(id.index) && groupShift !== null
+    const grouped = id?.kind === 'lyric' && chosenSet.has(id.index) && groupShift !== null;
+    const groupedItems = !!override && isMultiItem(override.id) && id?.kind === override.id.kind && chosenItemSet.has(id.index);
+    const moving = grouped
       ? { start: placed.item.start + groupShift, end: placed.item.end + groupShift }
-      : override && same(override.id, id) ? override : null;
+      : !groupedItems && override && same(override.id, id) ? override : null;
     const start = moving ? moving.start : placed.item.start;
     const end = moving ? moving.end : placed.item.end;
-    const top = lane.top + 3 + placed.row * lane.rowHeight;
+    const lift = override && (grouped || groupedItems || same(override.id, id)) ? override.rows ?? 0 : 0;
+    const top = lane.top + 3 + Math.max(0, placed.row + lift) * lane.rowHeight;
     return { x0: x(start), x1: x(end), top, h: lane.rowHeight - 4 };
   }
 
@@ -225,7 +260,7 @@
     g.clearRect(0, 0, width, height);
     if (!project) return;
     // The playhead is a separate layer, so playback doesn't repaint the lanes.
-    void scroll; void pps; void override; void selected; void mediaRevision;
+    void scroll; void pps; void override; void selected; void chosenKind; void chosenIndices; void mediaRevision;
 
     // The timeline's own floor, then each lane in its colour.
     g.fillStyle = '#121215';
@@ -284,7 +319,9 @@
         const end = moving ? moving.end : item.end;
         const source = item.id?.kind === 'clip' && project.clip_sources?.[item.id.index];
         const strip = source && strips.get(source.path);
-        const selectedItem = same(selected, item.id) || (item.id?.kind === 'lyric' && chosenSet.has(item.id.index));
+        const selectedItem = same(selected, item.id)
+          || (item.id?.kind === 'lyric' && chosenSet.has(item.id.index))
+          || (!!item.id && item.id.kind === chosenKind && chosenItemSet.has(item.id.index));
         // Use a separate path so waveform and fade drawing cannot change the selection outline.
         const outline = new Path2D();
         outline.roundRect(x0 + 1, top, w, h, Math.min(4, w / 2));
@@ -420,12 +457,40 @@
     return null;
   }
 
+  function laneFor(id: ItemId): Lane | undefined {
+    const laneId = id.kind === 'clip' ? 'V1' : id.kind === 'audio' ? 'A1' : id.kind === 'image' ? 'I1' : id.kind === 'lyric' ? 'T1' : 'FX';
+    return lanes.find((l) => l.id === laneId);
+  }
+
+  // Rows an item may move by: stay inside the 8 rows its lane can hold.
+  function clampRows(id: ItemId, raw: number) {
+    const minLaneRow = id.kind === 'audio' && project?.audio.some((i) => !i.id) ? 1 : 0;
+    if (id.kind === 'lyric' && chosenSet.has(id.index) && chosenLines.length > 1) {
+      const lane = lanes.find((l) => l.id === 'T1');
+      const rows = lane ? lane.placed.filter((p) => p.item.id && chosenSet.has(p.item.id.index)).map((p) => p.row) : [];
+      if (rows.length) return Math.max(-Math.min(...rows), Math.min(7 - Math.max(...rows), raw));
+    }
+    if (isMultiItem(id)) {
+      const lane = laneFor(id);
+      const rows = lane ? lane.placed.filter((p) => p.item.id?.kind === id.kind && chosenItemSet.has(p.item.id.index)).map((p) => p.row) : [];
+      if (rows.length) {
+        const low = Math.min(0, minLaneRow - Math.min(...rows));
+        const high = Math.max(0, 7 - Math.max(...rows));
+        return Math.max(low, Math.min(high, raw));
+      }
+    }
+    const row = lanes.flatMap((l) => l.placed).find((p) => p.item.id && same(p.item.id, id))?.row ?? minLaneRow;
+    const low = Math.min(0, minLaneRow - row);
+    const high = Math.max(0, 7 - row);
+    return Math.max(low, Math.min(high, raw));
+  }
+
   type Gesture =
     | { kind: 'scrub' }
     | { kind: 'pan'; grab: number }
     | { kind: 'marquee'; x: number; y: number; lane: Lane; project: ProjectView }
     | { kind: 'fade'; id: ItemId; originX: number; hit: FadeHit; project: ProjectView }
-    | { kind: 'drag'; id: ItemId; handle: Handle; originX: number; originY: number; moved: boolean; seq: number; project: ProjectView };
+    | { kind: 'drag'; id: ItemId; handle: Handle; originX: number; originY: number; rows: number; moved: boolean; seq: number; project: ProjectView };
   let gesture: Gesture | null = null;
   let seq = 0;
 
@@ -490,13 +555,26 @@
           if (toggle || event.shiftKey) return;
         } else selected = id;
         if (project.tracks?.lock_lyrics) return;
+      } else if (id.kind === 'clip' || id.kind === 'audio') {
+        const toggle = event.ctrlKey || event.metaKey;
+        const sameKind = chosenKind === id.kind;
+        if (toggle || event.shiftKey || !sameKind || !chosenItemSet.has(id.index) || found.handle !== 'body' || found.fade) {
+          const pool = id.kind === 'clip' ? project.clips : project.audio;
+          const available = pool.flatMap((it) => it.id?.kind === id.kind ? [it.id.index] : []);
+          const next = pickLine(sameKind ? chosenIndices : [], sameKind ? itemAnchor : null, id.index, available, toggle, event.shiftKey);
+          chosenKind = next.indices.length ? id.kind : null;
+          chosenIndices = next.indices;
+          itemAnchor = next.anchor;
+          selected = next.active === null ? null : { kind: id.kind, index: next.active };
+          if (toggle || event.shiftKey) return;
+        } else selected = id;
       } else selected = id;
       if (found.fade) {
         gesture = { kind: 'fade', id: found.item.id, originX: px, hit: found.fade, project };
         hoverTip = '';
         return;
       }
-      gesture = { kind: 'drag', id: found.item.id, handle: found.handle, originX: px, originY: py, moved: false, seq: 0, project };
+      gesture = { kind: 'drag', id: found.item.id, handle: found.handle, originX: px, originY: py, rows: 0, moved: false, seq: 0, project };
       return;
     }
     if (found) return;
@@ -540,13 +618,25 @@
       fadePreview = { id: gesture.id, values: dragFade(values, side, (px - gesture.originX) / scale, length), side };
       return;
     }
-    if (!gesture.moved && Math.abs(px - gesture.originX) < 3) return;
+    if (gesture.handle === 'body') {
+      const step = laneFor(gesture.id)?.rowHeight ?? 44;
+      gesture.rows = clampRows(gesture.id, Math.round((py - gesture.originY) / step));
+    }
+    if (gesture.handle === 'body' && isMultiItem(gesture.id)) {
+      if (!gesture.moved && !gesture.rows) return;
+      gesture.moved = true;
+      const id = gesture.id;
+      const item = (id.kind === 'clip' ? project.clips : project.audio).find((i) => same(i.id, id));
+      if (item) override = { id, start: item.start, end: item.end, snapped: null, rows: gesture.rows };
+      return;
+    }
+    if (!gesture.moved && Math.abs(px - gesture.originX) < 3 && !gesture.rows) return;
     gesture.moved = true;
     const mine = (gesture.seq = ++seq);
     const g = gesture;
     try {
       const result = await dragResult(g, px, event.altKey);
-      if (gesture === g && g.seq === mine) override = { id: g.id, start: result.start, end: result.end, snapped: result.snapped };
+      if (gesture === g && g.seq === mine) override = { id: g.id, start: result.start, end: result.end, snapped: result.snapped, rows: g.rows };
     } catch { /* the item went away; the release ignores it */ }
   }
 
@@ -583,19 +673,30 @@
         onedit({ op: 'fade', item: g.id, incoming: !side, seconds });
       } else fadePreview = null;
     } else if (g?.kind === 'fade') fadePreview = null;
-    // Dragging a video clip up or down moves it to another video track (higher tracks cover lower ones).
-    const rowStep = lanes[0]?.rowHeight ?? 44;
-    const trackDelta = g?.kind === 'drag' && g.id.kind === 'clip' && g.handle === 'body' ? Math.round((local(event).py - g.originY) / rowStep) : 0;
+    // Dragging an item up or down moves it to another row in its lane.
+    const rowStep = (g?.kind === 'drag' ? laneFor(g.id) : undefined)?.rowHeight ?? 44;
+    const trackDelta = g?.kind === 'drag' && g.handle === 'body' ? clampRows(g.id, Math.round((local(event).py - g.originY) / rowStep)) : 0;
+    if (g?.kind === 'drag' && g.handle === 'body' && isMultiItem(g.id)) {
+      if (g.project === project && trackDelta !== 0) {
+        const item = (g.id.kind === 'clip' ? project.clips : project.audio).find((i) => same(i.id, g.id));
+        if (item) {
+          override = { id: g.id, start: item.start, end: item.end, snapped: null, rows: trackDelta };
+          hold();
+        }
+        onedit({ op: 'moverows', items: chosenIndices.map((index) => ({ kind: g.id.kind, index })), delta: trackDelta });
+      } else override = null;
+      return;
+    }
     if (g?.kind === 'drag' && g.project === project && (Math.abs(local(event).px - g.originX) >= 3 || trackDelta !== 0)) {
       // The last asynchronous move can arrive after pointerup. Resolve the actual release position.
       try {
         const { start, end, snapped } = await dragResult(g, local(event).px, event.altKey);
         if (g.project !== project) { override = null; return; }
-        override = { id: g.id, start, end, snapped: null };
+        override = { id: g.id, start, end, snapped: null, rows: trackDelta };
         void snapped;
         hold();
         if (g.id.kind === 'lyric' && g.handle === 'body' && chosenSet.has(g.id.index) && chosenLines.length > 1) {
-          onedit({ op:'lyrics', action:{ kind:'shift', indices: chosenLines, seconds:start - project.lyrics[g.id.index].start } });
+          onedit({ op: 'lyrics', action: { kind: 'shift', indices: chosenLines, seconds: start - project.lyrics[g.id.index].start, row_delta: trackDelta || undefined } });
         } else onedit({ op: 'times', item: g.id, start, end, track_delta: trackDelta || undefined });
       } catch { override = null; /* project closed during release */ }
     } else override = null;

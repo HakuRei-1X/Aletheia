@@ -117,7 +117,8 @@
   const locked = $derived(!!project.tracks?.lock_lyrics);
   const lines = $derived(project.lyrics.map((cue, index) => ({ cue, index })).filter(({ cue }) =>
     filter === 'all' || (filter === 'unreviewed' && !cue.reviewed) ||
-    (filter === 'confidence' && !cue.reviewed && cue.confidence != null && cue.confidence < 70)));
+    (filter === 'confidence' && !cue.reviewed && cue.confidence != null && cue.confidence < 70) ||
+    (filter === 'estimated' && !cue.reviewed && !!cue.estimated)));
   const activeLine = $derived(selected?.kind === 'lyric' ? project.lyrics[selected.index] : null);
   const indices = $derived(chosenLines.length ? chosenLines : selected?.kind === 'lyric' ? [selected.index] : []);
 
@@ -347,7 +348,7 @@
     {#if transcribing}<p class="busy" role="status">Transcribing audio…</p>{/if}
     {#if whisperMessage}<p class="note" role="status">{whisperMessage}</p>{/if}
     {#if transcript}
-      <p class="note">{transcript.count} {synced ? 'synced' : 'generated'} {transcript.count === 1 ? 'line' : 'lines'}. Applying replaces the current lyrics.{synced ? ' Lines Whisper could not hear were placed from the published timing; the Low confidence filter shows them.' : ''}{transcript.skipped ? ` ${transcript.skipped} published ${transcript.skipped === 1 ? 'line falls' : 'lines fall'} outside this audio and ${transcript.skipped === 1 ? 'was' : 'were'} left out.` : ''}</p>
+      <p class="note">{transcript.count} {synced ? 'synced' : 'generated'} {transcript.count === 1 ? 'line' : 'lines'}. Applying replaces the current lyrics.{synced ? ' Lines Whisper could not hear were placed from the published timing; the Estimated and Low confidence filters show them.' : ''}{transcript.skipped ? ` ${transcript.skipped} published ${transcript.skipped === 1 ? 'line falls' : 'lines fall'} outside this audio and ${transcript.skipped === 1 ? 'was' : 'were'} left out.` : ''}</p>
       <ol class="draft">
         {#each transcript.lines as line}
           <li><span class="at">{shortTime(line.start)}</span> {line.text}</li>
@@ -399,7 +400,7 @@
   <div class="actions editor-actions">
     <label>Filter
       <select bind:value={filter} onchange={clearSelection}>
-        <option value="all">All</option><option value="unreviewed">Unreviewed</option><option value="confidence">Low confidence</option>
+        <option value="all">All</option><option value="unreviewed">Unreviewed</option><option value="confidence">Low confidence</option><option value="estimated">Estimated</option>
       </select>
     </label>
     <button class="ib" onclick={selectVisible} disabled={!lines.length}>Select visible</button>
@@ -413,6 +414,7 @@
         <button aria-pressed={indices.includes(index)} onclick={(event) => pick(index, event)}>
           <span class="at">{shortTime(cue.start)}</span><span>{cue.name || 'Empty line'}</span>
           {#if cue.reviewed}<span class="review-state">Reviewed</span>
+          {:else if cue.estimated}<span class="review-state">Estimated{cue.confidence != null ? ` · ${cue.confidence}%` : ''}</span>
           {:else if cue.confidence != null}<span class="review-state">{cue.confidence}%</span>{/if}
         </button>
       </li>

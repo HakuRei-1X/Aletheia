@@ -236,6 +236,7 @@ mod tests {
             start: 1.,
             end: 3.,
             speed: 0.75,
+            row: None,
         });
         project
     }

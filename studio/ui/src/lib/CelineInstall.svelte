@@ -9,14 +9,31 @@
   let error = $state('');
   const size = (n: number) => n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`;
 
-  onMount(() => onCelineDownload((progress) => { if (fetching) fetching = progress; }));
+  onMount(() => onCelineDownload((progress) => {
+    if (progress.id !== 'celine') return;
+    if (progress.stage === 'download' || progress.stage === 'verify') {
+      error = '';
+      fetching = progress;
+    } else {
+      fetching = null;
+      if (progress.stage === 'error' || progress.stage === 'cancelled') {
+        error = progress.error ?? (progress.stage === 'cancelled' ? 'Download cancelled.' : 'The download failed.');
+      } else {
+        error = '';
+      }
+    }
+  }));
 
   async function start() {
     error = '';
     fetching = { id: 'celine', done: 0, total: bytes, stage: 'download' };
-    try { ondone(await downloadCelineModel()); }
-    catch (e) { error = String(e); }
-    finally { fetching = null; }
+    try {
+      ondone(await downloadCelineModel());
+      fetching = null;
+    } catch (e) {
+      fetching = null;
+      error = String(e);
+    }
   }
 </script>
 

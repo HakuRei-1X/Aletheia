@@ -98,8 +98,8 @@ mod tests {
     use super::*;
     #[test]
     fn keyframes_split_duration_correctly() {
-        let mut line = Lyric { confidence: None, reviewed: false, color: None, start: 2.0, end: 4.0,
-            text: "TEST".into(), look: None, look_overrides: Default::default(), keyframes: vec![] };
+        let mut line = Lyric { confidence: None, estimated: None, reviewed: false, color: None, start: 2.0, end: 4.0,
+            text: "TEST".into(), look: None, look_overrides: Default::default(), keyframes: vec![], row: None };
         line.keyframes.push(LyricKeyframe { time: 0.0, x_pct: 10.0,
             easing: "inout".into(), ..Default::default() });
         line.keyframes.push(LyricKeyframe { time: 1.0, x_pct: 50.0,
@@ -113,10 +113,10 @@ mod tests {
     }
     #[test]
     fn hold_ease_jumps_at_next_key() {
-        let line = Lyric { confidence: None, reviewed: false, color: None, start: 0.0, end: 2.0, text: "HOLD".into(),
+        let line = Lyric { confidence: None, estimated: None, reviewed: false, color: None, start: 0.0, end: 2.0, text: "HOLD".into(),
             look: None, look_overrides: Default::default(), keyframes: vec![LyricKeyframe { time: 0.0, x_pct: 10.0,
                 easing: "hold".into(), ..Default::default() },
-                LyricKeyframe { time: 1.0, x_pct: 90.0, ..Default::default() }] };
+                LyricKeyframe { time: 1.0, x_pct: 90.0, ..Default::default() }], row: None };
         let parts = motion_slices(&line, &[]);
         assert!((parts[0].3.x_pct - 10.0).abs() < 1e-5);
         assert!((parts[1].2.x_pct - 90.0).abs() < 1e-5);

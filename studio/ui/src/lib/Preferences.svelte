@@ -68,6 +68,19 @@
     };
   });
 
+  type DiscordPrefs = Prefs & { discord_presence?: boolean; discord_reset_timer?: boolean };
+
+  function discordFlag(field: 'discord_presence' | 'discord_reset_timer', fallback: boolean): boolean {
+    const current = view?.prefs as DiscordPrefs | undefined;
+    return current?.[field] ?? fallback;
+  }
+
+  function saveDiscord(field: 'discord_presence' | 'discord_reset_timer', value: boolean) {
+    if (!view) return;
+    (view.prefs as DiscordPrefs)[field] = value;
+    void persist(setPreferences({ [field]: value } as Partial<Prefs>));
+  }
+
   function save<K extends keyof Prefs>(field: K, value: Prefs[K]) {
     if (!view) return;
     view.prefs[field] = value;
@@ -232,6 +245,13 @@
       </label>
       <label class="check"><input type="checkbox" checked={view.prefs.hardware_export}
         onchange={(event) => save('hardware_export', event.currentTarget.checked)} /> Use hardware encoding when available</label>
+
+      <h4>Discord</h4>
+      <label class="check"><input type="checkbox" checked={discordFlag('discord_presence', true)}
+        onchange={(event) => saveDiscord('discord_presence', event.currentTarget.checked)} /> Show activity on Discord</label>
+      <label class="check"><input type="checkbox" checked={discordFlag('discord_reset_timer', false)}
+        disabled={!discordFlag('discord_presence', true)}
+        onchange={(event) => saveDiscord('discord_reset_timer', event.currentTarget.checked)} /> Restart Discord timer on activity change</label>
 
       <h4>Look</h4>
       <div class="field">Title bar

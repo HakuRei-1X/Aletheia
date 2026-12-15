@@ -25,6 +25,8 @@ pub struct Session {
 #[serde(tag = "op", rename_all = "lowercase")]
 pub enum Edit {
     Times { item: Item, start: f64, end: f64, #[serde(default)] track_delta: i32 },
+    /// Moves several video clips or audio tracks between rows as one undoable edit.
+    MoveRows { items: Vec<Item>, delta: i32 },
     Split { at: f64, snap_beats: bool, beat_track: Option<usize> },
     Delete { item: Item },
     Timeline { item: Item, action: TimelineAction },
@@ -114,6 +116,7 @@ fn timeline_action(p: &mut Project, item: Item, action: TimelineAction) -> Resul
         (Item::Audio(i), Duplicate) => {
             let mut track = p.audio_tracks[i].clone();
             track.timeline_color = None;
+            track.row = None;
             p.audio_tracks.push(track);
         }
         (Item::Audio(i), Cut { at }) => {
@@ -128,11 +131,13 @@ fn timeline_action(p: &mut Project, item: Item, action: TimelineAction) -> Resul
             right.fade_in = 0.0;
             right.fade_out = right.fade_out.min(right.length);
             right.timeline_color = None;
+            right.row = None;
             p.audio_tracks.push(right);
         }
         (Item::Cinema(i), action @ (Duplicate | Cut { .. })) => {
             let bars = p.cinema_mut(i).ok_or("That range is gone.")?;
             let mut copy = bars.clone();
+            copy.row = None;
             if let Cut { at } = action {
                 bars.end = at;
                 copy.start = at;
@@ -157,7 +162,7 @@ pub enum LyricEdit {
     Add { at: f64 },
     Merge { indices: Vec<usize> },
     Delete { indices: Vec<usize> },
-    Shift { indices: Vec<usize>, seconds: f64 },
+    Shift { indices: Vec<usize>, seconds: f64, #[serde(default)] row_delta: i32 },
     Stretch { indices: Vec<usize>, factor: f64 },
     Review { indices: Vec<usize>, reviewed: bool },
     AssignLook { indices: Vec<usize>, look: Option<usize> },
@@ -289,10 +294,20 @@ impl Session {
                 if !item.exists(p) { return Err("That item is gone.".into()); }
                 if matches!(item, Item::Lyric(_)) && p.lock_lyrics { return Err("The lyrics are locked.".into()); }
                 if !(start.is_finite() && end.is_finite() && end > start) { return Err("Those times don't work.".into()); }
+                if track_delta != 0 { pin_lane_rows(p, item); }
                 item.assign(p, start, end);
-                if let Item::Clip(i) = item {
-                    if track_delta != 0 { p.clips[i].track = (p.clips[i].track.min(7) as i32 + track_delta).clamp(0, 7) as u32; }
+                if track_delta != 0 {
+                    match item {
+                        Item::Clip(i) => p.clips[i].track = (p.clips[i].track.min(7) as i32 + track_delta).clamp(0, 7) as u32,
+                        Item::Audio(i) => move_audio_row(p, i, track_delta),
+                        Item::Image(i) => move_image_row(p, i, track_delta),
+                        Item::Lyric(i) => move_lyric_row(p, i, track_delta),
+                        Item::Adjustment(_) | Item::Slow(_) | Item::Cinema(_) => move_effect_row(p, item, track_delta),
+                    }
                 }
+            }
+            Edit::MoveRows { items, delta } => {
+                if !move_group_rows(p, &items, delta)? { return Ok(false); }
             }
             Edit::Fade { item, incoming, seconds } => {
                 if !item.exists(p) || !seconds.is_finite() { return Err("Invalid fade.".into()); }
@@ -598,7 +613,7 @@ fn edit_lyrics(project: &mut Project, action: LyricEdit) -> Result<bool, String>
             if !at.is_finite() { return Err("Choose a valid time for the lyric.".into()); }
             let start = at.clamp(0.0, 36000.0);
             lines.push(Lyric { start, end: start + 1.0, text: String::new(), reviewed: false,
-                keyframes: Vec::new(), color: None, confidence: None, look: None, look_overrides: Default::default() });
+                keyframes: Vec::new(), color: None, confidence: None, estimated: None, look: None, look_overrides: Default::default(), row: None });
             lines.sort_by(|a, b| a.start.total_cmp(&b.start));
             return Ok(true);
         }
@@ -616,9 +631,12 @@ fn edit_lyrics(project: &mut Project, action: LyricEdit) -> Result<bool, String>
         }
         LyricEdit::Delete { .. } => selection.delete(lines),
         LyricEdit::Stretch { factor, .. } => return selection.stretch(lines, factor),
-        LyricEdit::Shift { seconds, .. } => {
+        LyricEdit::Shift { seconds, row_delta, .. } => {
             if !seconds.is_finite() || seconds.abs() > 36000.0 { return Err("Enter a valid time shift.".into()); }
-            return Ok(selection.shift(lines, seconds));
+            if row_delta != 0 { pin_lyric_rows(lines); }
+            let shifted = selection.shift(lines, seconds);
+            let moved = if row_delta != 0 { move_lyric_group_rows(lines, &selection, row_delta) } else { false };
+            return Ok(shifted || moved);
         }
         LyricEdit::Review { reviewed, .. } => {
             let mut changed = false;
@@ -1063,5 +1081,563 @@ mod tests {
         let reopened = Session::open(path).unwrap();
         assert_eq!(reopened.project.lyrics[0].start, 1.25);
         assert_eq!(s.history.save_status(true), "Saved locally");
+    }
+}
+
+fn ranges_overlap(a: (f64, f64), b: (f64, f64)) -> bool {
+    a.0 < b.1 - 1e-6 && b.0 < a.1 - 1e-6
+}
+
+/// Packs items into 8 rows (`0..=7`). Pinned items stay on their chosen row;
+/// unpinned items take the first row with room at their time. `offset` reserves
+/// leading rows (e.g. row 0 for the main song on the audio lane).
+fn pack_rows(items: &[(Option<u32>, Option<(f64, f64)>)], offset: usize) -> Vec<u32> {
+    let mut busy: Vec<Vec<(f64, f64)>> = vec![vec![]; 8 + offset];
+    for lane in busy.iter_mut().take(offset) { lane.push((0.0, f64::MAX)); }
+    let mut rows = vec![0u32; items.len()];
+    for (i, &(pinned, span)) in items.iter().enumerate() {
+        if let (Some(row), Some(span)) = (pinned, span) {
+            let clamped = row.min(7);
+            busy[clamped as usize + offset].push(span);
+            rows[i] = clamped;
+        }
+    }
+    let mut order: Vec<usize> = (0..items.len()).filter(|&i| items[i].0.is_none()).collect();
+    order.sort_by(|&a, &b| {
+        let s = |i: usize| items[i].1.map(|r| r.0).unwrap_or(0.0);
+        s(a).total_cmp(&s(b))
+    });
+    for i in order {
+        let Some((start, end)) = items[i].1 else { continue };
+        let lane = busy.iter()
+            .position(|row| row.iter().all(|&(a, b)| b <= start + 1e-6 || a >= end - 1e-6))
+            .unwrap_or(busy.len() - 1);
+        busy[lane].push((start, end));
+        rows[i] = lane.saturating_sub(offset).min(7) as u32;
+    }
+    rows
+}
+
+/// Rows the audio lane shows: a chosen row stays put, anything else takes the
+/// first row with room at its time (the main song, when there is one, fills row 0).
+pub fn audio_rows(p: &Project) -> Vec<u32> {
+    let full = p.full_duration();
+    let off = usize::from(p.song.is_some());
+    let items: Vec<_> = p.audio_tracks.iter().map(|t| (t.row, t.range(full))).collect();
+    pack_rows(&items, off)
+}
+
+/// Rows the images lane shows: pinned images stay put, others pack into free rows.
+pub fn image_rows(p: &Project) -> Vec<u32> {
+    let items: Vec<_> = p.images.iter().map(|img| (img.row, p.image_range(img))).collect();
+    pack_rows(&items, 0)
+}
+
+fn lyric_rows_for(lines: &[crate::model::Lyric]) -> Vec<u32> {
+    let items: Vec<_> = lines.iter().map(|l| (l.row, Some((l.start, l.end.max(l.start))))).collect();
+    pack_rows(&items, 0)
+}
+
+/// Rows the lyrics lane shows: pinned lines stay put, others pack into free rows.
+pub fn lyric_rows(p: &Project) -> Vec<u32> {
+    lyric_rows_for(&p.lyrics)
+}
+
+/// Packed rows for every draggable item sharing the effects (`FX`) lane.
+pub struct EffectRows {
+    pub adjustments: Vec<u32>,
+    pub slows: Vec<u32>,
+    pub cinema: Vec<u32>,
+}
+
+/// Rows the effects lane shows across adjustments, speed ranges, and cinema bars.
+pub fn effect_rows(p: &Project) -> EffectRows {
+    let full = p.full_duration();
+    let adj_len = p.adjustments.len();
+    let slow_len = p.slows.len();
+    let mut items: Vec<(Option<u32>, Option<(f64, f64)>)> = Vec::with_capacity(adj_len + slow_len + 1 + p.cinematic_bars.len());
+    items.extend(p.adjustments.iter().map(|a| (a.row, Some((a.start, a.end.max(a.start))))));
+    items.extend(p.slows.iter().map(|s| (s.row, Some((s.start, s.end.max(s.start))))));
+    items.extend(p.cinema_layers().map(|c| (c.row, c.range(full))));
+    let mut rows = pack_rows(&items, 0);
+    let cinema = rows.split_off(adj_len + slow_len);
+    let slows = rows.split_off(adj_len);
+    EffectRows { adjustments: rows, slows, cinema }
+}
+
+fn pin_audio_rows(p: &mut Project) {
+    let rows = audio_rows(p);
+    for (track, row) in p.audio_tracks.iter_mut().zip(&rows) {
+        if track.row.is_none() { track.row = Some((*row).min(7)); }
+    }
+}
+
+fn pin_image_rows(p: &mut Project) {
+    let rows = image_rows(p);
+    let active: Vec<bool> = p.images.iter().map(|img| p.image_range(img).is_some()).collect();
+    for ((image, row), active) in p.images.iter_mut().zip(&rows).zip(active) {
+        if active && image.row.is_none() { image.row = Some((*row).min(7)); }
+    }
+}
+
+fn pin_lyric_rows(lines: &mut [crate::model::Lyric]) {
+    let rows = lyric_rows_for(lines);
+    for (line, row) in lines.iter_mut().zip(&rows) {
+        if line.row.is_none() { line.row = Some((*row).min(7)); }
+    }
+}
+
+fn pin_effect_rows(p: &mut Project) {
+    let full = p.full_duration();
+    let rows = effect_rows(p);
+    for (adj, row) in p.adjustments.iter_mut().zip(&rows.adjustments) {
+        if adj.row.is_none() { adj.row = Some((*row).min(7)); }
+    }
+    for (slow, row) in p.slows.iter_mut().zip(&rows.slows) {
+        if slow.row.is_none() { slow.row = Some((*row).min(7)); }
+    }
+    for (i, &row) in rows.cinema.iter().enumerate() {
+        if let Some(bars) = p.cinema_mut(i) {
+            if bars.range(full).is_some() && bars.row.is_none() { bars.row = Some(row.min(7)); }
+        }
+    }
+}
+
+fn pin_lane_rows(p: &mut Project, item: Item) {
+    match item {
+        Item::Clip(_) => {}
+        Item::Audio(_) => pin_audio_rows(p),
+        Item::Image(_) => pin_image_rows(p),
+        Item::Lyric(_) => pin_lyric_rows(&mut p.lyrics),
+        Item::Adjustment(_) | Item::Slow(_) | Item::Cinema(_) => pin_effect_rows(p),
+    }
+}
+
+fn shift_rows(
+    rows: &mut [u32],
+    spans: &[Option<(f64, f64)>],
+    indices: &[usize],
+    delta: i32,
+    max_limit: i32,
+) -> bool {
+    if indices.is_empty() || delta == 0 { return false; }
+    let selected: Vec<(usize, u32)> = indices.iter().map(|&i| (i, rows[i].min(7))).collect();
+    let min_row = selected.iter().map(|&(_, r)| r).min().unwrap() as i32;
+    let max_row = selected.iter().map(|&(_, r)| r).max().unwrap() as i32;
+    let clamped = delta.clamp(-min_row, (max_limit - max_row).max(0));
+    if clamped == 0 { return false; }
+    let mut is_selected = vec![false; rows.len()];
+    for &(i, _) in &selected { is_selected[i] = true; }
+    let orig: Vec<u32> = rows.iter().map(|&r| r.min(7)).collect();
+    let mut swapped = vec![false; rows.len()];
+    for &(index, old_row) in &selected {
+        let target = (old_row as i32 + clamped) as u32;
+        let Some(mine) = spans[index] else { continue };
+        for other in 0..rows.len() {
+            if is_selected[other] || swapped[other] || orig[other] != target { continue; }
+            let Some(other_span) = spans[other] else { continue };
+            if ranges_overlap(mine, other_span) {
+                let mut dest = old_row;
+                for _ in 0..8 {
+                    if let Some(&(_, prev)) = selected.iter().find(|&&(si, sr)| {
+                        (sr as i32 + clamped) as u32 == dest
+                            && spans[si].is_some_and(|s| ranges_overlap(s, other_span))
+                    }) {
+                        dest = prev;
+                    } else {
+                        break;
+                    }
+                }
+                rows[other] = dest;
+                swapped[other] = true;
+            }
+        }
+    }
+    for &(index, old_row) in &selected {
+        rows[index] = (old_row as i32 + clamped) as u32;
+    }
+    true
+}
+
+fn move_group_rows(p: &mut Project, items: &[Item], delta: i32) -> Result<bool, String> {
+    if items.is_empty() { return Ok(false); }
+    if items.iter().any(|item| !item.exists(p)) { return Err("That item is gone.".into()); }
+    match items[0] {
+        Item::Clip(_) => {
+            if !items.iter().all(|item| matches!(item, Item::Clip(_))) {
+                return Err("Select clips on the same lane to move them together.".into());
+            }
+            let mut indices: Vec<usize> = items.iter().filter_map(|item| match item {
+                Item::Clip(i) => Some(*i),
+                _ => None,
+            }).collect();
+            indices.sort_unstable();
+            indices.dedup();
+            let mut rows: Vec<u32> = p.clips.iter().map(|c| c.track.min(7)).collect();
+            let starts: Vec<f64> = p.clip_starts().collect();
+            let spans: Vec<Option<(f64, f64)>> = p.clips.iter().zip(&starts)
+                .map(|(c, &s)| Some((s, s + c.duration()))).collect();
+            if !shift_rows(&mut rows, &spans, &indices, delta, 7) { return Ok(false); }
+            for (clip, row) in p.clips.iter_mut().zip(rows) { clip.track = row; }
+            Ok(true)
+        }
+        Item::Audio(_) => {
+            if !items.iter().all(|item| matches!(item, Item::Audio(_))) {
+                return Err("Select clips on the same lane to move them together.".into());
+            }
+            let mut indices: Vec<usize> = items.iter().filter_map(|item| match item {
+                Item::Audio(i) => Some(*i),
+                _ => None,
+            }).collect();
+            indices.sort_unstable();
+            indices.dedup();
+            let mut rows = audio_rows(p);
+            let full = p.full_duration();
+            let spans: Vec<Option<(f64, f64)>> = p.audio_tracks.iter().map(|t| t.range(full)).collect();
+            let max_limit = if p.song.is_some() { 6 } else { 7 };
+            if !shift_rows(&mut rows, &spans, &indices, delta, max_limit) { return Ok(false); }
+            for (track, row) in p.audio_tracks.iter_mut().zip(rows) { track.row = Some(row.min(7)); }
+            Ok(true)
+        }
+        _ => Err("Select video or audio clips to move them together.".into()),
+    }
+}
+
+/// Moves one audio clip up or down. Every clip keeps the row it shows now, so
+/// only the dragged one changes.
+fn move_audio_row(p: &mut Project, index: usize, delta: i32) {
+    pin_audio_rows(p);
+    let now = p.audio_tracks[index].row.unwrap_or(0).min(7) as i32;
+    let target = (now + delta).clamp(0, 7) as u32;
+    // Dropping onto a clip that overlaps in time swaps the two rows.
+    let full = p.full_duration();
+    let mine = p.audio_tracks[index].range(full);
+    for other in 0..p.audio_tracks.len() {
+        if other == index || p.audio_tracks[other].row != Some(target) { continue; }
+        let overlaps = match (mine, p.audio_tracks[other].range(full)) {
+            (Some(a), Some(b)) => ranges_overlap(a, b),
+            _ => false,
+        };
+        if overlaps { p.audio_tracks[other].row = Some(now as u32); }
+    }
+    p.audio_tracks[index].row = Some(target);
+}
+
+fn move_image_row(p: &mut Project, index: usize, delta: i32) {
+    pin_image_rows(p);
+    let now = p.images[index].row.unwrap_or(0).min(7) as i32;
+    let target = (now + delta).clamp(0, 7) as u32;
+    let mine = p.image_range(&p.images[index]);
+    for other in 0..p.images.len() {
+        if other == index || p.images[other].row != Some(target) { continue; }
+        let overlaps = match (mine, p.image_range(&p.images[other])) {
+            (Some(a), Some(b)) => ranges_overlap(a, b),
+            _ => false,
+        };
+        if overlaps { p.images[other].row = Some(now as u32); }
+    }
+    p.images[index].row = Some(target);
+}
+
+fn move_lyric_row(p: &mut Project, index: usize, delta: i32) {
+    pin_lyric_rows(&mut p.lyrics);
+    let now = p.lyrics[index].row.unwrap_or(0).min(7) as i32;
+    let target = (now + delta).clamp(0, 7) as u32;
+    let mine = (p.lyrics[index].start, p.lyrics[index].end);
+    for other in 0..p.lyrics.len() {
+        if other == index || p.lyrics[other].row != Some(target) { continue; }
+        if ranges_overlap(mine, (p.lyrics[other].start, p.lyrics[other].end)) {
+            p.lyrics[other].row = Some(now as u32);
+        }
+    }
+    p.lyrics[index].row = Some(target);
+}
+
+fn move_lyric_group_rows(lines: &mut [crate::model::Lyric], selection: &crate::lyric_selection::Selection, delta: i32) -> bool {
+    pin_lyric_rows(lines);
+    let selected: Vec<(usize, u32)> = lines.iter().enumerate()
+        .filter(|(i, _)| selection.contains(*i))
+        .map(|(i, line)| (i, line.row.unwrap_or(0).min(7)))
+        .collect();
+    if selected.is_empty() { return false; }
+    let min_row = selected.iter().map(|&(_, r)| r).min().unwrap() as i32;
+    let max_row = selected.iter().map(|&(_, r)| r).max().unwrap() as i32;
+    let clamped = delta.clamp(-min_row, 7 - max_row);
+    if clamped == 0 { return false; }
+    for &(index, old_row) in &selected {
+        let target = (old_row as i32 + clamped) as u32;
+        let mine = (lines[index].start, lines[index].end);
+        for other in 0..lines.len() {
+            if selection.contains(other) || lines[other].row != Some(target) { continue; }
+            if ranges_overlap(mine, (lines[other].start, lines[other].end)) {
+                lines[other].row = Some(old_row);
+            }
+        }
+    }
+    for &(index, old_row) in &selected {
+        lines[index].row = Some((old_row as i32 + clamped) as u32);
+    }
+    true
+}
+
+fn move_effect_row(p: &mut Project, item: Item, delta: i32) {
+    pin_effect_rows(p);
+    let full = p.full_duration();
+    let (now, mine) = match item {
+        Item::Adjustment(i) => (p.adjustments[i].row.unwrap_or(0).min(7), Some((p.adjustments[i].start, p.adjustments[i].end))),
+        Item::Slow(i) => (p.slows[i].row.unwrap_or(0).min(7), Some((p.slows[i].start, p.slows[i].end))),
+        Item::Cinema(i) => match p.cinema_layers().nth(i) {
+            Some(c) => (c.row.unwrap_or(0).min(7), c.range(full)),
+            None => return,
+        },
+        _ => return,
+    };
+    let target = (now as i32 + delta).clamp(0, 7) as u32;
+    if let Some(mine) = mine {
+        for j in 0..p.adjustments.len() {
+            if item != Item::Adjustment(j) && p.adjustments[j].row == Some(target)
+                && ranges_overlap(mine, (p.adjustments[j].start, p.adjustments[j].end)) {
+                p.adjustments[j].row = Some(now);
+            }
+        }
+        for j in 0..p.slows.len() {
+            if item != Item::Slow(j) && p.slows[j].row == Some(target)
+                && ranges_overlap(mine, (p.slows[j].start, p.slows[j].end)) {
+                p.slows[j].row = Some(now);
+            }
+        }
+        let cinema_len = 1 + p.cinematic_bars.len();
+        for j in 0..cinema_len {
+            if item == Item::Cinema(j) { continue; }
+            if let Some(bars) = p.cinema_mut(j) {
+                if bars.row == Some(target) && bars.range(full).is_some_and(|span| ranges_overlap(mine, span)) {
+                    bars.row = Some(now);
+                }
+            }
+        }
+    }
+    match item {
+        Item::Adjustment(i) => p.adjustments[i].row = Some(target),
+        Item::Slow(i) => p.slows[i].row = Some(target),
+        Item::Cinema(i) => if let Some(bars) = p.cinema_mut(i) { bars.row = Some(target); },
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod audio_row_tests {
+    use super::*;
+    use crate::{
+        effects::Adjustment,
+        model::{AudioTrack, CinematicBars, ImageOverlay, Lyric},
+        slow::Range,
+    };
+
+    #[test]
+    fn dragging_the_short_clip_up_swaps_rows() {
+        let clip = |start: f64, length: f64| AudioTrack { start, length, media_duration: Some(60.0), ..Default::default() };
+        let mut p = Project { audio_tracks: vec![clip(0.0, 40.0), clip(5.0, 10.0)], ..Default::default() };
+        assert_eq!(audio_rows(&p), vec![0, 1]);
+        move_audio_row(&mut p, 1, -1);
+        assert_eq!((p.audio_tracks[1].row, p.audio_tracks[0].row), (Some(0), Some(1)));
+    }
+
+    fn base_project() -> Project {
+        serde_json::from_value(serde_json::json!({
+            "clips": [{"name":"A","path":"a.mkv","fps":30,"width":64,"height":64,"has_audio":false,"source_start":0,"source_end":10}]
+        })).unwrap()
+    }
+
+    #[test]
+    fn effects_pin_swap_clamp_and_pack_free_rows_across_kinds() {
+        let mut p = base_project();
+        p.adjustments.push(Adjustment { start: 1.0, end: 5.0, ..Default::default() });
+        p.slows.push(Range { start: 2.0, end: 4.0, speed: 0.5, row: None });
+        p.bars = CinematicBars { height_pct: 10.0, start: 2.5, end: 4.5, ..Default::default() };
+        let mut s = Session::from_project(p, None);
+
+        let initial = effect_rows(&s.project);
+        assert_eq!((initial.adjustments, initial.slows, initial.cinema), (vec![0], vec![1], vec![2]));
+
+        // Dragging the slow up onto the overlapping adjustment swaps their rows.
+        s.apply(Edit::Times { item: Item::Slow(0), start: 2.0, end: 4.0, track_delta: -1 }).unwrap();
+        assert_eq!((s.project.slows[0].row, s.project.adjustments[0].row, s.project.bars.row), (Some(0), Some(1), Some(2)));
+
+        // Clamps to 0..=7.
+        s.apply(Edit::Times { item: Item::Cinema(0), start: 2.5, end: 4.5, track_delta: 20 }).unwrap();
+        assert_eq!(s.project.bars.row, Some(7));
+
+        // Duplicating cinema clears row so automatic packing chooses a free row (row 2).
+        s.apply(Edit::Timeline { item: Item::Cinema(0), action: TimelineAction::Duplicate }).unwrap();
+        assert_eq!(s.project.cinematic_bars[0].row, None);
+        let packed = effect_rows(&s.project);
+        assert_eq!(packed.cinema, vec![7, 2]);
+
+        // Undo restores the prior row assignment.
+        s.apply(Edit::Undo).unwrap();
+        assert!(s.project.cinematic_bars.is_empty());
+        s.apply(Edit::Undo).unwrap();
+        assert_eq!(s.project.bars.row, Some(2));
+        s.apply(Edit::Redo).unwrap();
+        assert_eq!(s.project.bars.row, Some(7));
+    }
+
+    #[test]
+    fn images_pin_swap_and_newly_imported_images_take_free_row() {
+        let mut p = base_project();
+        p.images.push(ImageOverlay { start: 0.0, end: 6.0, ..Default::default() });
+        p.images.push(ImageOverlay { start: 1.0, end: 4.0, ..Default::default() });
+        let mut s = Session::from_project(p, None);
+        assert_eq!(image_rows(&s.project), vec![0, 1]);
+
+        s.apply(Edit::Times { item: Item::Image(1), start: 1.0, end: 4.0, track_delta: -1 }).unwrap();
+        assert_eq!((s.project.images[0].row, s.project.images[1].row), (Some(1), Some(0)));
+
+        // Adding another overlapping image with row: None takes the next free row (2).
+        s.project.images.push(ImageOverlay { start: 2.0, end: 3.0, ..Default::default() });
+        assert_eq!(image_rows(&s.project), vec![1, 0, 2]);
+
+        s.apply(Edit::Undo).unwrap();
+        assert_eq!((s.project.images[0].row, s.project.images[1].row), (None, None));
+    }
+
+    #[test]
+    fn lyrics_respect_lock_move_groups_together_and_survive_save_and_old_files() {
+        let mut p = base_project();
+        p.lyrics = vec![
+            Lyric { start: 0.0, end: 4.0, text: "A".into(), confidence: None, estimated: None, reviewed: false, color: None, keyframes: vec![], look: None, look_overrides: Default::default(), row: None },
+            Lyric { start: 0.5, end: 2.0, text: "B".into(), confidence: None, estimated: None, reviewed: false, color: None, keyframes: vec![], look: None, look_overrides: Default::default(), row: None },
+            Lyric { start: 2.5, end: 3.5, text: "C".into(), confidence: None, estimated: None, reviewed: false, color: None, keyframes: vec![], look: None, look_overrides: Default::default(), row: None },
+        ];
+        let mut s = Session::from_project(p, None);
+        assert_eq!(lyric_rows(&s.project), vec![0, 1, 1]);
+
+        // Locked lyrics block both single and multi-select row drags.
+        s.project.lock_lyrics = true;
+        assert!(s.apply(Edit::Times { item: Item::Lyric(1), start: 0.5, end: 2.0, track_delta: -1 }).is_err());
+        assert!(s.apply(Edit::Lyrics { action: LyricEdit::Shift { indices: vec![1, 2], seconds: 0.0, row_delta: -1 } }).is_err());
+        s.project.lock_lyrics = false;
+
+        // Multi-selected lines B and C move up together onto row 0, swapping overlapping A down to row 1.
+        assert!(s.apply(Edit::Lyrics { action: LyricEdit::Shift { indices: vec![1, 2], seconds: 0.0, row_delta: -1 } }).unwrap());
+        assert_eq!(s.project.lyrics.iter().map(|l| l.row).collect::<Vec<_>>(), vec![Some(1), Some(0), Some(0)]);
+
+        // Adding a new lyric line leaves row: None so it packs into a free row (row 2 at t=1.0).
+        s.apply(Edit::Lyrics { action: LyricEdit::Add { at: 1.0 } }).unwrap();
+        let added = s.project.lyrics.iter().position(|l| l.text.is_empty()).unwrap();
+        assert_eq!(s.project.lyrics[added].row, None);
+        assert_eq!(lyric_rows(&s.project)[added], 2);
+
+        // Save and reopen preserves rows.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rows.json");
+        s.save(Some(path.clone())).unwrap();
+        let reopened = Session::open(path).unwrap();
+        assert_eq!(reopened.project.lyrics.iter().map(|l| l.row).collect::<Vec<_>>(),
+            s.project.lyrics.iter().map(|l| l.row).collect::<Vec<_>>());
+
+        // An old project file without any "row" fields opens cleanly with all rows None.
+        let old_path = dir.path().join("legacy.json");
+        std::fs::write(&old_path, r#"{
+            "clips":[{"name":"A","path":"a.mkv","fps":30,"width":64,"height":64,"has_audio":false,"source_start":0,"source_end":10}],
+            "lyrics":[{"start":0,"end":2,"text":"Old"}],
+            "images":[{"path":"i.png","name":"Img","start":0,"end":2}],
+            "adjustments":[{"start":0,"end":2}],
+            "slows":[{"start":0,"end":2,"speed":0.5}],
+            "bars":{"height_pct":10,"start":0,"end":2}
+        }"#).unwrap();
+        let old = Session::open(old_path).unwrap();
+        assert_eq!(old.project.lyrics[0].row, None);
+        assert_eq!(old.project.images[0].row, None);
+        assert_eq!(old.project.adjustments[0].row, None);
+        assert_eq!(old.project.slows[0].row, None);
+        assert_eq!(old.project.bars.row, None);
+        assert!(!serde_json::to_string(&old.project).unwrap().contains("\"row\""));
+    }
+
+    #[test]
+    fn move_rows_moves_video_group_swaps_unselected_clamps_and_undoes_in_one_step() {
+        let mut p: Project = serde_json::from_value(serde_json::json!({
+            "clips": [
+                {"name":"S0","path":"a.mkv","fps":30,"width":64,"height":64,"has_audio":false,"source_start":0,"source_end":4,"timeline_start":0,"track":0},
+                {"name":"S1","path":"b.mkv","fps":30,"width":64,"height":64,"has_audio":false,"source_start":0,"source_end":4,"timeline_start":1,"track":2},
+                {"name":"Overlap","path":"c.mkv","fps":30,"width":64,"height":64,"has_audio":false,"source_start":0,"source_end":3,"timeline_start":1,"track":3},
+                {"name":"Far","path":"d.mkv","fps":30,"width":64,"height":64,"has_audio":false,"source_start":0,"source_end":2,"timeline_start":10,"track":3}
+            ]
+        })).unwrap();
+        let mut s = Session::from_project(p.clone(), None);
+
+        // Moving S0 (track 0) and S1 (track 2) down by +1 keeps relative spacing (1, 3),
+        // swaps overlapping unselected Overlap (3 -> 2), and leaves non-overlapping Far on 3.
+        let edit: Edit = serde_json::from_str(
+            r#"{"op":"moverows","items":[{"kind":"clip","index":0},{"kind":"clip","index":1},{"kind":"clip","index":1}],"delta":1}"#
+        ).unwrap();
+        assert!(s.apply(edit).unwrap());
+        assert_eq!(s.project.clips.iter().map(|c| c.track).collect::<Vec<_>>(), vec![1, 3, 2, 3]);
+
+        // Clamping to 0..=7 preserves relative row gap (2) between S0 (1) and S1 (3): max delta is +4 -> (5, 7).
+        assert!(s.apply(Edit::MoveRows { items: vec![Item::Clip(0), Item::Clip(1)], delta: 20 }).unwrap());
+        assert_eq!((s.project.clips[0].track, s.project.clips[1].track), (5, 7));
+
+        // Pushing further down is a no-op (returns false, does not add an undo step).
+        assert!(!s.apply(Edit::MoveRows { items: vec![Item::Clip(0), Item::Clip(1)], delta: 3 }).unwrap());
+
+        // Single-step undo restores previous state; second undo restores original state.
+        assert!(s.apply(Edit::Undo).unwrap());
+        assert_eq!(s.project.clips.iter().map(|c| c.track).collect::<Vec<_>>(), vec![1, 3, 2, 3]);
+        assert!(s.apply(Edit::Undo).unwrap());
+        assert_eq!(s.project.clips.iter().map(|c| c.track).collect::<Vec<_>>(), vec![0, 2, 3, 3]);
+        assert!(!s.history.can_undo());
+        assert!(s.apply(Edit::Redo).unwrap());
+        assert_eq!(s.project.clips.iter().map(|c| c.track).collect::<Vec<_>>(), vec![1, 3, 2, 3]);
+
+        // Stacked selected clips (tracks 0 and 1) moving down onto unselected overlapping track 2
+        // place the unselected clip on vacated track 0 rather than colliding on track 1.
+        p.clips[1].track = 1;
+        p.clips[2].track = 2;
+        let mut s2 = Session::from_project(p, None);
+        assert!(s2.apply(Edit::MoveRows { items: vec![Item::Clip(0), Item::Clip(1)], delta: 1 }).unwrap());
+        assert_eq!((s2.project.clips[0].track, s2.project.clips[1].track, s2.project.clips[2].track), (1, 2, 0));
+    }
+
+    #[test]
+    fn move_rows_moves_audio_group_respects_main_song_and_rejects_mixed_kinds() {
+        let clip = |start: f64, length: f64| AudioTrack { start, length, media_duration: Some(30.0), ..Default::default() };
+        let mut p = base_project();
+        p.song = Some("main.wav".into());
+        p.song_duration = Some(20.0);
+        p.audio_tracks = vec![
+            clip(0.0, 10.0), // packed row 0 (visual row 1, below song)
+            clip(1.0, 4.0),  // packed row 1 (visual row 2)
+            clip(6.0, 3.0),  // packed row 1 (visual row 2)
+            clip(12.0, 3.0), // packed row 0 (visual row 1, non-overlapping with 1 & 2)
+        ];
+        let mut s = Session::from_project(p, None);
+        assert_eq!(audio_rows(&s.project), vec![0, 1, 1, 0]);
+
+        // Moving audio 1 and 2 up by -1 moves both to row 0 and swaps overlapping audio 0 to row 1,
+        // while non-overlapping audio 3 stays on row 0.
+        assert!(s.apply(Edit::MoveRows { items: vec![Item::Audio(1), Item::Audio(2)], delta: -1 }).unwrap());
+        assert_eq!(
+            s.project.audio_tracks.iter().map(|t| t.row).collect::<Vec<_>>(),
+            vec![Some(1), Some(0), Some(0), Some(0)]
+        );
+
+        // Main song occupies visual row 0 on A1, so audio tracks clamp to 0..=6 (visual rows 1..=7).
+        assert!(!s.apply(Edit::MoveRows { items: vec![Item::Audio(1), Item::Audio(2)], delta: -2 }).unwrap());
+        assert!(s.apply(Edit::MoveRows { items: vec![Item::Audio(0), Item::Audio(1)], delta: 20 }).unwrap());
+        assert_eq!((s.project.audio_tracks[0].row, s.project.audio_tracks[1].row), (Some(6), Some(5)));
+
+        // Undo/redo is one step.
+        assert!(s.apply(Edit::Undo).unwrap());
+        assert_eq!((s.project.audio_tracks[0].row, s.project.audio_tracks[1].row), (Some(1), Some(0)));
+        assert!(s.apply(Edit::Redo).unwrap());
+        assert_eq!((s.project.audio_tracks[0].row, s.project.audio_tracks[1].row), (Some(6), Some(5)));
+
+        // Mixed kinds and missing items error without changing revision.
+        let rev = s.revision();
+        assert!(s.apply(Edit::MoveRows { items: vec![Item::Clip(0), Item::Audio(0)], delta: 1 }).is_err());
+        assert!(s.apply(Edit::MoveRows { items: vec![Item::Audio(99)], delta: 1 }).is_err());
+        assert_eq!(s.revision(), rev);
     }
 }

@@ -447,7 +447,7 @@ impl Draft {
                 }
                 Edit::LyricStyle{setting,value} if !p.lock_lyrics => set_lyric_style(&mut p,setting,value)?,
                 Edit::AddLyric{text,start,end} if !p.lock_lyrics && !text.trim().is_empty() && text.len()<=2048 && start.is_finite() && end.is_finite() && *start>=0.0 && end-start>=0.05 && *end<=86400.0 => {
-                    p.lyrics.push(crate::model::Lyric {start:*start,end:*end,text:text.clone(),confidence:None,reviewed:false,color:None,keyframes:vec![],look:None,look_overrides:Default::default()});
+                    p.lyrics.push(crate::model::Lyric {start:*start,end:*end,text:text.clone(),confidence:None,estimated:None,reviewed:false,color:None,keyframes:vec![],look:None,look_overrides:Default::default(),row:None});
                 }
                 Edit::LyricTiming{index,start,end} if !p.lock_lyrics && start.is_finite() && end.is_finite() && *start>=0.0 && end-start>=0.05 && *end<=86400.0 => {
                     let line=p.lyrics.get_mut(*index).ok_or("Unknown lyric line")?; line.start=*start;line.end=*end;

@@ -92,6 +92,13 @@ pub struct VideoEffects {
     pub sketch: f64,
     pub echo: f64,
     pub auto_enhance: bool,
+    /// Wishlist effects: film halation, warm drifting light leak, CRT scanlines,
+    /// barrel/pincushion lens bulge and radial zoom blur.
+    pub halation: f64,
+    pub light_leak: f64,
+    pub crt_scanlines: f64,
+    pub bulge: f64,
+    pub zoom_blur: f64,
 }
 
 /// One-click grades from the edit research. Each sets ordinary sliders, so
@@ -153,6 +160,11 @@ impl Default for VideoEffects {
             sketch: 0.0,
             echo: 0.0,
             auto_enhance: false,
+            halation: 0.0,
+            light_leak: 0.0,
+            crt_scanlines: 0.0,
+            bulge: 0.0,
+            zoom_blur: 0.0,
         }
     }
 }
@@ -214,7 +226,9 @@ impl VideoEffects {
             neon_detail: keep.neon_detail, neon_dim: keep.neon_dim, neon_rainbow: keep.neon_rainbow, neon_pulse: keep.neon_pulse,
             isolate_color: keep.isolate_color.clone(),
             dir_blur: keep.dir_blur, dir_blur_angle: keep.dir_blur_angle, tilt_shift: keep.tilt_shift, glow: keep.glow,
-            vhs: keep.vhs, mirror_h: keep.mirror_h, mirror_v: keep.mirror_v, sketch: keep.sketch, echo: keep.echo, ..clean };
+            vhs: keep.vhs, mirror_h: keep.mirror_h, mirror_v: keep.mirror_v, sketch: keep.sketch, echo: keep.echo,
+            halation: keep.halation, light_leak: keep.light_leak, crt_scanlines: keep.crt_scanlines,
+            bulge: keep.bulge, zoom_blur: keep.zoom_blur, ..clean };
         match name {
             "4K contrast" => { self.contrast = 130.0; self.saturation = 125.0; self.vibrance = 35.0; self.sharpen = 55.0; self.gamma = 94.0; }
             "Purple neon" => { self.temperature = -35.0; self.tint = 55.0; self.saturation = 140.0; self.contrast = 118.0; self.gamma = 95.0; self.vignette = 85.0; }
@@ -437,6 +451,56 @@ color=c=black:s={width}x{height}:r=1:d=1,format=yuv420p,geq=lum='{mask}':cb='{ma
             filters.push(format!("split=2[gwa][gwb];[gwb]lutyuv=y='clip((val-105)*1.8,0,255)',gblur=sigma={:.2}[gwc];\
 [gwa][gwc]blend=all_mode=screen:all_opacity={:.3}", (6.0 + 22.0 * g) * scale, 0.35 + 0.65 * g));
         }
+        if self.halation > 0.5 {
+            let h = self.halation.clamp(0.0, 100.0) / 100.0;
+            let (qw, qh) = (((width / 4).max(2) / 2 * 2).max(2), ((height / 4).max(2) / 2 * 2).max(2));
+            let sigma = ((2.0 + 7.0 * h) * scale).max(0.5);
+            filters.push(format!("format=gbrp,split=2[hla][hlb];\
+[hlb]lutrgb=r='clip((val-165)*3.2,0,255)':g='clip((val-215)*1.6,0,255)':b=0,scale={qw}:{qh}:flags=bilinear,gblur=sigma={sigma:.2},scale={width}:{height}:flags=bilinear[hlc];\
+[hla][hlc]blend=all_mode=screen:all_opacity={:.3},format=yuv420p", 0.30 + 0.65 * h));
+        }
+        if self.light_leak > 0.5 {
+            let l = self.light_leak.clamp(0.0, 100.0) / 100.0;
+            let (gw, gh) = (((width / 4).max(8) / 2 * 2).max(8), ((height / 4).max(8) / 2 * 2).max(8));
+            let (x0, y0) = (gw / 3, gh / 3);
+            let (x1, y1) = ((gw * 5 / 6).max(x0 + 1), (gh * 4 / 5).max(y0 + 1));
+            let (pw, ph) = (width * 2, height * 2);
+            let (hw, hh) = ((width / 2).max(1), (height / 2).max(1));
+            filters.push(format!("format=gbrp,split=2[lla][llb];\
+gradients=s={gw}x{gh}:r=1:d=1:c0=0xff6a1a:c1=0xffb830:c2=0x000000:c3=0xff2a44:n=4:type=radial:x0={x0}:y0={y0}:x1={x1}:y1={y1}:seed=1:speed=0,\
+scale={pw}:{ph}:flags=bilinear,format=gbrp[llp];\
+[llb][llp]overlay=x='-{hw}*(1+sin(t*0.7))':y='-{hh}*(1+cos(t*0.5))':eval=frame:format=gbrp[llc];\
+[lla][llc]blend=all_mode=screen:all_opacity={:.3},format=yuv420p", 0.20 + 0.65 * l));
+        }
+        if self.zoom_blur > 0.5 {
+            let z = self.zoom_blur.clamp(0.0, 100.0) / 100.0;
+            let tap = |step: f64| {
+                let factor = 1.0 + step * z;
+                (even(w * factor).max(width), even(h * factor).max(height))
+            };
+            let (w1, h1) = tap(0.06);
+            let (w2, h2) = tap(0.12);
+            let (w3, h3) = tap(0.18);
+            let (w4, h4) = tap(0.24);
+            filters.push(format!("split=5[zb0][zb1][zb2][zb3][zb4];\
+[zb1]scale={w1}:{h1}:flags=bilinear,crop={width}:{height}[zbs1];\
+[zb2]scale={w2}:{h2}:flags=bilinear,crop={width}:{height}[zbs2];\
+[zb3]scale={w3}:{h3}:flags=bilinear,crop={width}:{height}[zbs3];\
+[zb4]scale={w4}:{h4}:flags=bilinear,crop={width}:{height}[zbs4];\
+[zb0][zbs1][zbs2][zbs3][zbs4]mix=inputs=5:weights='1.6 1.2 1.0 0.8 0.6'"));
+        }
+        if self.bulge.abs() > 0.5 {
+            let b = self.bulge.clamp(-100.0, 100.0) / 100.0;
+            filters.push(format!("lenscorrection=k1={:.4}:k2={:.4}:i=bilinear", -b * 0.5, -b * 0.15));
+        }
+        if self.crt_scanlines > 0.5 {
+            let c = self.crt_scanlines.clamp(0.0, 100.0) / 100.0;
+            let line_px = (3.0 * scale).round().max(2.0) as u32;
+            let pat_h = ((height / line_px).max(2) / 2 * 2).max(2);
+            filters.push(format!("format=yuv420p[crta];\
+color=c=white:s=2x{pat_h}:r=1:d=1,format=yuv420p,geq=lum='if(mod(Y,2),255,40)':cb=128:cr=128,scale={width}:{height}:flags=neighbor[crtm];\
+[crta][crtm]blend=c0_mode=multiply:c0_opacity={:.3}:c1_opacity=0:c2_opacity=0:eof_action=repeat", c * 0.85));
+        }
         if self.sketch > 0.5 {
             filters.push(format!("split=2[ska][skb];[skb]format=gray,edgedetect=low=0.06:high=0.2,negate,format=yuv420p[skc];\
 [ska][skc]blend=c0_mode=multiply:c0_opacity={:.3}:c1_opacity=0:c2_opacity=0", self.sketch.clamp(0.0, 100.0) / 100.0));
@@ -486,6 +550,9 @@ pub struct Adjustment {
     /// Impact effects that hit at the start and fade out over the range:
     /// camera shake, white flash and zoom punch (percent).
     pub shake: f64, pub flash: f64, pub punch: f64,
+    /// Timeline row chosen by dragging; None lets the timeline pack it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<u32>,
 }
 
 /// Impact presets: (name, shake, flash, zoom punch, length in seconds).
@@ -503,7 +570,7 @@ impl Adjustment {
 
 impl Default for Adjustment {
     fn default() -> Self {
-        Self { start: 0.0, end: 5.0, brightness: 0.0, contrast: 100.0, saturation: 100.0, hue: 0.0, blur: 0.0, shake: 0.0, flash: 0.0, punch: 0.0 }
+        Self { start: 0.0, end: 5.0, brightness: 0.0, contrast: 100.0, saturation: 100.0, hue: 0.0, blur: 0.0, shake: 0.0, flash: 0.0, punch: 0.0, row: None }
     }
 }
 
@@ -692,6 +759,50 @@ mod tests {
         for (name, set) in looks {
             let mut fx = VideoEffects::default();
             set(&mut fx);
+            let out = render(&fx).unwrap();
+            assert_eq!(out.len(), base.len(), "{name} changed the picture size");
+            assert_ne!(out, base, "{name} left the picture unchanged");
+        }
+    }
+
+    #[test]
+    fn wishlist_effects_default_empty_and_render_in_real_ffmpeg() {
+        // Old project files omitting the 5 new fields deserialize to defaults with no filters.
+        let legacy: VideoEffects = serde_json::from_str("{}").unwrap();
+        assert!(legacy.filters(1280, 720).is_empty());
+        assert_eq!(legacy.halation, 0.0);
+        assert_eq!(legacy.light_leak, 0.0);
+        assert_eq!(legacy.crt_scanlines, 0.0);
+        assert_eq!(legacy.bulge, 0.0);
+        assert_eq!(legacy.zoom_blur, 0.0);
+
+        let ffmpeg = crate::media::ffmpeg_path();
+        let render = |fx: &VideoEffects| -> Option<Vec<u8>> {
+            let chain = fx.filters(640, 360).join(",");
+            let vf = if chain.is_empty() { "format=yuv420p".to_string() } else { format!("format=yuv420p,{chain}") };
+            let out = std::process::Command::new(&ffmpeg).args(["-v", "error", "-f", "lavfi", "-i",
+                "testsrc2=size=640x360:rate=10:d=2", "-vf", &vf, "-frames:v", "8", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+                .output().ok()?;
+            assert!(out.status.success(), "ffmpeg rejected {vf}: {}", String::from_utf8_lossy(&out.stderr));
+            Some(out.stdout)
+        };
+        let Some(base) = render(&VideoEffects::default()) else { eprintln!("ffmpeg unavailable; skipped"); return; };
+        assert_eq!(base.len(), 640 * 360 * 3 * 8);
+        let cases: Vec<(&str, Box<dyn Fn(&mut VideoEffects)>)> = vec![
+            ("halation", Box::new(|f| f.halation = 75.0)),
+            ("light leak", Box::new(|f| f.light_leak = 65.0)),
+            ("crt scanlines", Box::new(|f| f.crt_scanlines = 80.0)),
+            ("bulge", Box::new(|f| f.bulge = 70.0)),
+            ("pinch", Box::new(|f| f.bulge = -70.0)),
+            ("zoom blur", Box::new(|f| f.zoom_blur = 80.0)),
+            ("all five combined", Box::new(|f| {
+                f.halation = 60.0; f.light_leak = 50.0; f.crt_scanlines = 60.0; f.bulge = 40.0; f.zoom_blur = 50.0;
+            })),
+        ];
+        for (name, set) in cases {
+            let mut fx = VideoEffects::default();
+            set(&mut fx);
+            assert!(!fx.filters(640, 360).is_empty(), "{name} emitted no filters");
             let out = render(&fx).unwrap();
             assert_eq!(out.len(), base.len(), "{name} changed the picture size");
             assert_ne!(out, base, "{name} left the picture unchanged");

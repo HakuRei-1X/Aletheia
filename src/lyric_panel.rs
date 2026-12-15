@@ -241,10 +241,11 @@ impl NativeEditor {
                     end: self.playhead + 1.0,
                     text: String::new(),
                     color: None,
-                    confidence: None, reviewed: false,
+                    confidence: None, estimated: None, reviewed: false,
                     keyframes: vec![],
                     look: None,
                     look_overrides: Default::default(),
+                    row: None,
                 });
                 changed = true;
             }
@@ -532,13 +533,14 @@ mod tests {
             end: 1.0,
             text: "Test".into(),
             color: Some("#ffeeaa".into()),
-            confidence: Some(75), reviewed: false,
+            confidence: Some(75), estimated: None, reviewed: false,
             keyframes: vec![],
             look: None,
             look_overrides: model::StyleOverrides {
                 bold: Some(false),
                 ..Default::default()
             },
+            row: None,
         };
         let mut lines = vec![line; 7];
         assert!(MixLooks::Alternate.apply(&mut lines, 2));

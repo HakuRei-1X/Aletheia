@@ -124,6 +124,13 @@ fn clip_index(text: &str, count: usize) -> Option<usize> {
         if matches!(w.get(i + 1).map(String::as_str), Some("clip" | "scene" | "shot")) {
             if word == "last" { return count.checked_sub(1); }
             if let Some((_, n)) = ordinals.iter().find(|(o, _)| o == word) { return Some(*n); }
+            for suffix in ["st", "nd", "rd", "th"] {
+                if let Some(digits) = word.strip_suffix(suffix) {
+                    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                        if let Some(n) = digits.parse::<usize>().ok().and_then(|n| n.checked_sub(1)) { return Some(n); }
+                    }
+                }
+            }
         }
     }
     None
@@ -297,8 +304,13 @@ pub fn plan(t: &str, project: &Project, playhead: f64) -> Option<(Vec<Step>, f64
     let sung = has(t, &["music", "song", "track", "audio", "soundtrack", "vocals", "singing"]);
     let lyric_word = has(t, &["lyric", "transcribe", "transcript", "caption", "subtitle", "words", "whisper"]);
     let writing = has(t, &["write", "original", "about ", "make up", "compose", "invent", "new lyrics", "bigger", "smaller", "bold", "italic", "color", "colour", "font", "style", "volume", "quieter", "louder", "under dialogue", "duck", "lower the", "turn down", "turn up"]);
-    if !wants_duck && (recorded_lyrics(t) || has_music && lyric_word && !writing
+    let picked_audio = has_music && !writing && !wants_duck && crate::transcribe::mentions_audio_clip(project, t);
+    let use_audio = picked_audio
+        && words(t).iter().any(|w| matches!(w.as_str(), "use" | "pick" | "choose"))
+        && !has(t, &["chroma", "key", "look", "grade", "effect", "fade", "speed", "mute", "unmute", "delete", "remove", "split", "trim", "cut", "beat", "reframe", "vertical", "square", "landscape", "zoom", "seek", "jump", "go to", "playhead"]);
+    if !wants_duck && (recorded_lyrics(t) || use_audio || has_music && lyric_word && !writing
         && ((sung && has(t, &["lyric", "transcribe", "transcript", "words", "whisper", "caption", "subtitle"]))
+            || picked_audio
             || (has(t, &["lyric"]) && has(t, &["generate", "get", "create", "extract", "pull", "grab", "add", "make", "from", "for"]))
             || (has(t, &["whisper"]) && has(t, &["use", "run", "try", "with"])))) {
         return Some((vec![Step::MusicLyrics], 0.0, "transcribe your music with Whisper".into()));
@@ -395,7 +407,7 @@ pub fn plan(t: &str, project: &Project, playhead: f64) -> Option<(Vec<Step>, f64
     }
     if style != StyleChange::default() { steps.push(Step::CaptionStyle(style)); summary.push("caption style".into()); }
     else if wants_captions && has(t, &["add", "generate", "create", "make", "transcribe", "auto"]) {
-        steps.push(Step::NeedMedia);
+        if !project.clips.is_empty() || !has_music { steps.push(Step::NeedMedia); }
         steps.push(Step::Transcript { why: "to write the captions" });
         steps.push(Step::CaptionsFromTranscript { vertical: project.export_height > project.export_width });
         summary.push("add captions".into());
@@ -794,10 +806,18 @@ pub fn execute(step: &Step, run: &mut Run, playhead: f64, tools: &mut dyn Tools)
                 return Ok(format!("using the existing transcript: {} lines", run.transcript.len()));
             }
             let mut source = run.draft.clone();
-            source.song = None; source.audio_tracks.clear(); source.mix_game_audio = true; source.lyrics.clear();
-            tools.working("Whisper is transcribing the dialogue");
-            run.transcript = tools.dialogue(&source)?;
-            if run.transcript.is_empty() { return Err("Whisper didn't hear any speech".into()); }
+            source.mix_game_audio = true;
+            source.lyrics.clear();
+            let sources = crate::transcribe::timeline_sources(&source);
+            if sources.is_empty() {
+                return Err("Whisper didn't hear any speech (no unmuted audio sources on the timeline)".into());
+            }
+            tools.working("Whisper is transcribing the timeline");
+            run.transcript = crate::transcribe::merge_cues(tools.dialogue(&source)?);
+            if run.transcript.is_empty() {
+                let checked = sources.iter().map(|s| s.label.as_str()).collect::<Vec<_>>().join(", ");
+                return Err(format!("Whisper didn't hear any speech (checked {checked})"));
+            }
             Ok(format!("transcribed {} lines of dialogue with Whisper", run.transcript.len()))
         }
         Step::FindQuote => {
@@ -1095,7 +1115,7 @@ mod tests {
     }
 
     fn line(start: f64, end: f64, text: &str) -> Lyric {
-        Lyric { start, end, text: text.into(), confidence: None, reviewed: false, color: None, keyframes: vec![], look: None, look_overrides: Default::default() }
+        Lyric { start, end, text: text.into(), confidence: None, estimated: None, reviewed: false, color: None, keyframes: vec![], look: None, look_overrides: Default::default(), row: None }
     }
 
     #[test]
@@ -1231,7 +1251,7 @@ mod request_tests {
         p.song_duration = Some(60.0);
         p.clips.push(Clip { path: "a.mp4".into(), name: "a.mp4".into(), source_start: 0.0, source_end: 20.0, media_duration: Some(20.0), chroma_key: None, fps: 30.0, width: 1920, height: 1080, has_audio: true,
             timeline_start: None, track: 0, uid: 1, timeline_color: None, fade_in: 0.0, fade_out: 0.0, speed: 1.0, muted: false });
-        p.lyrics.push(Lyric { start: 1.0, end: 3.0, text: "line".into(), confidence: None, reviewed: false, color: None, keyframes: vec![], look: None, look_overrides: Default::default() });
+        p.lyrics.push(Lyric { start: 1.0, end: 3.0, text: "line".into(), confidence: None, estimated: None, reviewed: false, color: None, keyframes: vec![], look: None, look_overrides: Default::default(), row: None });
         p
     }
 
@@ -1339,5 +1359,202 @@ mod request_tests {
     fn missing_whisper_is_said_plainly() {
         let (_, _, err) = run("transcribe the music");
         assert_eq!(err.as_deref(), Some("no whisper"));
+    }
+
+    #[test]
+    fn named_numbered_and_role_audio_requests_plan_music_lyrics() {
+        let mut p = project();
+        p.song = None;
+        p.song_duration = None;
+        p.audio_tracks = vec![
+            AudioTrack { name: "circles.mp3".into(), path: "circles.mp3".into(), start: 0.0, length: 60.0, media_duration: Some(60.0), ..Default::default() },
+            AudioTrack { name: "bart-crashout.mp3".into(), path: "bart-crashout.mp3".into(), start: 5.0, length: 8.0, media_duration: Some(8.0), ..Default::default() },
+        ];
+        for ask in [
+            "transcribe the second audio",
+            "transcribe audio 2",
+            "transcribe 2nd audio",
+            "use the music",
+            "use the song",
+            "use the voice",
+            "transcribe the voice",
+            "transcribe bart-crashout",
+            "transcribe CRASHOUT",
+            "use bart-crashout",
+        ] {
+            match understand(ask, &p, 0.0) {
+                Intent::Plan(steps, _, _) => assert_eq!(steps, vec![Step::MusicLyrics], "{ask}"),
+                other => panic!("{ask}: {other:?}"),
+            }
+        }
+        // Songwriting and non-transcription requests must not be hijacked.
+        assert_eq!(understand("write original lyrics about bart-crashout", &p, 0.0), Intent::Llm);
+        assert!(matches!(understand("make the music quieter", &p, 0.0), Intent::Plan(s, _, _) if s.iter().any(|st| matches!(st, Step::MusicVolume(_)))));
+        assert!(matches!(understand("use the music to cut on the beat", &p, 0.0), Intent::Plan(s, _, _) if s.iter().any(|st| matches!(st, Step::BeatCut(_)))));
+        assert!(matches!(understand("add captions to the video", &p, 0.0), Intent::Plan(s, _, _) if s.iter().any(|st| matches!(st, Step::CaptionsFromTranscript { .. }))));
+        // Video clip ordinals support 1st/2nd/3rd as well.
+        assert_eq!(clip_index("mute the 2nd clip", 3), Some(1));
+        assert_eq!(clip_index("delete 1st shot", 3), Some(0));
+    }
+
+    struct TimelineMock {
+        cues_by_path: Vec<(String, Vec<Lyric>)>,
+        video_cues: Vec<Lyric>,
+        seen_sources: Vec<String>,
+    }
+
+    impl Tools for TimelineMock {
+        fn dialogue(&mut self, project: &Project) -> Result<Vec<Lyric>, String> {
+            let (_tx, rx) = std::sync::mpsc::channel();
+            crate::transcribe::recognize_timeline_with(project, &rx, |src, _| match src {
+                crate::transcribe::AudioSource::Timeline(_) => {
+                    self.seen_sources.push("video audio".into());
+                    Ok(self.video_cues.clone())
+                }
+                crate::transcribe::AudioSource::Track { clip, start, end } => {
+                    let key = clip.path.to_string_lossy().into_owned();
+                    self.seen_sources.push(key.clone());
+                    let found = self
+                        .cues_by_path
+                        .iter()
+                        .find(|(k, _)| *k == key)
+                        .map(|(_, v)| v.clone())
+                        .unwrap_or_default();
+                    Ok(found
+                        .into_iter()
+                        .map(|mut l| {
+                            l.start += start;
+                            l.end = (start + l.end).min(end);
+                            l
+                        })
+                        .filter(|l| l.end > l.start)
+                        .collect())
+                }
+                crate::transcribe::AudioSource::File(_) => Ok(vec![]),
+            })
+        }
+        fn music(&mut self, _: &Project) -> Result<Vec<Lyric>, String> { Ok(vec![]) }
+        fn beats(&mut self, _: &Project) -> Result<Vec<f64>, String> { Ok(vec![]) }
+    }
+
+    fn cue(start: f64, end: f64, text: &str) -> Lyric {
+        Lyric { start, end, text: text.into(), confidence: Some(90), estimated: None, reviewed: false, color: None, keyframes: vec![], look: None, look_overrides: Default::default(), row: None }
+    }
+
+    #[test]
+    fn transcribe_timeline_includes_audio_clip_with_speechless_video() {
+        let mut p = Project::default();
+        p.clips.push(Clip {
+            path: "gameplay.mp4".into(), name: "gameplay.mp4".into(),
+            source_start: 0.0, source_end: 20.0, media_duration: Some(20.0),
+            chroma_key: None, fps: 30.0, width: 1920, height: 1080, has_audio: true,
+            timeline_start: None, track: 0, uid: 1, timeline_color: None,
+            fade_in: 0.0, fade_out: 0.0, speed: 1.0, muted: false,
+        });
+        p.audio_tracks.push(AudioTrack {
+            name: "voiceover.wav".into(), path: "voiceover.wav".into(),
+            start: 4.0, source_start: 1.5, length: 8.0, media_duration: Some(20.0),
+            speed: 1.25, muted: false, ..AudioTrack::default()
+        });
+
+        let Intent::Plan(steps, seconds, _) = understand("transcribe this timeline", &p, 0.0) else {
+            panic!("expected timeline transcription plan");
+        };
+        assert!(steps.iter().any(|s| matches!(s, Step::Transcript { .. })));
+
+        let mut run = Run::new(&p, seconds);
+        let mut tools = TimelineMock {
+            cues_by_path: vec![("voiceover.wav".into(), vec![cue(0.5, 2.5, "hello from voiceover")])],
+            video_cues: vec![],
+            seen_sources: vec![],
+        };
+        for step in &steps {
+            execute(step, &mut run, 0.0, &mut tools).unwrap();
+        }
+        assert_eq!(tools.seen_sources, vec!["video audio", "voiceover.wav"]);
+        assert_eq!(run.draft.lyrics.len(), 1);
+        assert_eq!((run.draft.lyrics[0].start, run.draft.lyrics[0].end, run.draft.lyrics[0].text.as_str()), (4.5, 6.5, "hello from voiceover"));
+    }
+
+    #[test]
+    fn transcribe_timeline_merges_two_audio_clips_in_time_order_without_duplicates() {
+        let mut p = Project::default();
+        p.audio_tracks = vec![
+            AudioTrack {
+                name: "second.wav".into(), path: "second.wav".into(),
+                start: 10.0, length: 6.0, media_duration: Some(6.0), ..AudioTrack::default()
+            },
+            AudioTrack {
+                name: "first.wav".into(), path: "first.wav".into(),
+                start: 1.0, length: 12.0, media_duration: Some(12.0), ..AudioTrack::default()
+            },
+        ];
+
+        let Intent::Plan(steps, seconds, _) = understand("transcribe this timeline", &p, 0.0) else {
+            panic!("expected timeline transcription plan");
+        };
+        assert!(!steps.contains(&Step::NeedMedia));
+
+        let mut run = Run::new(&p, seconds);
+        let mut tools = TimelineMock {
+            cues_by_path: vec![
+                ("second.wav".into(), vec![
+                    cue(0.5, 2.0, "shared phrase"),
+                    cue(2.5, 4.0, "second clip line"),
+                ]),
+                ("first.wav".into(), vec![
+                    cue(0.5, 2.0, "first clip line"),
+                    cue(9.5, 11.0, "Shared phrase!"),
+                ]),
+            ],
+            video_cues: vec![],
+            seen_sources: vec![],
+        };
+        for step in &steps {
+            execute(step, &mut run, 0.0, &mut tools).unwrap();
+        }
+        let items: Vec<(f64, &str)> = run.transcript.iter().map(|l| (l.start, l.text.as_str())).collect();
+        assert_eq!(items, vec![(1.5, "first clip line"), (10.5, "Shared phrase!"), (12.5, "second clip line")]);
+    }
+
+    #[test]
+    fn transcribe_timeline_skips_muted_clip_and_names_checked_sources_when_silent() {
+        let mut p = Project::default();
+        p.clips.push(Clip {
+            path: "a.mp4".into(), name: "a.mp4".into(),
+            source_start: 0.0, source_end: 10.0, media_duration: Some(10.0),
+            chroma_key: None, fps: 30.0, width: 1920, height: 1080, has_audio: true,
+            timeline_start: None, track: 0, uid: 1, timeline_color: None,
+            fade_in: 0.0, fade_out: 0.0, speed: 1.0, muted: false,
+        });
+        p.audio_tracks = vec![
+            AudioTrack {
+                name: "muted-track.wav".into(), path: "muted-track.wav".into(),
+                start: 0.0, length: 8.0, media_duration: Some(8.0), muted: true, ..AudioTrack::default()
+            },
+            AudioTrack {
+                name: "narration.wav".into(), path: "narration.wav".into(),
+                start: 2.0, length: 6.0, media_duration: Some(6.0), muted: false, ..AudioTrack::default()
+            },
+        ];
+
+        // When silent, the error names the checked sources and excludes the muted clip.
+        let mut run = Run::new(&p, 0.0);
+        let mut silent = TimelineMock { cues_by_path: vec![], video_cues: vec![], seen_sources: vec![] };
+        let err = execute(&Step::Transcript { why: "to write the captions" }, &mut run, 0.0, &mut silent).unwrap_err();
+        assert!(err.contains("Whisper didn't hear any speech"), "{err}");
+        assert!(err.contains("video audio"), "{err}");
+        assert!(err.contains("narration.wav"), "{err}");
+        assert!(!err.contains("muted-track.wav"), "{err}");
+        assert_eq!(silent.seen_sources, vec!["video audio", "narration.wav"]);
+
+        // When every source is muted, no Whisper call is made and the message explains why.
+        p.clips[0].muted = true;
+        p.audio_tracks[1].muted = true;
+        let mut run_muted = Run::new(&p, 0.0);
+        let mut never = TimelineMock { cues_by_path: vec![], video_cues: vec![], seen_sources: vec![] };
+        let err_muted = execute(&Step::Transcript { why: "to write the captions" }, &mut run_muted, 0.0, &mut never).unwrap_err();
+        assert!(err_muted.contains("Whisper didn't hear any speech"), "{err_muted}");
+        assert!(never.seen_sources.is_empty());
     }
 }

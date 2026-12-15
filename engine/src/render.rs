@@ -1362,12 +1362,26 @@ fn build_graph_at(
     let prefix_trim = skip_before.map(|start| format!(",trim=start={start:.6}"))
         .unwrap_or_default();
     let mut graph = Vec::new();
+    let concat_multi = project.show_video
+        && project.clips.len() > 1
+        && !project.clips.iter().any(|c| c.timeline_start.is_some() || c.chroma_key.is_some());
+    let mut emitted_frames = 0_u64;
     for (i, (clip,at)) in project.clips.iter().zip(project.clip_starts()).enumerate().filter(|_|project.show_video) {
         if clip.duration() < 0.01 {
             return Err(format!("Clip {} is too short", i + 1));
         }
+        let concat_frames = concat_multi.then(|| {
+            // Carry fractional frame error across cuts by quantizing each clip's
+            // cumulative timeline end onto the output frame grid, keeping A/V
+            // drift bounded to <= 0.5 frame regardless of how many cuts exist.
+            let target_end = ((at + clip.duration()) * fps).round() as u64;
+            let count = target_end.saturating_sub(emitted_frames).max(1);
+            emitted_frames += count;
+            count
+        });
         let speed = clip.effective_speed();
         if let Some(ClipSeek::StandIn { frames }) = clip_seeks.get(i).copied().flatten() {
+            let frames = concat_frames.unwrap_or(frames);
             graph.push(format!("color=c=black:s={w}x{h}:r={fps:.6},trim=end_frame={frames},setsar=1,format=yuv420p[v{i}]"));
             continue;
         }
@@ -1485,7 +1499,19 @@ fn build_graph_at(
                 graph.push(format!("{keyed}{matte}[v{i}]"));
             }
         } else {
-            graph.push(format!("[{picture}]null{shutter}{display_rate}{fades}[v{i}]"));
+            let frame_lock = concat_frames.map_or_else(String::new, |frames| {
+                let mid_clip_seek = matches!(
+                    clip_seeks.get(i).copied().flatten(),
+                    Some(ClipSeek::From { seconds, .. }) if seconds > clip.source_start
+                );
+                if mid_clip_seek {
+                    let clip_end = (frames as f64 - 0.5).max(0.0) / fps;
+                    format!(",tpad=stop_mode=clone:stop=2,trim=end={clip_end:.9}")
+                } else {
+                    format!(",tpad=stop_mode=clone:stop={frames},trim=end_frame={frames}")
+                }
+            });
+            graph.push(format!("[{picture}]null{shutter}{display_rate}{frame_lock}{fades}[v{i}]"));
         }
     }
     // A caption-only seek needs the ASS clock at the requested timestamp,
@@ -1612,7 +1638,7 @@ fn build_graph_at(
             image_input+i
         ));
         graph.push(format!(
-            "[{last}][overlay{i}]overlay=x='W*({x_expr})/100-w/2':y='H*({y_expr})/100-h/2':format=auto:shortest=0:eof_action=repeat:enable='between(t,{start:.5},{end:.5})'[over{i}]"
+            "[{last}][overlay{i}]overlay=x='W*({x_expr})/100-w/2':y='H*({y_expr})/100-h/2':format=auto:shortest=0:eof_action=repeat:enable='gte(t,{start:.5})*lt(t,{end:.5})'[over{i}]"
         ));
         // The overlay output may be RGB, so final format conversion stays after all effects.
         last = format!("over{i}");
@@ -1939,7 +1965,7 @@ mod tests {
             source_start: 0.0, source_end: 3.0, media_duration: None, chroma_key: None, fps: 140.0,
             width: 1920, height: 1080, timeline_start: None, track: 0, uid: 0, timeline_color: None, fade_in: 0.0, fade_out: 0.0, has_audio: true, speed: 1.0, muted: false,
         });
-        p.lyrics.push(Lyric { confidence: None, reviewed: false, color: None, start: 0.25, end: 1.5, text: "THE\nFOR YES".into(), look: None, look_overrides: Default::default(), keyframes: vec![] });
+        p.lyrics.push(Lyric { confidence: None, estimated: None, reviewed: false, color: None, start: 0.25, end: 1.5, text: "THE\nFOR YES".into(), look: None, look_overrides: Default::default(), keyframes: vec![], row: None });
         p
     }
 
@@ -2269,7 +2295,7 @@ mod tests {
         let pre = build_graph(&project, Some(path), RenderTarget::Preview {width:640,height:360}, false).unwrap();
         assert_eq!(exp.split("[master]").next(), pre.split("[master]").next());
         assert!(exp.contains("colorchannelmixer=aa="));
-        assert!(exp.contains("between(t,0.50000,2.10000)"));
+        assert!(exp.contains("gte(t,0.50000)*lt(t,2.10000)"));
         assert!(exp.contains("[cinBars]"));
         assert!(subtitles_ass(&project).contains("Dialogue: -1"));
     }
@@ -2406,6 +2432,187 @@ mod tests {
         assert!(exported.contains("fps=140.000000"));
         assert!(preview.contains("ass=filename="));
         assert!(!preview.contains("fps=60"));
+    }
+
+    /// Exports 40 short non-contiguous cuts at 30 fps and 60 fps through the
+    /// shared filter graph and checks that A/V duration stays within 1 frame
+    /// and the final cut lands on its authored timeline position.
+    #[test]
+    fn many_short_cuts_stay_av_synced_at_30_and_60_fps() {
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TempDir(std::env::temp_dir().join(format!("sl-envy-av-drift-{}", std::process::id())));
+        fs::create_dir_all(&dir.0).unwrap();
+        let ffmpeg = crate::media::ffmpeg_path();
+
+        for (fps, clip_dur) in [(30.0_f64, 0.215_f64), (60.0_f64, 0.207_f64)] {
+            let make_source = |name: &str, color: &str, freq: u32| -> Option<PathBuf> {
+                let path = dir.0.join(format!("{name}_{fps:.0}.mkv"));
+                let status = Command::new(&ffmpeg)
+                    .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+                    .arg(format!("color=c={color}:s=160x90:r={fps:.0}:d=2"))
+                    .args(["-f", "lavfi", "-i"])
+                    .arg(format!("sine=frequency={freq}:sample_rate=48000:duration=2"))
+                    .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le"])
+                    .arg(&path)
+                    .status();
+                status.is_ok_and(|s| s.success()).then_some(path)
+            };
+            let Some(red) = make_source("red", "red", 440) else {
+                eprintln!("ffmpeg unavailable; skipped");
+                return;
+            };
+            let green = make_source("green", "lime", 880).expect("ffmpeg created red but failed on green");
+
+            let mut project = Project::default();
+            project.export_width = 160;
+            project.export_height = 90;
+            project.fps = fps;
+            project.motion_blur = false;
+            for i in 0..40_usize {
+                let source_start = 0.11 + ((i % 5) as f64) * 0.27;
+                let is_last = i == 39;
+                project.clips.push(Clip {
+                    path: if is_last { green.clone() } else { red.clone() },
+                    name: format!("Cut {i}"),
+                    source_start,
+                    source_end: source_start + clip_dur,
+                    media_duration: Some(2.0),
+                    chroma_key: None,
+                    fps,
+                    width: 160,
+                    height: 90,
+                    timeline_start: None,
+                    track: 0,
+                    uid: i as u64 + 1,
+                    timeline_color: None,
+                    fade_in: 0.0,
+                    fade_out: 0.0,
+                    has_audio: true,
+                    speed: 1.0,
+                    muted: false,
+                });
+            }
+
+            // Confirm cuts are genuinely non-contiguous and not coalesced.
+            let mut coalesced = project.clone();
+            coalesce_cuts(&mut coalesced);
+            assert_eq!(coalesced.clips.len(), 40);
+
+            // Preview and Export must share the exact same [master] filter graph.
+            let export_graph = build_graph(&project, None, RenderTarget::Export, false).unwrap();
+            let preview_graph = build_graph(&project, None, RenderTarget::Preview { width: 160, height: 90 }, false).unwrap();
+            assert_eq!(export_graph.split("[master]").next(), preview_graph.split("[master]").next());
+
+            let job = prepare(&project, RenderTarget::Export, true).unwrap();
+            let out_path = dir.0.join(format!("out_{fps:.0}.mkv"));
+            let mut cmd = Command::new(&ffmpeg);
+            cmd.args(["-hide_banner", "-v", "error", "-y"]);
+            add_inputs(&mut cmd, &project);
+            cmd.arg(crate::media::graph_file_option()).arg(&job.script)
+                .args(["-map", "[vout]", "-map", "[aout]",
+                       "-c:v", "libx264", "-preset", "ultrafast",
+                       "-r", &format!("{fps:.0}"),
+                       "-c:a", "pcm_s16le", "-f", "matroska"])
+                .arg(&out_path);
+            let export_out = cmd.output().unwrap();
+            assert!(
+                export_out.status.success(),
+                "ffmpeg export failed at {fps} fps: {}",
+                String::from_utf8_lossy(&export_out.stderr)
+            );
+
+            // Probe exact video frame count -> video_duration.
+            let mut vprobe = Command::new(&ffmpeg);
+            vprobe.args(["-v", "error", "-i"]).arg(&out_path)
+                .args(["-map", "0:v:0", "-an"]);
+            if crate::media::graph_file_option() == "-/filter_complex" {
+                vprobe.args(["-fps_mode", "passthrough"]);
+            } else {
+                vprobe.args(["-vsync", "0"]);
+            }
+            vprobe.args(["-f", "null", "-progress", "pipe:1", "-"]);
+            let vout = vprobe.output().unwrap();
+            assert!(vout.status.success(), "video probe failed: {}", String::from_utf8_lossy(&vout.stderr));
+            let video_frames: u64 = String::from_utf8_lossy(&vout.stdout)
+                .lines()
+                .filter_map(|line| line.strip_prefix("frame=")?.trim().parse::<u64>().ok())
+                .last()
+                .expect("video frame count from ffmpeg progress");
+            let video_duration = video_frames as f64 / fps;
+
+            // Probe exact audio sample count -> audio_duration.
+            let aout = Command::new(&ffmpeg)
+                .args(["-v", "error", "-i"]).arg(&out_path)
+                .args(["-map", "0:a:0", "-vn", "-f", "s16le", "-ac", "2", "-ar", "48000", "-"])
+                .output().unwrap();
+            assert!(aout.status.success(), "audio probe failed: {}", String::from_utf8_lossy(&aout.stderr));
+            let audio_samples = aout.stdout.len() / 4; // 2ch * 2 bytes/sample
+            let audio_duration = audio_samples as f64 / 48000.0;
+
+            let drift = (video_duration - audio_duration).abs();
+            assert!(
+                drift <= 1.0 / fps,
+                "A/V drift at {fps} fps exceeded 1 frame: video={video_duration:.6}s ({video_frames}f) audio={audio_duration:.6}s ({audio_samples} samples) drift={drift:.6}s > {:.6}s",
+                1.0 / fps
+            );
+
+            // Verify the 40th cut (lime green) is on screen at its authored midpoint,
+            // proving cuts did not drift and tpad did not pad the tail with black.
+            let probe_at = 39.5 * clip_dur;
+            let frame = Command::new(&ffmpeg)
+                .args(["-v", "error", "-ss", &format!("{probe_at:.6}"), "-i"]).arg(&out_path)
+                .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+                .output().unwrap();
+            assert!(frame.status.success() && frame.stdout.len() >= 160 * 90 * 3);
+            let center = (45 * 160 + 80) * 3;
+            let rgb = &frame.stdout[center..center + 3];
+            assert!(
+                rgb[1] > 180 && rgb[0] < 80 && rgb[2] < 80,
+                "last cut at {fps} fps drifted off its authored time {probe_at:.3}s: center pixel={rgb:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn wishlist_effects_share_one_graph_for_preview_and_export() {
+        let mut p = example();
+        p.motion_blur = false;
+        p.clips[0].source_start = 1.5;
+        p.clips[0].source_end = 4.5;
+        p.clips[0].fade_in = 0.25;
+        p.clips[0].fade_out = 0.35;
+
+        // Default VideoEffects emits no [graded] stage.
+        let clean = build_graph(&p, None, RenderTarget::Export, false).unwrap();
+        assert!(!clean.contains("[graded]"));
+
+        // Enable all 5 wishlist effects.
+        p.video_effects.halation = 70.0;
+        p.video_effects.light_leak = 60.0;
+        p.video_effects.crt_scanlines = 75.0;
+        p.video_effects.bulge = 50.0;
+        p.video_effects.zoom_blur = 65.0;
+
+        let exp = build_graph(&p, None, RenderTarget::Export, false).unwrap();
+        let pre = build_graph(&p, None, RenderTarget::Preview { width: 640, height: 360 }, false).unwrap();
+        assert_eq!(exp.split("[master]").next(), pre.split("[master]").next());
+        assert!(exp.contains("[graded]"));
+        assert!(exp.contains("[hla][hlc]blend=all_mode=screen"));
+        assert!(exp.contains("gradients=s="));
+        assert!(exp.contains("[crta][crtm]blend=c0_mode=multiply"));
+        assert!(exp.contains("lenscorrection=k1="));
+        assert!(exp.contains("mix=inputs=5:weights="));
+        // Clip start/end trim and fades remain intact before [graded].
+        assert!(exp.contains("trim=start=1.500000:end=4.500000"));
+        assert!(exp.contains("fade=t=in:st=0:d=0.250000"));
+        assert!(exp.contains("fade=t=out:st=2.650000:d=0.350000"));
+        // All 5 effects are seek-safe, so clip seeking remains available.
+        assert!(clip_seek_points(&p, 1.5)[0].is_some());
     }
 }
 
