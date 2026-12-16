@@ -5,10 +5,12 @@ use std::io::{self, Read, Write};
 use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Discord application ID. Its "aletheia" art asset is the large icon.
-/// Override with the ALETHEIA_DISCORD_ID environment variable.
+/// Discord application ID. Override with the ALETHEIA_DISCORD_ID environment variable.
 const APP_ID: &str = "1582399347495149658";
-const ICON: &str = "aletheia";
+/// The large icon. Discord shows nothing for an art-asset key the application hasn't uploaded
+/// (the "aletheia" key was never uploaded), but it fetches and proxies a public image link, so
+/// this points at the icon in the public repository, pinned to a release tag so it can't move.
+const ICON: &str = "https://raw.githubusercontent.com/HakuRei-1X/Aletheia/v1.0.6/studio/icons/icon.png";
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const ROTATE_INTERVAL: Duration = Duration::from_secs(150);
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(10);
@@ -403,6 +405,14 @@ mod tests {
             let mut log = self.0.borrow_mut();
             log.replies.pop_front().unwrap_or_else(|| Ok((1, b"{}".to_vec())))
         }
+    }
+
+    #[test]
+    fn the_large_icon_is_a_public_image_link_pinned_to_a_tag() {
+        let payload = PresenceState::new(true, false, 100).activity_payload(1, 42);
+        let image = payload["args"]["activity"]["assets"]["large_image"].as_str().unwrap();
+        assert!(image.starts_with("https://raw.githubusercontent.com/HakuRei-1X/Aletheia/v"), "{image}");
+        assert!(image.ends_with(".png") && !image.contains("/main/") && !image.contains("studio-0.9"));
     }
 
     #[test]

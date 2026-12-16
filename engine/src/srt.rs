@@ -7,21 +7,22 @@ pub fn parse_timestamp(raw: &str) -> Option<f64> {
     let h: f64 = parts[0].parse().ok()?;
     let m: f64 = parts[1].parse().ok()?;
     let s: f64 = parts[2].parse().ok()?;
-    if !(0.0..60.0).contains(&m) || !(0.0..60.0).contains(&s) || h < 0.0 {return None}
-    Some(h*3600.0 + m*60.0 + s)
+    if !(0.0..60.0).contains(&m) || !(0.0..60.0).contains(&s) || h < 0.0 { return None; }
+    let seconds = h * 3600.0 + m * 60.0 + s;
+    seconds.is_finite().then_some(seconds)
 }
 
 pub fn parse_srt(input: &str) -> Vec<Lyric> {
-    let normalized = input.replace("\r\n", "\n");
     let mut result = Vec::new();
-    for block in normalized.split("\n\n") {
-        let mut rows = block.lines();
-        let first = rows.next().unwrap_or("");
-        let timing = if first.contains("-->") { first } else { rows.next().unwrap_or("") };
+    let mut rows = input.trim_start_matches('\u{feff}').lines();
+    while let Some(first) = rows.find(|line| !line.trim().is_empty()) {
+        let mut block = rows.by_ref().take_while(|line| !line.trim().is_empty());
+        let timing = if first.contains("-->") { first } else { block.next().unwrap_or("") };
+        let text = block.collect::<Vec<_>>();
         let Some((a,b)) = timing.split_once("-->") else { continue };
         let (Some(start),Some(end)) = (parse_timestamp(a),parse_timestamp(b)) else { continue };
-        let text = rows.collect::<Vec<_>>().join("\n");
-        if end > start && !text.trim().is_empty() {
+        if end > start && !text.is_empty() {
+            let text = text.join("\n");
             result.push(Lyric { confidence: None, estimated: None, reviewed: false, color: None, start, end, text, look: None, look_overrides: Default::default(), keyframes: Vec::new(), row: None });
         }
     }
@@ -78,6 +79,13 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn srt_skips_empty_separators_and_nonfinite_cues() {
+        let lines = parse_srt("\u{feff}\r\n1\r\n00:00:01,000 --> 00:00:02,000\r\nFirst\r\n \t\r\n2\r\n00:00:02,000 --> inf:00:00\r\nInvalid\r\n\r\n3\r\n00:00:03,000 --> 00:00:04,000\r\nThird");
+        assert_eq!(lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), ["First", "Third"]);
+        assert_eq!(parse_timestamp("1e308:00:00"), None);
+    }
+
     #[test]
     fn round_trip_srt() {
         let lines = parse_srt("1\n00:00:01,500 --> 00:00:03,000\nTHE\nFOR YES\n\n");

@@ -33,7 +33,7 @@ import Welcome from './lib/Welcome.svelte';
   let topbar = $state(localStorage.getItem('topbar2') ?? 'dark');
   $effect(() => localStorage.setItem('topbar2', topbar));
   import { onMount, tick, untrack } from 'svelte';
-  import { playbackProgress } from './lib/playbackProgress';
+  import { pauseAfterStart, playbackProgress, soundtrackSync } from './lib/playbackProgress';
   import { copyClip, type TimelineAction, windowAction, edit as applyEdit, importMedia, importSong, inTauri, newProject, onFrame, onNotice, onStopped, openProject, pause as pausePlayback, play as startPlayback, save as saveProject, startupProject, type Edit, type ItemId, type ProjectView, type Stopped, type Update } from './lib/api';
   import Viewer from './lib/Viewer.svelte';
   import Timeline from './lib/Timeline.svelte';
@@ -232,7 +232,7 @@ import Welcome from './lib/Welcome.svelte';
     backendStart = startPlayback(playhead, viewerSize.w || 960, viewerSize.h || 540, previewMuted, previewVolume)
       .then((started) => {
         backendRun = started.run_id;
-        if (pendingStop?.run_id === backendRun) backendStopped(pendingStop);
+        if (playing && pendingStop?.run_id === backendRun) backendStopped(pendingStop);
       })
       .catch((error) => { playing = false; say(String(error)); })
       .finally(() => { backendStart = null; pendingStop = null; });
@@ -299,11 +299,16 @@ import Welcome from './lib/Welcome.svelte';
       // The compositor owns video cadence. Updating every editor panel at
       // monitor refresh speed would contend with its decoder and timeline.
       let last = 0;
+      const sync = soundtrackSync();
       const updateClock = (now: number) => {
         if (!valid()) return;
         const at = Math.max(0,video.currentTime-source.offset);
         if (at >= duration) { playhead = duration; void stop(true); return; }
-        if (mix && !mix.seeking && !mix.ended && Math.abs(mix.currentTime-at) > 0.075) mix.currentTime=at;
+        if (mix && !mix.ended) {
+          const action = sync(now, at, mix.currentTime, mix.seeking);
+          if (action === 'fallback') { playhead = at; fallback(); return; }
+          if (action === 'seek') mix.currentTime = at;
+        }
         if (now-last >= 1000/60) { playhead = at; last=now; }
         clockFrame = requestAnimationFrame(updateClock);
       };
@@ -312,21 +317,24 @@ import Welcome from './lib/Welcome.svelte';
   }
 
   async function stop(keepTarget = false) {
-    const version = seekVersion;
-    if (backendPause) await backendPause;
+    if (backendPause) return backendPause;
     auditionEnd = null;
-    if (backendStart) await backendStart;
     if (!playing) return;
+    const version = seekVersion;
+    const key = projectKey;
     generation++;
     if (movie && activeSource && !keepTarget && movie.readyState>=1 && project) {
       playhead = Math.min(project.duration,Math.max(0,movie.currentTime-activeSource.offset));
     }
     releaseMovie();
     playing = false;
-    if (backendRun !== null) {
-      backendRun = null;
-      backendPause = pausePlayback()
-        .then((at) => { if (!keepTarget && seekVersion === version && at !== null && project) playhead = Math.min(at, project.duration); })
+    if (backendStart || backendRun !== null) {
+      backendPause = pauseAfterStart(backendStart, async () => {
+        if (backendRun === null) return null;
+        backendRun = null;
+        return pausePlayback();
+      }, () => !keepTarget && seekVersion === version && key === projectKey)
+        .then((at) => { if (at !== null && project) playhead = Math.min(at, project.duration); })
         .catch((error) => { say(String(error)); })
         .finally(() => { backendPause = null; });
       await backendPause;
@@ -334,6 +342,7 @@ import Welcome from './lib/Welcome.svelte';
   }
 
   function backendStopped(event: Stopped) {
+    if (!playing) return;
     if (event.run_id !== backendRun) {
       if (backendStart && (!pendingStop || event.run_id > pendingStop.run_id)) pendingStop = event;
       return;
@@ -405,7 +414,7 @@ import Welcome from './lib/Welcome.svelte';
     if (!playing || auditionEnd === null || playhead < auditionEnd) return;
     const end = auditionEnd;
     auditionEnd = null;
-    void stop().then(() => { if (!playing) playhead = end; });
+    seekTo(end);
   });
   let notice = $state<string | null>(null);
   let upper = $state<HTMLElement>();
@@ -1007,7 +1016,7 @@ import Welcome from './lib/Welcome.svelte';
       else if (paths.every(p => /\.(mp4|mov|mkv|avi|webm)$/i.test(p))) void openVideos(paths);
       else addPaths(paths);
     }));
-    listeners.add(onFrame((e) => { if (backendRun !== null && e.run_id === backendRun && !e.error) playhead = e.at; }));
+    listeners.add(onFrame((e) => { if (playing && backendRun !== null && e.run_id === backendRun && !e.error) playhead = e.at; }));
     listeners.add(onStopped(backendStopped));
     listeners.add(onNotice(say));
     void startup();

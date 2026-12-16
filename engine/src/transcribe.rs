@@ -1019,6 +1019,27 @@ pub fn dtw_preset(model: &Path) -> Option<&'static str> {
 fn strip_music_tags(transcript: &mut Transcript) {
     let segments = &transcript.transcription;
     let mut remove = vec![false; segments.len()];
+    // A scream or noise often comes back as "A A A A A…": a run of the same single letter.
+    let single = |i: usize| -> Option<char> {
+        let mut chars = segments[i].text.split_whitespace().flat_map(|w| w.chars());
+        let first = chars.next()?;
+        first.is_alphabetic().then_some(())?;
+        chars.all(|c| c.to_lowercase().eq(first.to_lowercase())).then_some(first.to_lowercase().next()?)
+    };
+    let mut i = 0;
+    while i < segments.len() {
+        if let Some(letter) = single(i) {
+            let mut j = i;
+            while j < segments.len() && single(j) == Some(letter) { j += 1; }
+            let letters: usize = segments[i..j].iter().map(|s| s.text.chars().filter(|c| c.is_alphabetic()).count()).sum();
+            if letters >= 4 && segments[i..j].iter().all(|s| s.text.split_whitespace().all(|w| w.chars().count() <= 1) || s.text.trim().chars().count() >= 4) {
+                remove[i..j].fill(true);
+            }
+            i = j.max(i + 1);
+        } else {
+            i += 1;
+        }
+    }
     for (i, segment) in segments.iter().enumerate() {
         let text = segment.text.trim();
         if text.chars().all(|c| matches!(c, '♪' | '♫' | ' ')) {
@@ -1042,7 +1063,13 @@ fn strip_music_tags(transcript: &mut Transcript) {
                 // Whisper words these many ways: "(soft music)", "[upbeat music playing]".
                 let sound = ["music", "instrumental", "inaudible", "silence", "applause", "blank_audio",
                     "no speech", "laughter", "laughs", "cheering", "beeping", "static", "drums", "guitar"];
-                if sound.iter().any(|word| name.contains(word)) {
+                // Short tags only, so a sung "(I'm screaming)" survives: "(Buzzing)", "(Laughing)", "(Gunshots)".
+                let noise = ["buzzing", "buzz", "laughing", "laughter", "screaming", "screams", "crying", "coughing", "sighing", "sighs",
+                    "sneezing", "gasping", "gasps", "gunshot", "gunshots", "gunfire", "explosion", "footsteps", "ringing", "barking",
+                    "whistling", "clapping", "panting", "breathing", "groaning", "growling", "grunting", "yelling", "beep", "noise",
+                    "crash", "bang", "sfx", "sound effects", "cheers", "chatter", "speaking", "talking", "static", "humming"];
+                let short = name.split_whitespace().count() <= 2;
+                if sound.iter().any(|word| name.contains(word)) || (short && noise.iter().any(|word| name == *word || name.split_whitespace().all(|part| noise.contains(&part)))) {
                     remove[i..=j].fill(true);
                 }
                 break;
@@ -1347,6 +1374,18 @@ mod timing_tests {
         let cues = build_cues(input, Mode::Line, 0.1);
         assert!(cues[0].text.starts_with("Be"));
         assert!(opening_gap(&cues, 217.0).is_some());
+    }
+
+    #[test]
+    fn noise_tags_and_runs_of_one_letter_are_not_lyrics() {
+        let mut input = words(&[("(Buzzing)", 460, 0.9), ("(Laughing)", 14020, 0.9), ("A", 15100, 0.8), ("A", 15300, 0.8), ("A", 15500, 0.8),
+            ("A", 15700, 0.8), ("A", 15900, 0.8), ("Hello", 20000, 0.9), ("(I'm", 21000, 0.9), ("screaming)", 21400, 0.9), ("a", 22000, 0.9)]);
+        strip_music_tags(&mut input);
+        let kept: Vec<_> = input.transcription.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(kept, ["Hello", "(I'm", "screaming)", "a"]);
+        let mut spaced = words(&[("A A A A A A", 100, 0.5), ("la", 5400, 0.9), ("la", 5800, 0.9), ("la", 6200, 0.9)]);
+        strip_music_tags(&mut spaced);
+        assert_eq!(spaced.transcription.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["la", "la", "la"]);
     }
 
     #[test]

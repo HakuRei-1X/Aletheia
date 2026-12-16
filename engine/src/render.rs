@@ -1310,14 +1310,26 @@ pub fn clip_seek_points_for(project: &Project, at: f64, exact: bool, ahead: bool
     project.clips.iter().zip(project.clip_starts()).map(|(clip, start)| {
         let length = clip.duration();
         // The frame-counted end can also differ from the nominal one by a frame,
-        // so the last frames before a cut keep the full decode.
+        // so keep the outgoing picture available through the cut.
         let margin = if concatenated { 2.0 / project.fps.max(1.0) } else { 0.0 };
         let local = if at + margin >= start + length {
             if concatenated {
                 let before_history = at - history - margin >= start + length;
-                return (before_history && !project.motion_blur && length > 0.5).then_some(SeekPoint::StandIn);
+                if before_history && !project.motion_blur && length > 0.5 {
+                    return Some(SeekPoint::StandIn);
+                }
+                // Rate conversion and temporal filters can change the last
+                // sampled frame when the decoder starts partway through.
+                if project.clips.len() == 1 || project.motion_blur
+                    || clip.fps != project.fps || clip.effective_speed() != 1.0
+                    || project.video_effects.echo_decay().is_some()
+                    || project.video_effects.enhance_history().is_some() { return None; }
+                // The concat frame lock preserves the cut even when we decode
+                // only the tail. Keep enough history for the earliest request.
+                length - history - margin
+            } else {
+                length - history
             }
-            length - history
         // A clip still to come starts from its own first frame: seeking to just
         // before it skips nothing the trim keeps, but stops FFmpeg decoding the
         // whole file up to that point (minutes for a clip deep in a long VOD).
@@ -1526,7 +1538,9 @@ fn build_graph_at(
                     Some(ClipSeek::From { seconds, .. }) if seconds > clip.source_start
                 );
                 if mid_clip_seek {
-                    let clip_end = (frames as f64 - 0.5).max(0.0) / fps;
+                    // trim's end is exclusive. A half-frame subtraction can
+                    // round down and discard the final frame of this clip.
+                    let clip_end = frames as f64 / fps;
                     format!(",tpad=stop_mode=clone:stop=2,trim=end={clip_end:.9}")
                 } else {
                     format!(",tpad=stop_mode=clone:stop={frames},trim=end_frame={frames}")

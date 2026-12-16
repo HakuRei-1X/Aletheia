@@ -4,6 +4,7 @@
   import { overviewWindow, followPosition, SourceQueue, decodeStrip, dragFade, fadeHandles, hitFade, paintFades, paintStrip, sourceStart, type Fades } from './timelineMedia';
   import { inTauri, filmstrip, drag as dragTo, waveform, type Edit, type Handle, type Item, type ItemId, type ProjectView } from './api';
   import { shortTime, timecode } from './time';
+  import { timelinePointer } from './timelinePointer';
   import { createHold } from './heldEdit';
 
   let {
@@ -166,11 +167,6 @@
   function hold(answer?: unknown) {
     heldFor = project;
     held.hold(answer);
-  }
-  // A new gesture owns the drawing: the previous edit's answer or timer must not clear it.
-  function dropHold() {
-    held.drop();
-    heldFor = null;
   }
   function release() {
     held.drop();
@@ -496,6 +492,25 @@
   let seq = 0;
   // Each release gets a number so a slow answer from an earlier one cannot overwrite a newer drag.
   let releaseSeq = 0;
+  const pointer = timelinePointer();
+
+  function cancelGesture() {
+    ++releaseSeq;
+    gesture = null;
+    scrubbing = false;
+    marquee = null;
+    release();
+  }
+
+  // Undo, New and Open can replace the timeline before the pointer lifts.
+  $effect(() => {
+    void project;
+    void sessionId;
+    return () => {
+      pointer.reset();
+      cancelGesture();
+    };
+  });
 
   function local(event: MouseEvent) {
     const rect = canvas!.getBoundingClientRect();
@@ -527,10 +542,11 @@
   }
 
   function down(event: PointerEvent) {
-    if (heldFor) { dropHold(); override = null; fadePreview = null; }
-    if (event.button !== 0 || !project) return;
+    if (!project || !canvas || !pointer.begin(canvas, event)) return;
+    // Even a click without a drag supersedes an outstanding drag result.
+    ++releaseSeq;
+    release();
     const { px, py } = local(event);
-    canvas!.setPointerCapture(event.pointerId);
     if (overview && py < RULER && zoom) {
       const at = overviewAt(px);
       const grab = at >= scroll && at <= scroll + visibleSeconds ? at - scroll : visibleSeconds / 2;
@@ -590,7 +606,7 @@
   }
 
   async function move(event: PointerEvent) {
-    if (!project) return;
+    if (!project || !pointer.acceptsMove(event.pointerId)) return;
     const { px, py } = local(event);
     if (!gesture) {
       const found = hit(px, py);
@@ -649,11 +665,23 @@
   }
 
   async function up(event: PointerEvent) {
+    if (!pointer.finish(event.pointerId)) return;
+    if (event.type !== 'pointerup') { cancelGesture(); return; }
     const g = gesture;
     const release = ++releaseSeq;
     gesture = null;
     scrubbing = false;
-    if (event.type === 'pointercancel') { override = null; fadePreview = null; marquee = null; return; }
+    // The final movement can be coalesced into pointerup.
+    if (g?.kind === 'scrub') {
+      const target = Math.min(duration, timeAt(local(event).px));
+      if (target !== playhead) playhead = target;
+      return;
+    }
+    if (g?.kind === 'pan') {
+      scroll = overviewWindow(overviewAt(local(event).px), g.grab, duration, visibleSeconds);
+      holdFollow();
+      return;
+    }
     if (g?.kind !== 'fade') fadePreview = null;
     if (g?.kind === 'marquee') {
       const {px, py} = local(event);
@@ -783,6 +811,7 @@
       onpointermove={move}
       onpointerup={up}
       onpointercancel={up}
+      onlostpointercapture={up}
       onwheel={wheel}
       ondblclick={closeGap}
       title={hoverCursor === 'pointer' ? 'Double-click to close this gap. Hold Shift to move other layers too.' : hoverTip || undefined}

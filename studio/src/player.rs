@@ -69,7 +69,11 @@ impl Audio {
                     Ok(AudioCmd::Volume(volume)) => audio.set_volume(volume),
                     Ok(AudioCmd::Pause) => audio.pause(),
                     Ok(AudioCmd::Rebuffer(stop)) => { if !stop.load(Ordering::SeqCst) { audio.pause(); } }
-                    Ok(AudioCmd::Position(reply)) => { let _ = reply.send(audio.position()); }
+                    Ok(AudioCmd::Position(reply)) => {
+                        // Clock requests can keep recv_timeout from ever firing.
+                        if let Some(error) = audio.poll() { let _ = app.emit("notice", error); }
+                        let _ = reply.send(audio.position());
+                    }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         if let Some(error) = audio.poll() { let _ = app.emit("notice", error); }
                     }

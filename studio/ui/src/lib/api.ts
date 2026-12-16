@@ -877,7 +877,7 @@ export async function popOutCeline(onclosed: () => void): Promise<boolean> {
   const existing = await WebviewWindow.getByLabel('celine');
   if (existing) { void existing.once('tauri://destroyed', onclosed); await existing.setFocus(); return true; }
   const w = new WebviewWindow('celine', { url: 'index.html?celine', title: 'Céline', width: 420, height: 760, minWidth: 340, minHeight: 480,
-    decorations: false, shadow: true, transparent: true, theme: 'dark' });
+    preventOverflow: true, decorations: false, shadow: true, transparent: true, theme: 'dark' });
   void w.once('tauri://destroyed', onclosed);
   void w.once('tauri://error', onclosed);
   return true;

@@ -36,7 +36,7 @@ pub struct Clip {
 
 pub fn default_clip_speed() -> f64 { 1.0 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChromaKey {
     pub color: [u8; 3],
@@ -68,7 +68,7 @@ impl Default for ChromaKey {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct GameplayMatte {
     /// Stored alongside the source so moving its media folder preserves the mask.
     pub file_name: String,
@@ -84,7 +84,7 @@ impl GameplayMatte {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ForegroundMask {
     // Left, top, right, bottom as fractions of the output frame.
@@ -930,38 +930,56 @@ impl Project {
     }
 
     pub fn clip_at(&self, at: f64) -> Option<(usize, f64)> {
-        self.paint_order().into_iter().rev().find_map(|(i, start)| {
-            let clip = &self.clips[i];
-            (at >= start && at < start + clip.duration()).then_some(
-                (i, clip.source_start + (at - start) * clip.effective_speed()))
-        })
+        let (i, start) = self.clip_starts().enumerate()
+            .filter(|&(i, start)| at >= start && at < start + self.clips[i].duration())
+            .max_by(|&a, &b| self.compare_paint_order(a, b))?;
+        let clip = &self.clips[i];
+        Some((i, clip.source_start + (at - start) * clip.effective_speed()))
+    }
+
+    fn compare_paint_order(&self, (a, sa): (usize, f64), (b, sb): (usize, f64)) -> std::cmp::Ordering {
+        self.clips[b].track.cmp(&self.clips[a].track)
+            .then_with(|| sa.total_cmp(&sb))
+            .then_with(|| self.clips[a].uid.cmp(&self.clips[b].uid))
+            .then_with(|| b.cmp(&a))
     }
 
     /// Python 2.1.1 gives track zero priority, then the latest start and greatest UID.
     pub fn paint_order(&self) -> Vec<(usize, f64)> {
         let mut order: Vec<_> = self.clip_starts().enumerate().collect();
-        order.sort_by(|&(a, sa), &(b, sb)| self.clips[b].track.cmp(&self.clips[a].track)
-            .then_with(|| sa.total_cmp(&sb))
-            .then_with(|| self.clips[a].uid.cmp(&self.clips[b].uid))
-            .then_with(|| b.cmp(&a)));
+        order.sort_by(|&a, &b| self.compare_paint_order(a, b));
         order
     }
 
     /// Disjoint audible intervals for each clip in its own timeline seconds.
     pub fn audible_intervals(&self) -> Vec<Vec<(f64, f64)>> {
         let order = self.paint_order();
-        let mut boundaries: Vec<f64> = order.iter().flat_map(|&(i, at)| [at, at + self.clips[i].duration()]).collect();
-        boundaries.sort_by(f64::total_cmp);
-        boundaries.dedup();
-        let mut spans = vec![Vec::<(f64, f64)>::new(); self.clips.len()];
-        for pair in boundaries.windows(2) {
-            let (from, to) = (pair[0], pair[1]);
-            if let Some(&(i, at)) = order.iter().rev().find(|&&(i, at)| at <= from && at + self.clips[i].duration() >= to) {
-                let clips = &mut spans[i];
-                if let Some(last) = clips.last_mut().filter(|last| last.1 == from - at) {
-                    last.1 = to - at;
-                } else { clips.push((from - at, to - at)); }
+        let mut edges = Vec::with_capacity(order.len() * 2);
+        for (priority, &(i, start)) in order.iter().enumerate() {
+            let end = start + self.clips[i].duration();
+            if end > start {
+                edges.extend([(start, priority, true), (end, priority, false)]);
             }
+        }
+        edges.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let mut active = std::collections::BTreeSet::new();
+        let mut spans = vec![Vec::<(f64, f64)>::new(); self.clips.len()];
+        let mut previous = None;
+        for (time, priority, starts) in edges {
+            // Between edges the highest painted clip owns the source audio.
+            if let Some(from) = previous.filter(|&from| from < time) {
+                if let Some(&top) = active.last() {
+                    let (i, start) = order[top];
+                    let span = (from - start, time - start);
+                    if let Some(last) = spans[i].last_mut().filter(|last| last.1 == span.0) {
+                        last.1 = span.1;
+                    } else {
+                        spans[i].push(span);
+                    }
+                }
+            }
+            if starts { active.insert(priority); } else { active.remove(&priority); }
+            previous = Some(time);
         }
         spans
     }
@@ -1001,6 +1019,27 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn audible_intervals_follow_paint_priority_through_overlaps_and_ties() {
+        let mut project: Project = serde_json::from_value(serde_json::json!({"clips":[
+            {"name":"base","path":"test.mkv","fps":30,"width":64,"height":64,"has_audio":true,"source_start":0,"source_end":9,"timeline_start":0,"track":2},
+            {"name":"occluded","path":"test.mkv","fps":30,"width":64,"height":64,"has_audio":true,"source_start":0,"source_end":3,"timeline_start":2,"track":0},
+            {"name":"ties","path":"test.mkv","fps":30,"width":64,"height":64,"has_audio":true,"source_start":0,"source_end":4,"timeline_start":2,"track":0,"uid":1},
+            {"name":"later","path":"test.mkv","fps":30,"width":64,"height":64,"has_audio":false,"source_start":0,"source_end":2,"timeline_start":4,"track":0}
+        ]})).unwrap();
+        let expected = vec![vec![(0.0, 2.0), (6.0, 9.0)], vec![], vec![(0.0, 2.0)], vec![(0.0, 2.0)]];
+        assert_eq!(project.audible_intervals(), expected);
+        assert_eq!(project.clip_at(2.0), Some((2, 0.0)));
+        assert_eq!(project.clip_at(4.0), Some((3, 0.0)));
+        assert_eq!(project.clip_at(6.0), Some((0, 6.0)));
+        assert_eq!(project.clip_at(9.0), None);
+        // A later zero-length clip cannot take over the interval it touches.
+        let mut zero = project.clips[3].clone();
+        zero.source_end = zero.source_start;
+        zero.timeline_start = Some(7.0);
+        project.clips.push(zero);
+        assert_eq!(&project.audible_intervals()[..4], expected.as_slice());
+    }
     #[test]
     fn repeated_media_imports_get_stable_distinct_colors() {
         let mut project: Project = serde_json::from_str(r#"{

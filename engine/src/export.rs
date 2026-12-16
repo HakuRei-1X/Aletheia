@@ -87,7 +87,6 @@ fn export(request: &ExportRequest, tx: &Sender<ExportEvent>, cancel: &AtomicBool
         probes.into_iter().map(|probe| probe.join().unwrap_or(false)).collect()
     });
     for (&encoder, usable) in candidates.iter().zip(usable) {
-        if cancel.load(Ordering::Acquire) { return Ok(false); }
         if !usable { continue; }
         if cancel.load(Ordering::Acquire) { return Ok(false); }
         let mut cmd = background_ffmpeg();
@@ -105,21 +104,7 @@ fn export(request: &ExportRequest, tx: &Sender<ExportEvent>, cancel: &AtomicBool
         let mut child = cmd.spawn().map_err(|e| format!("FFmpeg could not start: {e}"))?;
         let stderr = child.stderr.take().expect("piped FFmpeg stderr");
         let progress = tx.clone();
-        let reader = thread::spawn(move || {
-            let mut log = String::new();
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                if let Some(raw) = line.strip_prefix("out_time_us=").or_else(|| line.strip_prefix("out_time_ms=")) {
-                    if let Ok(us) = raw.parse::<u64>() {
-                        let fraction = (us as f64 / 1_000_000.0 / duration).clamp(0.0, 1.0) as f32;
-                        let _ = progress.send(ExportEvent::Progress(fraction));
-                    }
-                } else if !line.contains('=') && log.len() < 4000 {
-                    log.push_str(&line);
-                    log.push('\n');
-                }
-            }
-            log
-        });
+        let reader = thread::spawn(move || read_diagnostics(BufReader::new(stderr), duration, &progress));
         let status = loop {
             if cancel.load(Ordering::Acquire) {
                 let _ = child.kill();
@@ -141,10 +126,49 @@ fn export(request: &ExportRequest, tx: &Sender<ExportEvent>, cancel: &AtomicBool
     Err(last_error)
 }
 
+fn read_diagnostics(mut reader: impl BufRead, duration: f64, progress: &Sender<ExportEvent>) -> String {
+    let mut log = String::new();
+    let mut bytes = Vec::new();
+    // FFmpeg can write filenames and driver messages in a legacy encoding.
+    // Drain the pipe even if a diagnostic is not valid UTF-8.
+    while let Ok(1..) = reader.read_until(b'\n', &mut bytes) {
+        let decoded = String::from_utf8_lossy(&bytes);
+        let line = decoded.trim_end_matches(['\r', '\n']);
+        let key = line.split_once('=').map(|(key, _)| key);
+        if let Some(raw) = line.strip_prefix("out_time_us=").or_else(|| line.strip_prefix("out_time_ms=")) {
+            if let Ok(us) = raw.parse::<u64>() {
+                let fraction = (us as f64 / 1_000_000.0 / duration).clamp(0.0, 1.0) as f32;
+                let _ = progress.send(ExportEvent::Progress(fraction));
+            }
+        } else if log.len() < 4000 && !key.is_some_and(is_progress_key) {
+            log.push_str(line);
+            log.push('\n');
+        }
+        bytes.clear();
+    }
+    log
+}
+
+fn is_progress_key(key: &str) -> bool {
+    matches!(key, "frame" | "fps" | "bitrate" | "total_size" | "out_time" | "dup_frames"
+        | "drop_frames" | "speed" | "progress")
+        || key.starts_with("stream_") && key.ends_with("_q")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{process::Command, sync::mpsc};
+
+    #[test]
+    fn diagnostics_keep_legacy_bytes_and_equals_signs_and_continue_reading_progress() {
+        let (tx, rx) = mpsc::channel();
+        let stderr = &b"frame=1\r\ncodec rejected preset=slow for caf\xe9.mp4\r\nout_time_us=500000\r\nprogress=end\r\n"[..];
+        let log = read_diagnostics(stderr, 2.0, &tx);
+        assert_eq!(log, "codec rejected preset=slow for caf\u{fffd}.mp4\n");
+        assert!(matches!(rx.try_recv(), Ok(ExportEvent::Progress(0.25))));
+        assert!(rx.try_recv().is_err());
+    }
 
     #[test]
     #[ignore = "requires FFmpeg and FFprobe; checks available H.264 encoders"]

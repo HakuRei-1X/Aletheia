@@ -66,7 +66,11 @@ pub fn prepare(paths: &[PathBuf], at: f64) -> (Vec<Imported>, Vec<String>) {
             media::probe_audio_duration(path).map(|length| Imported::Audio(AudioTrack {
                 path: path.clone(), name: name(path), start: at, length, media_duration: Some(length), ..Default::default() }))
         } else if IMAGE.contains(&e.as_str()) {
-            Ok(Imported::Image(ImageOverlay { path: path.clone(), name: name(path), start: at, end: at + 3.0, ..Default::default() }))
+            if path.is_file() {
+                Ok(Imported::Image(ImageOverlay { path: path.clone(), name: name(path), start: at, end: at + 3.0, ..Default::default() }))
+            } else {
+                Err("picture file is missing or inaccessible".into())
+            }
         } else {
             Err("not a video, sound or picture".into())
         };
@@ -97,6 +101,18 @@ pub fn add(p: &mut Project, items: Vec<Imported>) -> usize {
 
 #[cfg(test)]
 mod picture_size_tests {
+    #[test]
+    fn missing_pictures_and_directories_are_reported_before_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.png");
+        let folder = dir.path().join("folder.jpg");
+        std::fs::create_dir(&folder).unwrap();
+        let (items, errors) = super::prepare(&[missing, folder], 0.0);
+        assert!(items.is_empty());
+        assert_eq!(errors.len(), 2);
+        assert!(errors[0].starts_with("missing.png:"));
+        assert!(errors[1].starts_with("folder.jpg:"));
+    }
     #[test]
     fn reads_common_picture_headers() {
         let dir = tempfile::tempdir().unwrap();

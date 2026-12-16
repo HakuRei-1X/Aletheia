@@ -5,6 +5,7 @@
   import { onMount } from 'svelte';
   import { frameUrl, inTauri, onFrame, preroll, requestFrame, streamUrl, type ItemId, type ProjectView } from './api';
   import type { Point } from './captionPose';
+  import { monitorTime, acceptsFrame } from './monitorFrame';
 
   let {
     project, movie,
@@ -84,7 +85,8 @@
   // draft; the full-size picture follows once it settles.
   let lastChange = 0;
   let lastSession: number | undefined;
-  let settle: ReturnType<typeof setTimeout> | undefined;
+  let exactRequested = false;
+  const targetTime = $derived(monitorTime(playhead, project?.fps, scrubbing));
 
   const aspect = $derived(project && project.width > 0 && project.height > 0 ? project.width / project.height : 16 / 9);
   const fit = $derived.by(() => {
@@ -122,9 +124,10 @@
 
   $effect(() => {
     void refresh;
-    clearTimeout(settle);
+    exactRequested = false;
     if (!listening || !project?.duration || fit.w < 8 || playing) return;
-    const at = playhead, { w, h } = renderSize;
+    // Reading the derived time skips repeat requests within one scrub frame.
+    const at = targetTime, { w, h } = renderSize;
     const now = performance.now();
     // A project switch can follow another render within 140 ms. It is
     // not a seek, so avoid bringing up a separate draft decoder for it.
@@ -132,17 +135,19 @@
     lastSession = sessionId;
     lastChange = now;
     waiting = true;
-    const scrubScale = lite ? 0.5 : Math.min(1, 640 / Math.max(w,h));
-    if (scrubbing) {
-      const fps = Math.max(1, project.fps || 30);
-      const draftAt = Math.floor(at * fps + 1e-8) / fps;
-      requestFrame(draftAt, w * scrubScale, h * scrubScale, true);
-    } else if (quick) {
-      requestFrame(at, w * scrubScale, h * scrubScale, true);
-      settle = setTimeout(() => requestFrame(at, w, h), 48);
-    } else {
+    error = null;
+    const exact = () => {
+      exactRequested = true;
       requestFrame(at, w, h);
+    };
+    const scrubScale = lite ? 0.5 : Math.min(1, 640 / Math.max(w,h));
+    if (scrubbing || quick) {
+      requestFrame(at, w * scrubScale, h * scrubScale, true);
+      if (scrubbing) return;
+      const settle = setTimeout(exact, 48);
+      return () => clearTimeout(settle);
     }
+    exact();
   });
 
   function draw(image: CanvasImageSource | null, at: number) {
@@ -175,6 +180,7 @@
     const stop = onFrame((event) => {
       if (event.id < latest || !project?.duration) return;
       latest = event.id;
+      if (!acceptsFrame(event, playing, scrubbing, targetTime)) return;
       waiting = false;
       fromCache = event.cached ?? false;
       fromNativeDraft = event.native_draft ?? false;
@@ -188,7 +194,7 @@
         return;
       }
       // The settled picture is up: ready playback from here for the next Play.
-      if (event.run_id === null && !event.native_draft && !playing && !scrubbing) preroll(event.at, renderSize.w, renderSize.h);
+      if (exactRequested && event.run_id === null && !event.native_draft && !playing && !scrubbing) preroll(event.at, renderSize.w, renderSize.h);
       shownAt = event.at;
       if (!inTauri) draw(null, event.at);
       else if (event.run_id === null) {
@@ -207,7 +213,6 @@
     return () => {
       cancelAnimationFrame(scheduled);
       stop.then((f) => f());
-      clearTimeout(settle);
     };
   });
 </script>

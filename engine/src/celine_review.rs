@@ -114,7 +114,7 @@ pub fn review(project: &Project, context: Context<'_>) -> Vec<Check> {
     if context.vertical {
         checks.push(check(
             "Vertical output",
-            project.export_width == 1080 && project.export_height > project.export_width,
+            project.export_width > 0 && project.export_height > project.export_width,
             format!(
                 "Output is {}×{}.",
                 project.export_width, project.export_height
@@ -308,6 +308,20 @@ mod tests {
 
     fn find<'a>(checks: &'a [Check], name: &str) -> &'a Check {
         checks.iter().find(|check| check.name == name).unwrap()
+    }
+
+    #[test]
+    fn vertical_check_accepts_720p_portrait() {
+        let mut project = project();
+        project.export_width = 720;
+        project.export_height = 1280;
+        let context = Context {
+            target_seconds: None,
+            opening: None,
+            vertical: true,
+            speech: None,
+        };
+        assert_eq!(find(&review(&project, context), "Vertical output").outcome, Outcome::Passed);
     }
 
     #[test]

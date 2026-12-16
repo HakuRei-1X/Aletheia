@@ -1,0 +1,26 @@
+# batch 1 tools
+add letterbox bars	cinematic bars on
+add cinematic bars	cinematic bars on
+put black bars on the video	cinematic bars on
+give it a movie look with bars on top and bottom	cinematic bars on
+remove the cinematic bars	cinematic bars off
+take the black bars off	cinematic bars off
+turn off letterbox	cinematic bars off
+make the motion blur stronger	high strength
+add heavy motion blur	high strength
+add a subtle motion blur	low strength
+make the motion blur lighter	low strength
+make it brighter	brightness
+raise the brightness	brightness
+make the video darker	brightness
+shift the hue	hue
+make the colors more purple	
+rotate the colors a bit	hue
+fade the first clip in	fade
+fade out the last clip over 2 seconds	fade
+add a slow motion moment at 5 seconds	
+put slow motion at 3 seconds	
+slow down the part at 8 seconds	
+slow clip 3 to 0.5	speed 0.5
+slow clip 2 down to 0.6x	speed 0.6
+rotate the colors by 90 degrees	hue

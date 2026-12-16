@@ -73,7 +73,12 @@ impl Project {
     pub fn join_next_clip(&mut self,index:usize)->bool {
         let Some((next,next_at))=self.neighbor(index,Edge::Right) else{return false;};
         let at=self.clip_starts().nth(index).unwrap();
-        if !self.shared_edge(index,next,at,next_at) || self.clips[index].muted!=self.clips[next].muted {return false;}
+        let (left, right) = (&self.clips[index], &self.clips[next]);
+        if !self.shared_edge(index, next, at, next_at)
+            || left.muted != right.muted
+            || left.chroma_key != right.chroma_key
+            || left.fade_out > 0.0 || right.fade_in > 0.0
+        { return false; }
         let starts:Vec<_>=self.clip_starts().collect();
         for (clip,t) in self.clips.iter_mut().zip(starts){clip.timeline_start=Some(t);}
         self.clips[index].source_end=self.clips[next].source_end;
@@ -104,6 +109,16 @@ impl Project {
             }
             for image in &mut self.images {let d=shift(image.start);image.start-=d;image.end-=d;}
             for slow in &mut self.slows {let d=shift(slow.start);slow.start-=d;slow.end-=d;}
+            for effect in &mut self.adjustments {
+                let delta = shift(effect.start);
+                effect.start -= delta;
+                effect.end -= delta;
+            }
+            for bars in std::iter::once(&mut self.bars).chain(&mut self.cinematic_bars) {
+                let delta = shift(bars.start);
+                if bars.end > bars.start + 0.01 { bars.end -= delta; }
+                bars.start -= delta;
+            }
         }
     }
 
@@ -139,11 +154,43 @@ mod tests {
         assert_eq!(p.split_near_beat(11.99, Some(12.1)), None);
     }
     #[test]
+    fn joining_a_split_cannot_discard_a_different_key_or_an_interior_fade() {
+        let mut p = project();
+        assert!(p.split_at(5.0));
+        p.clips[1].chroma_key = Some(Default::default());
+        assert!(!p.join_next_clip(0));
+        p.clips[0].chroma_key = p.clips[1].chroma_key.clone();
+        p.clips[1].fade_in = 0.5;
+        assert!(!p.join_next_clip(0));
+        p.clips[1].fade_in = 0.0;
+        assert!(p.join_next_clip(0));
+    }
+    #[test]
     fn close_gaps_respects_overlapping_tracks(){
         let mut p=project(); assert!(p.split_at(5.0));
         p.clips[1].timeline_start=Some(4.0);p.clips[1].track=1;
         let gaps=p.video_gaps();assert_eq!(gaps,[(0.0,1.0),(8.0,12.0)]);
         p.close_gaps(&gaps,false);assert!(p.video_gaps().is_empty());
         assert_eq!(p.clip_starts().collect::<Vec<_>>(),[0.0,3.0,7.0]);
+    }
+    #[test]
+    fn closing_gaps_moves_timed_effects_and_preserves_open_ended_bars() {
+        let mut p = project();
+        p.adjustments.push(crate::effects::Adjustment::impact("Flash", 12.0).unwrap());
+        p.bars.start = 12.0;
+        p.cinematic_bars.push(crate::model::CinematicBars {
+            start: 12.0, end: 13.0, ..Default::default()
+        });
+        let gaps = p.video_gaps();
+        let mut clips_only = p.clone();
+        clips_only.close_gaps(&gaps, false);
+        assert_eq!(clips_only.adjustments[0].start, 12.0);
+        assert_eq!(clips_only.bars.start, 12.0);
+
+        p.close_gaps(&gaps, true);
+        assert_eq!(p.adjustments[0].start, 8.0);
+        assert!((p.adjustments[0].end - 8.3).abs() < 1e-9);
+        assert_eq!((p.bars.start, p.bars.end), (8.0, 0.0));
+        assert_eq!((p.cinematic_bars[0].start, p.cinematic_bars[0].end), (8.0, 9.0));
     }
 }

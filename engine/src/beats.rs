@@ -122,16 +122,29 @@ pub fn cut_on_beats(project: &mut Project, every: usize, from: f64) -> usize {
 /// 0.6 s) by trimming or extending the outgoing clip. Returns how many moved.
 pub fn snap_cuts_to_beats(project: &mut Project) -> usize {
     if project.clips.iter().any(|c| c.timeline_start.is_some()) { return 0; }
-    let beats = timeline_beats(project);
+    let Some(source) = Source::active(project, None) else { return 0; };
+    let Some(times) = project.detected_beats.get(source.path) else { return 0; };
+    let beats = Marks::new(times, &source);
     let mut moved = 0;
-    for i in 0..project.clips.len().saturating_sub(1) {
-        let cut: f64 = project.clips[..=i].iter().map(|c| c.duration()).sum();
-        let Some(beat) = beats.iter().copied().filter(|b| (b - cut).abs() <= 0.6).min_by(|a, b| (a - cut).abs().total_cmp(&(b - cut).abs())) else { continue };
-        let clip = &mut project.clips[i];
-        let speed = clip.effective_speed();
-        let limit = clip.media_duration.unwrap_or(clip.source_end);
-        let target = (clip.source_end + (beat - cut) * speed).clamp(clip.source_start + 0.1, limit);
-        if (target - clip.source_end).abs() > 0.005 { clip.source_end = target; moved += 1; }
+    let count = project.clips.len().saturating_sub(1);
+    let mut start = 0.0;
+    for clip in &mut project.clips[..count] {
+        let cut = start + clip.duration();
+        if let Some(beat) = beats.nearest(cut, 0.6, 0.0, f64::INFINITY) {
+            let speed = clip.effective_speed();
+            let limit = clip.media_duration.unwrap_or(clip.source_end);
+            // Existing short clips can grow but cannot shrink below their
+            // current length. Their source may have less than 100 ms total.
+            let minimum = (clip.source_start + 0.1).min(clip.source_end);
+            if minimum.is_finite() && limit.is_finite() && minimum <= limit {
+                let target = (clip.source_end + (beat - cut) * speed).clamp(minimum, limit);
+                if (target - clip.source_end).abs() > 0.005 {
+                    clip.source_end = target;
+                    moved += 1;
+                }
+            }
+        }
+        start += clip.duration();
     }
     moved
 }
@@ -303,6 +316,29 @@ fn track_beats(onsets: &[f32]) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snap_cuts_keeps_short_clips_and_uses_the_updated_timeline() {
+        let mut project: Project = serde_json::from_value(serde_json::json!({
+            "song": "music.wav", "song_duration": 4.0,
+            "clips": [
+                {"path":"a.mp4","name":"a","source_start":1.0,"source_end":1.05,
+                    "media_duration":1.05,"width":640,"height":360,"fps":60},
+                {"path":"b.mp4","name":"b","source_start":0.0,"source_end":1.0,
+                    "media_duration":3.0,"width":640,"height":360,"fps":60},
+                {"path":"c.mp4","name":"c","source_start":0.0,"source_end":1.0,
+                    "media_duration":3.0,"width":640,"height":360,"fps":60},
+                {"path":"d.mp4","name":"d","source_start":0.0,"source_end":1.0,
+                    "media_duration":3.0,"width":640,"height":360,"fps":60}
+            ]
+        })).unwrap();
+        project.detected_beats.insert("music.wav".into(), vec![0.1, 1.4, 2.9]);
+        assert_eq!(snap_cuts_to_beats(&mut project), 2);
+        assert_eq!(project.clips[0].source_end, 1.05);
+        let starts: Vec<_> = project.clip_starts().collect();
+        assert!((starts[2] - 1.4).abs() < 1e-9);
+        assert!((starts[3] - 2.9).abs() < 1e-9);
+    }
 
     #[test]
     fn rhythmic_attacks_are_tracked_without_adding_beats_to_silence() {

@@ -105,12 +105,13 @@ pub(crate) fn instructions() -> String {
         .into_iter()
         .map(|(name, args)| {
             format!(
-                "{}({})",
+                "{}({}) = {}",
                 name,
                 args.iter()
                     .map(|(key, _)| *key)
                     .collect::<Vec<_>>()
-                    .join(",")
+                    .join(","),
+                crate::tools::planner_hint(name)
             )
         })
         .collect::<Vec<_>>()

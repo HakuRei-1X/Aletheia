@@ -31,11 +31,14 @@ fn main() {
         let not: Vec<&str> = f.next().unwrap_or("").split('|').filter(|s| !s.is_empty()).collect();
         let started = std::time::Instant::now();
         let lower = request.to_lowercase();
-        let (via, outcome): (&str, Result<String, String>) = match swarm::understand(request, &project, 0.0) {
+        // CELINE_MODEL_ONLY skips the keyword workers; CELINE_FORCE_PLANNER sends every edit through the planner.
+        let intent = swarm::understand(request, &project, 0.0);
+        let intent = if std::env::var("CELINE_MODEL_ONLY").is_ok() && matches!(intent, Intent::Plan(..)) { Intent::Llm } else { intent };
+        let (via, outcome): (&str, Result<String, String>) = match intent {
             Intent::Plan(steps, seconds, _) => ("workers", Ok(run_steps(&project, &steps, seconds).join(" ; "))),
             Intent::Llm => {
                 let speech = lower.contains("transcrib") || lower.contains("whisper");
-                let worker_edit = ["beat", "ducking", "reframe", "promo", "speed ramp", "montage", "fades", "color grade", "neon edges", "close gaps"].iter().any(|k| assistant::mentions(request, k));
+                let worker_edit = ["beat", "ducking", "reframe", "promo", "speed ramp", "montage", "fades", "color grade", "neon edges", "close gaps"].iter().any(|k| assistant::mentions(request, k)) || std::env::var("CELINE_FORCE_PLANNER").is_ok();
                 // Same as the app: an unusable plan falls back to the draft route.
                 let planned = (worker_edit && !speech && !lower.ends_with('?')).then(|| assistant::worker_plan_with_context(request, &[], &project, 0.0, &ctx, &dir)
                         .map(|p| format!("{} => {}", p.summary, run_steps(&project, &p.steps, p.seconds).join(" ; ")))).and_then(|r| r.ok());

@@ -198,7 +198,15 @@
                     "options": {
                       "type": "object",
                       "properties": {
-                        "source": { "enum": ["timeline","dialogue","music","main_song","selected_track"] },
+                        "source": {
+                          "enum": [
+                            "timeline",
+                            "dialogue",
+                            "music",
+                            "main_song",
+                            "selected_track"
+                          ]
+                        },
                         "model": {
                           "enum": [
                             "tiny",
@@ -467,10 +475,19 @@
                 {
                   "type": "object",
                   "properties": {
-                    "kind": { "const": "reflow_lyrics" },
-                    "max_words": { "type": "integer", "minimum": 1, "maximum": 8 }
+                    "kind": {
+                      "const": "reflow_lyrics"
+                    },
+                    "max_words": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 8
+                    }
                   },
-                  "required": ["kind","max_words"],
+                  "required": [
+                    "kind",
+                    "max_words"
+                  ],
                   "additionalProperties": false
                 },
                 {
@@ -498,6 +515,119 @@
                     "kind",
                     "operation",
                     "indices"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "cinematic_bars"
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "enabled"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "motion_blur_strength"
+                    },
+                    "level": {
+                      "type": "string",
+                      "enum": [
+                        "low",
+                        "medium",
+                        "high"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "level"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "brightness"
+                    },
+                    "amount": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "amount"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "hue"
+                    },
+                    "degrees": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "degrees"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "fade"
+                    },
+                    "index": {
+                      "type": "integer"
+                    },
+                    "fade_in": {
+                      "type": "number"
+                    },
+                    "fade_out": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "index",
+                    "fade_in",
+                    "fade_out"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "slow_motion"
+                    },
+                    "at": {
+                      "type": "number"
+                    },
+                    "speed": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "at",
+                    "speed"
                   ],
                   "additionalProperties": false
                 }

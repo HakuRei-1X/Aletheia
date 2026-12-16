@@ -47,5 +47,6 @@ pub mod transcribe;
 pub mod storage;
 pub mod reflow;
 pub mod swarm;
+pub mod tools;
 pub mod worker_plan;
 pub mod waveform;

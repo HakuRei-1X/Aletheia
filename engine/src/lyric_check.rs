@@ -100,7 +100,7 @@ pub fn search(query: &str) -> Result<Vec<Candidate>, String> {
     }
     let mut found: Vec<Candidate> = serde_json::from_slice(&out.stdout)
         .map_err(|_| "The lyrics database sent an answer I couldn't read.".to_string())?;
-    found.retain(|c| !c.instrumental && c.plain.as_deref().or(c.synced.as_deref()).is_some_and(|t| !t.trim().is_empty()));
+    found.retain(|c| !c.instrumental && published_text(c).is_some());
     found.truncate(12);
     Ok(found)
 }
@@ -118,9 +118,14 @@ pub fn best(found: &[Candidate], query: &Query, song_seconds: Option<f64>) -> Op
     }).map(|(i, _)| i)
 }
 
+fn published_text(candidate: &Candidate) -> Option<&str> {
+    [candidate.plain.as_deref(), candidate.synced.as_deref()]
+        .into_iter().flatten().find(|text| !text.trim().is_empty())
+}
+
 /// The published lines, from plain lyrics or (without timestamps) synced ones.
 pub fn lines(candidate: &Candidate) -> Vec<String> {
-    let text = candidate.plain.clone().filter(|t| !t.trim().is_empty()).or_else(|| candidate.synced.clone()).unwrap_or_default();
+    let text = published_text(candidate).unwrap_or_default();
     text.lines().map(|l| {
         let l = l.trim();
         // "[01:02.34] words" -> "words"
@@ -133,10 +138,10 @@ fn normalize(word: &str) -> String {
 }
 
 /// How alike two normalized words are (1 = same).
-fn likeness(a: &str, b: &str) -> f64 {
+fn likeness(a: &[char], b: &[char], row: &mut Vec<usize>) -> f64 {
     if a == b { return 1.0; }
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let mut row: Vec<usize> = (0..=b.len()).collect();
+    row.clear();
+    row.extend(0..=b.len());
     for i in 1..=a.len() {
         let mut prev = row[0];
         row[0] = i;
@@ -153,17 +158,23 @@ fn likeness(a: &str, b: &str) -> f64 {
 /// transcript line that differs, the published words it lines up with.
 /// The published lyrics may cover more of the song than the transcript.
 pub fn check(transcript: &[String], published: &[String]) -> Check {
-    let t: Vec<(usize, String)> = transcript.iter().enumerate()
-        .flat_map(|(line, text)| text.split_whitespace().map(move |w| (line, w.to_owned())))
+    let t: Vec<_> = transcript.iter().enumerate()
+        .flat_map(|(line, text)| text.split_whitespace().map(move |word| (line, word)))
         .collect();
-    let r: Vec<String> = published.iter().flat_map(|l| l.split_whitespace().map(str::to_owned)).collect();
-    let (tn, rn): (Vec<String>, Vec<String>) = (t.iter().map(|w| normalize(&w.1)).collect(), r.iter().map(|w| normalize(w)).collect());
+    let r: Vec<_> = published.iter().flat_map(|line| line.split_whitespace()).collect();
+    let normalized_chars = |word: &str| normalize(word).chars().collect::<Vec<_>>();
+    let tn: Vec<_> = t.iter().map(|&(_, word)| normalized_chars(word)).collect();
+    let rn: Vec<_> = r.iter().map(|&word| normalized_chars(word)).collect();
     let (n, m) = (t.len(), r.len());
     if n == 0 || m == 0 { return Check { corrections: Vec::new(), match_ratio: 0.0 }; }
     // Semi-global alignment: skipping published words before and after the
     // transcript is free.
     // Close spellings (lite/light) cost less than unrelated words.
-    let sub = |i: usize, j: usize| { let l = likeness(&tn[i], &rn[j]); if l >= 0.999 { 0.0 } else { (1.0 - l).max(0.3) } };
+    let mut row = Vec::new();
+    let mut sub = |i: usize, j: usize| {
+        let score = likeness(&tn[i], &rn[j], &mut row);
+        if score >= 0.999 { 0.0 } else { (1.0 - score).max(0.3) }
+    };
     let mut cost = vec![vec![0.0f64; m + 1]; n + 1];
     for (i, row) in cost.iter_mut().enumerate().skip(1) { row[0] = i as f64; }
     for i in 1..=n {
@@ -178,9 +189,10 @@ pub fn check(transcript: &[String], published: &[String]) -> Check {
     let mut matched = 0usize;
     let mut inserted: Vec<usize> = Vec::new();
     while i > 0 && j > 0 {
-        if (cost[i][j] - (cost[i - 1][j - 1] + sub(i - 1, j - 1))).abs() < 1e-9 {
+        let substitution = sub(i - 1, j - 1);
+        if (cost[i][j] - (cost[i - 1][j - 1] + substitution)).abs() < 1e-9 {
             owner[j - 1] = Some(i - 1);
-            if sub(i - 1, j - 1) <= 0.6 { matched += 1; }
+            if substitution <= 0.6 { matched += 1; }
             i -= 1; j -= 1;
         } else if (cost[i][j] - (cost[i - 1][j] + 1.0)).abs() < 1e-9 {
             i -= 1;
@@ -203,7 +215,7 @@ pub fn check(transcript: &[String], published: &[String]) -> Check {
     }
     let mut texts: Vec<Vec<&str>> = vec![Vec::new(); transcript.len()];
     for (k, o) in owner.iter().enumerate() {
-        if let Some(w) = o { texts[t[*w].0].push(&r[k]); }
+        if let Some(w) = o { texts[t[*w].0].push(r[k]); }
     }
     let match_ratio = matched as f64 / n as f64;
     let corrections = texts.into_iter().enumerate().filter_map(|(index, words)| {
@@ -250,8 +262,9 @@ mod tests {
 
     #[test]
     fn synced_lyrics_lose_their_timestamps() {
-        let c = Candidate { id: 1, title: "A".into(), artist: "B".into(), album: None, duration: None, plain: None,
+        let c = Candidate { id: 1, title: "A".into(), artist: "B".into(), album: None, duration: None, plain: Some(" \t".into()),
             synced: Some("[00:01.00] Hello there\n[00:03.50] General".into()), instrumental: false };
+        assert_eq!(published_text(&c), c.synced.as_deref());
         assert_eq!(lines(&c), ["Hello there", "General"]);
     }
 }

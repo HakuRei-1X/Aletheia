@@ -5,6 +5,7 @@
       "nsis"
     ],
     "windows": {
+      "minimumWebview2Version": "110.0.0.0",
       "webviewInstallMode": {
         "type": "downloadBootstrapper",
         "silent": true

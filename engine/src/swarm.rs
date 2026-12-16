@@ -40,6 +40,8 @@ pub enum Step {
     Mute(Option<usize>, bool),
     DeleteClip(usize),
     MotionBlur(bool),
+    BlurLevel(&'static str),
+    SlowRange(f64, f64),
     Fades(Option<usize>, f64, f64),
     Format(u32, u32),
     Grade { saturation: Option<f64>, contrast: Option<f64>, brightness: Option<f64>, clip: Option<usize> },
@@ -390,8 +392,14 @@ pub fn plan(t: &str, project: &Project, playhead: f64) -> Option<(Vec<Step>, f64
         steps.push(Step::RemoveRange((end - ts[0]).max(0.0), end)); summary.push(format!("trim the last {:.1} s", ts[0]));
     }
     if has(t, &["blur"]) && has(t, &["motion", "move", "moving", "movement", "smooth", "smoother", "fast action"]) {
-        let on = !has(t, &["remove", "turn off", "disable", "get rid", "without", "no ", "stop", "off"]);
-        steps.push(Step::MotionBlur(on)); summary.push(if on { "motion blur on".into() } else { "motion blur off".into() });
+        let on = !has(t, &["remove", "turn off", "disable", "get rid", "without", "no ", "stop", "off", "take the", "take away"]);
+        if on && has(t, &["stronger", "heavier", "heavy", "more blur", "a lot", "strong", "maximum", "max "]) {
+            steps.push(Step::BlurLevel("high")); summary.push("stronger motion blur".into());
+        } else if on && has(t, &["subtle", "lighter", "softer", "slight", "a little", "less blur", "light "]) {
+            steps.push(Step::BlurLevel("low")); summary.push("lighter motion blur".into());
+        } else {
+            steps.push(Step::MotionBlur(on)); summary.push(if on { "motion blur on".into() } else { "motion blur off".into() });
+        }
     }
     if has(t, &["split"]) || (has(t, &["cut at", "cut it at", "cut the video at", "cut right at"]) && !ts.is_empty() && !has(t, &["first", "last"])) {
         let at = if has(t, &["playhead", "here", "current"]) || ts.is_empty() { playhead } else { ts[0] };
@@ -402,11 +410,17 @@ pub fn plan(t: &str, project: &Project, playhead: f64) -> Option<(Vec<Step>, f64
     } else if has(t, &["delete ", "remove "]) && has(t, &["first clip", "second clip", "third clip", "fourth clip", "last clip", "first scene", "second scene", "first shot", "second shot"]) {
         if let Some(i) = clip_index(t, count) { steps.push(Step::DeleteClip(i)); summary.push(format!("delete clip {}", i + 1)); }
     }
+    // "slow motion at 5 seconds": a slow stretch at a time, not a change to whole clips.
+    let timed_slow = has(t, &["slow motion", "slow-mo", "slow mo", "slowmo", "slow down the part", "slow down the moment", "slow down the bit", "slow down the section", "slow the part", "slow the moment"])
+        && !ts.is_empty() && !has(t, &["clip", "scene", "shot", "everything", "whole video"]);
+    if timed_slow {
+        steps.push(Step::SlowRange(ts[0], 0.5)); summary.push(format!("slow motion at {}", tc(ts[0])));
+    }
     let has_factor = words(t).iter().any(|w| w.strip_suffix(['x', '×']).map_or(false, |n| n.parse::<f64>().is_ok()));
-    if (has(t, &["bump", "run at", "play at", "play it at", "set it to", "set clip"]) && has_factor && has(t, &["clip", "scene", "shot", "video"])) || has(t, &["speed", "slow down", "faster", "slower", "go slower", "go faster", "quicker", "run faster", "run slower", "slow-mo", "slow mo", "as fast", "slow the", "slow clip", "slow it", "slow this", "make it slow", "twice as"]) && !has(t, &["timed speed"]) {
+    if !timed_slow && ((has(t, &["bump", "run at", "play at", "play it at", "set it to", "set clip"]) && has_factor && has(t, &["clip", "scene", "shot", "video"])) || has(t, &["speed", "slow down", "faster", "slower", "go slower", "go faster", "quicker", "run faster", "run slower", "slow-mo", "slow mo", "as fast", "slow the", "slow clip", "slow it", "slow this", "make it slow", "twice as"]) && !has(t, &["timed speed"])) {
         let target = if bulk(t) { None } else { clip_index(t, count) };
         // "slow clip 3 to 0.5": a bare number right after "to"/"at" is the speed.
-        let bare = { let w = words(t); w.windows(2).find_map(|p| (p[0] == "to" || p[0] == "at").then(|| p[1].parse::<f64>().ok()).flatten().filter(|n| (0.1..=8.0).contains(n))) };
+        let bare = { let w = words(t); (0..w.len()).find_map(|i| (w[i] == "to").then(|| w.get(i + 1).and_then(|n| n.parse::<f64>().ok()).filter(|n| (0.1..=8.0).contains(n)).filter(|_| !w.get(i + 2).is_some_and(|u| matches!(u.as_str(), "s" | "sec" | "secs" | "second" | "seconds" | "min" | "minute" | "minutes")))).flatten()) };
         let value = factor(t).or(bare).unwrap_or(if has(t, &["slow", "slower"]) { 0.75 } else { 1.25 });
         steps.push(Step::Speed(target, value.clamp(0.25, 2.0)));
         summary.push(format!("speed {value}×"));
@@ -1045,6 +1059,16 @@ pub fn execute(step: &Step, run: &mut Run, playhead: f64, tools: &mut dyn Tools)
             let (fin, fout) = (*fin, *fout);
             let s = clips_do(run, *target, |c| { let len = c.duration() / 2.0; if fin >= 0.0 { c.fade_in = fin.min(len); } if fout >= 0.0 { c.fade_out = fout.min(len); } })?;
             Ok(format!("added fades on {s}"))
+        }
+        Step::BlurLevel(level) => {
+            run.draft.motion_blur = true;
+            run.draft.motion_samples = if *level == "low" { 3 } else { 10 };
+            Ok(format!("motion blur on, {level} strength"))
+        }
+        Step::SlowRange(at, speed) => {
+            if !crate::slow::add_range(&mut run.draft, *at) { return Err(format!("there is no video at {} to slow down", tc(*at))); }
+            if let Some(range) = run.draft.slows.iter_mut().find(|r| r.start <= *at && *at < r.end) { range.speed = *speed; }
+            Ok(format!("slow motion {speed}× at {}", tc(*at)))
         }
         Step::MotionBlur(on) => {
             run.draft.motion_blur = *on;

@@ -940,6 +940,16 @@ mod tests {
         let fast = render_still(&p, 160, 90, 3.0, || false, Skip::Exact).unwrap();
         let full = render_still(&p, 160, 90, 3.0, || false, Skip::Never).unwrap();
         assert_eq!(fast, full, "cold stand-in still must match full decode byte-for-byte");
+
+        // At the cut we still need the last real picture, but decoding the
+        // entire outgoing clip makes long recordings time out.
+        for at in [2.0 - 1.0 / 30.0, 2.0, 2.025] {
+            let seeks = clip_seeks_for(&p, at, 30.0, true, false, &|| false);
+            assert!(matches!(seeks[0], Some(render::ClipSeek::From { .. })), "{at}: {seeks:?}");
+            let fast = render_still(&p, 160, 90, at, || false, Skip::Exact).unwrap();
+            let full = render_still(&p, 160, 90, at, || false, Skip::Never).unwrap();
+            assert!(fast == full, "seek differs from full decode at {at}");
+        }
     }
 
     #[test]
