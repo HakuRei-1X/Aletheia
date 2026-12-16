@@ -1151,6 +1151,15 @@ pub fn infer_with_progress(
     {
         let mut options = crate::speech::SpeechOptions::default();
         options.source=Some(crate::speech::Source::requested(request));
+        // Nothing named a recording, so this would listen to the whole timeline mix, and
+        // Whisper can't hear sung words through gameplay sound. Ask instead of mixing.
+        let has_music=!context["main_song"].is_null() || context["track_count"].as_u64().unwrap_or(0)>0;
+        if options.source==Some(crate::speech::Source::Timeline) && has_music
+            && context["clip_count"].as_u64().unwrap_or(0)>0 && context["selected_audio"].is_null()
+            && !has_word("timeline") && !has_word("mix") && !has_word("everything") {
+            let song=context["main_song"]["name"].as_str().map(|n|format!(" ({n})")).unwrap_or_default();
+            return Ok(Answer{reply:format!("Which audio should I write the lyrics from? Whisper can’t hear sung words through gameplay sound, so I won’t mix them without asking. Say “transcribe the main song”{song}, “transcribe audio 2” for another track, “transcribe the video audio” for voices in the clips, or “transcribe the timeline mix” for everything together."),drafts:vec![]});
+        }
         if has_word("impact"){options.mode=Some("impact".into());}
         if phrase.contains("disable alignment") || phrase.contains("no alignment"){options.align=Some(false);}
         else if has_word("align") || has_word("alignment"){options.align=Some(true);}

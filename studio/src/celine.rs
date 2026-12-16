@@ -170,6 +170,9 @@ pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[
     if let Some(question)=assistant::clarify_target(request) {return Ok(plain(question));}
     if command=="generate captions" {
         if options.busy{return Err("Wait for the current media job to finish.".into())}
+        if selected_audio.is_none() {
+            if let Some(question)=sl_envy_engine::transcribe::lyrics_source_question(project,false) {return Ok(plain(question));}
+        }
         return work(app,job,vec![swarm::Step::MusicLyrics],0.,"Generate captions",project,playhead,None,selected_audio,Targets::default());
     }
     if let Some(answer) = swarm::answer_clip_question(request, project, playhead, selected_clip) {
@@ -199,6 +202,9 @@ pub fn ask(app: &AppHandle, job: &crate::speech::Job, request: &str, history: &[
         swarm::Intent::Plan(mut steps, seconds, summary) => {
             let targets=context.bind_steps_for(request,project,&mut steps)?;
             targets.relative_volume(request,project,&mut steps)?;
+            if matches!(steps.as_slice(),[swarm::Step::MusicLyrics]) && targets.track.is_none() && !targets.main_song && selected_audio.is_none() {
+                if let Some(question)=sl_envy_engine::transcribe::lyrics_source_question(project,false) {return Ok(plain(question));}
+            }
             let mut summary=summary;
             if let Some(level)=steps.iter().find_map(|step|match step {
                 swarm::Step::MusicVolume(value)=>Some(*value), _=>None
@@ -280,7 +286,10 @@ fn work(app: &AppHandle, job: &crate::speech::Job, steps: Vec<swarm::Step>, seco
         (None, true) if music => {
             let source = match selected_audio {
                 Some(index) => format!("audio track {}", index + 1),
-                None if project.song.is_some() => "the main song".to_owned(),
+                None if project.song.is_some() => match project.song.as_ref().and_then(|p| p.file_name()) {
+                    Some(name) => format!("the main song ({})", name.to_string_lossy()),
+                    None => "the main song".to_owned(),
+                },
                 None => "the audio track".to_owned(),
             };
             let count = run.draft.lyrics.len();

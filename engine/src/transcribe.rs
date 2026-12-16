@@ -926,6 +926,27 @@ pub fn isolated_audio_project(project: &Project, target: AudioTarget) -> Result<
     Ok(source)
 }
 
+/// The question to ask when "the lyrics" could come from several recordings and
+/// nothing says which. Whisper cannot hear sung words through gameplay sound, so
+/// the mix is never picked silently. `include_video` also counts the clips' own
+/// sound (the route that would otherwise listen to the whole timeline mix).
+/// None when only one recording is possible.
+pub fn lyrics_source_question(project: &Project, include_video: bool) -> Option<String> {
+    let music: Vec<AudioCandidate> = timeline_audio_candidates(project).into_iter().filter(|c| !c.muted).collect();
+    let video = include_video && project.source_audio_enabled() && project.clips.iter().any(|c| c.has_audio && !c.muted);
+    if music.len() + usize::from(video) < 2 { return None; }
+    // "audio N" counts the unmuted clips in order, the same way pick_audio_target reads it.
+    let mut options: Vec<String> = music.iter().enumerate().map(|(i, c)| match c.target {
+        AudioTarget::MainSong => format!("“use the main song” ({})", c.display_name),
+        AudioTarget::Track(_) => format!("“use audio {}” ({})", i + 1, c.display_name),
+    }).collect();
+    if video { options.push("“transcribe the video audio” (voices in the clips)".into()); }
+    Some(format!(
+        "Which audio should I write the lyrics from? Whisper can’t hear sung words through gameplay sound, so I won’t mix them without asking. Reply with one: {}.",
+        options.join(", ")
+    ))
+}
+
 /// Resolve recorded music for a natural-language request. Keeps existing
 /// behaviour unchanged when an audio clip is already selected.
 pub fn music_input_for_request(
@@ -1012,6 +1033,32 @@ pub fn dtw_preset(model: &Path) -> Option<&'static str> {
         "large-v1" => "large.v1", "large-v2" => "large.v2", "large-v3" => "large.v3",
         "large-v3-turbo" => "large.v3.turbo", _ => return None,
     })
+}
+
+/// The words of a transcript, lower-cased and stripped to letters and digits.
+fn spoken_words(transcript: &Transcript) -> Vec<String> {
+    transcript.transcription.iter()
+        .flat_map(|segment| segment.text.split_whitespace())
+        .map(|word| word.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>())
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// Whether two passes over the same audio heard (nearly) the same words in the
+/// same order: the longest common run of words, against the longer of the two.
+fn hear_the_same_words(plain: &Transcript, aligned: &Transcript) -> bool {
+    let (a, b) = (spoken_words(plain), spoken_words(aligned));
+    if a.is_empty() || b.is_empty() { return false; }
+    let mut row = vec![0usize; b.len() + 1];
+    for word in &a {
+        let mut diagonal = 0;
+        for (j, other) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = if word == other { diagonal + 1 } else { row[j + 1].max(row[j]) };
+            diagonal = above;
+        }
+    }
+    row[b.len()] as f64 / a.len().max(b.len()) as f64 >= 0.75
 }
 
 // A tag like "[ Inaudible ]" can be split across multiple word segments.
@@ -1194,19 +1241,30 @@ fn recognize_single(mut source: AudioSource, cli: &Path, model: &Path, language:
     // (it called Post Malone's "Circles" Khmer). Guess from sung parts instead.
     let detected = if language == "auto" { detect_language(cli, model, &audio, dir.path(), cancel)? } else { None };
     let language = detected.as_deref().unwrap_or(language);
-    let listen = |path: &Path, name: &str| -> Result<Transcript, String> {
+    let listen = |path: &Path, name: &str, aligned: bool| -> Result<Transcript, String> {
         let base = dir.path().join(name);
         let mut command = media::background_command(cli);
         command.arg("-m").arg(model).arg("-f").arg(path)
             .args(["-l",language,"-ml","1","-sow","-ojf","-of"]).arg(&base);
-        if let Some(preset) = dtw_preset(model).filter(|_| align) {
+        if let Some(preset) = dtw_preset(model).filter(|_| aligned) {
             command.args(["-dtw",preset,"-nfa"]);
         }
         checked(&mut command, "whisper-cli", cancel)?;
         let data = std::fs::read(base.with_extension("json")).map_err(|e| e.to_string())?;
         serde_json::from_slice(&data).map_err(|e| format!("Invalid Whisper transcript: {e}"))
     };
-    let mut transcript = listen(&audio, "result")?;
+    // The plain pass is the reliable one. Word alignment has to switch flash
+    // attention off, and on some songs that makes Whisper skip the intro and loop
+    // on one phrase ("I'm the man you're talking about" for two minutes), losing
+    // most of the lyrics. Use the aligned timings only when they hear the same words.
+    let mut transcript = listen(&audio, "result", false)?;
+    if align && dtw_preset(model).is_some() {
+        match listen(&audio, "aligned", true) {
+            Ok(aligned) if hear_the_same_words(&transcript, &aligned) => transcript = aligned,
+            Err(e) if e == "Transcription cancelled." => return Err(e),
+            _ => {}
+        }
+    }
     strip_music_tags(&mut transcript);
     let mut cues = build_cues(transcript, mode, lead);
     if let Some((start, end)) = timeline_range {
@@ -1221,7 +1279,7 @@ fn recognize_single(mut source: AudioSource, cli: &Path, model: &Path, language:
                     .args(["-af", "highpass=f=100,lowpass=f=7500,dynaudnorm=f=150:g=9:m=50"])
                     .arg(&prefix);
                 checked(&mut cmd, "FFmpeg", cancel)?;
-                listen(&prefix, "opening_result")
+                listen(&prefix, "opening_result", false)
             };
             match retry() {
                 Ok(extra) => prepend_opening(&mut cues, extra, mode, lead, limit),
@@ -1323,6 +1381,24 @@ pub fn speech_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod timing_tests {
     use super::*;
+
+    fn said(text: &str) -> Transcript {
+        let items: Vec<(&str, u64, f64)> = text.split_whitespace().enumerate().map(|(i, w)| (w, i as u64 * 500, 0.9)).collect();
+        words(&items)
+    }
+
+    #[test]
+    fn aligned_pass_is_used_only_when_it_hears_the_same_words() {
+        let song = "hey girls just wanna dance hey girls just wanna have fun i dont know your plans";
+        let plain = said(song);
+        assert!(hear_the_same_words(&plain, &said(song)));
+        // Case, punctuation and a word or two of difference are fine.
+        assert!(hear_the_same_words(&plain, &said("Hey girls, just WANNA danced hey girls just wanna have fun I don't know your plans")));
+        // The loop seen on a real song: the intro is skipped and one phrase repeats.
+        let looping = format!("i dont know your plans {}", "youre talking about im the man ".repeat(12));
+        assert!(!hear_the_same_words(&plain, &said(&looping)));
+        assert!(!hear_the_same_words(&plain, &said("")));
+    }
 
     fn words(items: &[(&str, u64, f64)]) -> Transcript {
         Transcript {
@@ -1587,6 +1663,28 @@ mod audio_pick_tests {
         assert_eq!(pick_audio_target(&p, "transcribe the voice", None).unwrap(), Some(AudioTarget::Track(2)));
         // Explicitly named muted clip is still picked.
         assert_eq!(pick_audio_target(&p, "transcribe intro-muted", None).unwrap(), Some(AudioTarget::Track(0)));
+    }
+
+    #[test]
+    fn lyrics_ask_which_audio_instead_of_mixing() {
+        let mut p = Project {
+            song: Some("C:/music/GIRLS.mp3".into()),
+            song_duration: Some(120.0),
+            audio_tracks: vec![track("bart-crashout.mp3", "C:/audio/bart-crashout.mp3", 5.0, 8.0)],
+            ..Project::default()
+        };
+        let question = lyrics_source_question(&p, false).expect("two recordings, so ask");
+        assert!(question.contains("“use the main song” (GIRLS.mp3)"), "{question}");
+        // The number it offers is the number pick_audio_target understands.
+        assert!(question.contains("“use audio 2” (bart-crashout.mp3)"), "{question}");
+        assert_eq!(pick_audio_target(&p, "use audio 2", None).unwrap(), Some(AudioTarget::Track(0)));
+        assert_eq!(pick_audio_target(&p, "use the main song", None).unwrap(), Some(AudioTarget::MainSong));
+        // A muted recording is not offered, and a single one is not worth a question.
+        p.audio_tracks[0].muted = true;
+        assert_eq!(lyrics_source_question(&p, false), None);
+        p.audio_tracks.clear();
+        assert_eq!(lyrics_source_question(&p, false), None);
+        assert_eq!(lyrics_source_question(&Project::default(), true), None);
     }
 
     #[test]
