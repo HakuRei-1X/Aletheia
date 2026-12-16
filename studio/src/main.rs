@@ -1152,7 +1152,10 @@ mod tests {
 
     #[test]
     fn audio_picker_rejects_pictures_the_general_picker_accepts() {
-        let picture = PathBuf::from("picture.png");
+        // A picture has to exist: missing files are reported as unreadable.
+        let dir = tempfile::tempdir().unwrap();
+        let picture = dir.path().join("picture.png");
+        std::fs::write(&picture, b"png").unwrap();
         let (items, errors) = prepare_media(vec![picture.clone()], 0.0, true);
         assert!(items.is_empty());
         assert_eq!(errors.len(), 1);

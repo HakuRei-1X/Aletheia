@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Never installs by itself. A newer Aletheia on GitHub only lights the
-  // download arrow in the title bar; this card opens when that is clicked.
+  // Never installs by itself. A newer Aletheia on GitHub opens this card and
+  // lights the download arrow in the title bar, which reopens it after Later.
   // Update downloads and checks the installer; Restart and install runs it.
   import { onMount } from 'svelte';
   import {
@@ -22,11 +22,22 @@
     release = found; open = true; onfound?.(found);
   }
 
+  // A newer version always opens the card the first time it is seen in this run.
+  // Later closes it, and the arrow stays until the update is installed.
+  function found(next: Release) {
+    const fresh = release?.version !== next.version;
+    if (fresh) { ready = false; error = ''; progress = null; open = true; }
+    release = next;
+    onfound?.(next);
+  }
+  function look() { void checkUpdate(false).then((next) => { if (next) found(next); }).catch(() => {}); }
+
   onMount(() => {
     const stop = onUpdateProgress((next) => { if (busy) progress = next; });
-    // Startup work first; the check itself asks GitHub at most once a day.
-    const timer = setTimeout(() => { void checkUpdate(false).then((found) => { if (found) { release = found; onfound?.(found); } }).catch(() => {}); }, 8000);
-    return () => { stop(); clearTimeout(timer); };
+    // Startup work first, then every launch, and again every six hours while open.
+    const timer = setTimeout(look, 8000);
+    const again = setInterval(look, 6 * 60 * 60 * 1000);
+    return () => { stop(); clearTimeout(timer); clearInterval(again); };
   });
 
   const size = (bytes: number) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`;

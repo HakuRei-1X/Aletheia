@@ -1,4 +1,4 @@
-//! Update check: asks GitHub for the newest release at most once a day (or on
+//! Update check: asks GitHub for the newest release on every launch (and on
 //! request), downloads its installer, verifies it (always the release SHA-256;
 //! when signed, also an Authenticode signature from the pinned publisher), and
 //! runs it in passive mode, which
@@ -15,7 +15,6 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const FEED: &str = "https://api.github.com/repos/HakuRei-1X/Aletheia/releases/latest";
 const ASSET: &str = "Aletheia-Setup.exe";
-const DAY: u64 = 24 * 60 * 60;
 /// Common name of the certificate Aletheia's installers are signed with. A
 /// valid signature from anyone else is not counted as a verification.
 const SIGNER_CN: &str = "HakuRei-1X";
@@ -385,10 +384,16 @@ fn parse_release(json: &serde_json::Value) -> Result<Release, String> {
     let version = raw_version.trim_start_matches(['v', 'V']).to_string();
     validate_safe_name(&version, "release version")?;
     let page = json["html_url"].as_str().unwrap_or("https://github.com/HakuRei-1X/Aletheia/releases/latest").to_string();
+    // Installers are named by version (Aletheia-1.0.10-Setup.exe). The plain
+    // name is still accepted because earlier releases and copies use it.
+    let versioned = format!("Aletheia-{version}-Setup.exe");
     let asset = json["assets"].as_array().into_iter().flatten()
         .find(|asset| {
-            asset["name"].as_str().is_some_and(|name| validate_safe_name(name, "installer file name").is_ok() && name == ASSET)
+            asset["name"].as_str().is_some_and(|name| validate_safe_name(name, "installer file name").is_ok() && name == versioned)
         })
+        .or_else(|| json["assets"].as_array().into_iter().flatten().find(|asset| {
+            asset["name"].as_str().is_some_and(|name| validate_safe_name(name, "installer file name").is_ok() && name == ASSET)
+        }))
         .ok_or("The release has no installer.")?;
     // GitHub publishes each asset's digest; the release notes carry it too.
     let sha256 = asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).and_then(hex64)
@@ -415,21 +420,24 @@ fn fetch_release() -> Result<Release, String> {
 }
 
 /// The newest release if it is newer than this copy. Without `force` this
-/// asks at most once a day, never when turned off, and stays quiet about a
-/// version the user put off.
+/// asks on every launch (and every few hours while open), but never when the
+/// user turned checking off. A newer version is always reported, even one the
+/// user put off before, so the update arrow never goes missing.
 #[tauri::command]
 pub async fn check_update(force: bool) -> Result<Option<Release>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         clean_installed();
         let mut settings = load();
-        if !force && (!settings.check || now().saturating_sub(settings.last) < DAY) { return Ok(None); }
+        if !force && !settings.check { return Ok(None); }
         let release = fetch_release();
         settings.last = now();
         store(&settings);
         let release = release?;
         if !newer(&release.version, env!("CARGO_PKG_VERSION")) { return Ok(None); }
-        if !force && settings.later.as_deref() == Some(release.version.as_str()) { return Ok(None); }
-        *lock(&FOUND) = Some((release.clone(), None));
+        // A finished download of this same version stays usable after a re-check.
+        let mut found = lock(&FOUND);
+        let kept = found.as_ref().filter(|(known, _)| known.version == release.version).and_then(|(_, path)| path.clone());
+        *found = Some((release.clone(), kept));
         Ok(Some(release))
     }).await.map_err(|e| e.to_string())?
 }
@@ -579,6 +587,25 @@ mod tests {
         assert_eq!(parse_release(&json).unwrap().sha256, sha);
         json["assets"][0]["name"] = "Other.exe".into();
         assert!(parse_release(&json).is_err());
+    }
+
+    #[test]
+    fn release_finds_the_version_named_installer_and_ignores_the_portable_exe() {
+        let sha = "30282e20ad30b92a06054b4d0455bf2e5390d370bcde5759fd19e1f791d3ee74";
+        let other = "99f53ca2ff895925b74d99bcd02de05e7a91dc992902ed298ce951aceb914d29";
+        let json = serde_json::json!({
+            "tag_name": "v1.0.10", "html_url": "https://github.com/HakuRei-1X/Aletheia/releases/tag/v1.0.10",
+            "assets": [
+                { "name": "Aletheia-1.0.10.exe", "size": 9, "browser_download_url": "https://example.invalid/p.exe", "digest": format!("sha256:{other}") },
+                { "name": "Aletheia-1.0.10-Setup.exe", "size": 5, "browser_download_url": "https://example.invalid/s.exe", "digest": format!("sha256:{sha}") }
+            ]
+        });
+        let release = parse_release(&json).unwrap();
+        assert_eq!((release.version.as_str(), release.sha256.as_str(), release.bytes), ("1.0.10", sha, 5));
+        // The installer of another version is not this release's installer.
+        let mut wrong = json.clone();
+        wrong["assets"][1]["name"] = "Aletheia-1.0.9-Setup.exe".into();
+        assert!(parse_release(&wrong).is_err());
     }
 
     #[test]

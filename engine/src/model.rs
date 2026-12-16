@@ -962,9 +962,9 @@ impl Project {
             }
         }
         edges.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-        let mut active = std::collections::BTreeSet::new();
+        let mut active = std::collections::BTreeSet::<usize>::new();
         let mut spans = vec![Vec::<(f64, f64)>::new(); self.clips.len()];
-        let mut previous = None;
+        let mut previous: Option<f64> = None;
         for (time, priority, starts) in edges {
             // Between edges the highest painted clip owns the source audio.
             if let Some(from) = previous.filter(|&from| from < time) {

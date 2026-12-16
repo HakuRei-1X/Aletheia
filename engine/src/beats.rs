@@ -323,13 +323,13 @@ mod tests {
             "song": "music.wav", "song_duration": 4.0,
             "clips": [
                 {"path":"a.mp4","name":"a","source_start":1.0,"source_end":1.05,
-                    "media_duration":1.05,"width":640,"height":360,"fps":60},
+                    "media_duration":1.05,"width":640,"height":360,"fps":60,"has_audio":false},
                 {"path":"b.mp4","name":"b","source_start":0.0,"source_end":1.0,
-                    "media_duration":3.0,"width":640,"height":360,"fps":60},
+                    "media_duration":3.0,"width":640,"height":360,"fps":60,"has_audio":false},
                 {"path":"c.mp4","name":"c","source_start":0.0,"source_end":1.0,
-                    "media_duration":3.0,"width":640,"height":360,"fps":60},
+                    "media_duration":3.0,"width":640,"height":360,"fps":60,"has_audio":false},
                 {"path":"d.mp4","name":"d","source_start":0.0,"source_end":1.0,
-                    "media_duration":3.0,"width":640,"height":360,"fps":60}
+                    "media_duration":3.0,"width":640,"height":360,"fps":60,"has_audio":false}
             ]
         })).unwrap();
         project.detected_beats.insert("music.wav".into(), vec![0.1, 1.4, 2.9]);
